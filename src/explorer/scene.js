@@ -66,7 +66,10 @@ function restoreCamera(camera) {
     transform();
   } else fit();
 }
-new view.ResizeObserver(()=>restoreCamera(current().camera)).observe(scene);
+new view.ResizeObserver(()=>{
+  restoreCamera(current().camera);
+  $('steps').scrollLeft = $('steps').scrollWidth;
+}).observe(scene);
 
 // Internal consumers do not establish a binding at the parent instance.
 // Use the pin's own finding, never the number of visible links.

@@ -240,6 +240,24 @@ class NetworkExplorer(unittest.TestCase):
         expect(trail.locator('[data-hop="copy"]')).to_contain_text("→")
         expect(self.page.locator("#nx-forward")).to_be_disabled()
 
+    def test_trace_preserves_bits_across_full_width_copies_in_both_directions(self):
+        top = "trace_copy_chain"
+        self.open_report("conn", top, path=Path(__file__).parent / "sv/trace_lane_split.sv")
+        trail = self.page.locator("#nx-trail")
+        for end in ("m.hi", "m.lo"):
+            path = ["u.d", "p.i", "p.o", "m.i", end]
+            for walk in (path, path[::-1]):
+                with self.subTest(walk=walk):
+                    self.signal(f"{top}.{walk[0]}")
+                    for pin in walk[1:]:
+                        self.inspector.locator(f'[data-follow="{top}.{pin}"]').first.click()
+                    gaps = trail.locator(".nx-gap").all_inner_texts()
+                    self.assertEqual(len(gaps), int(end == "m.hi"))
+                    if gaps:
+                        self.assertIn("[3:0]", gaps[0])
+                        self.assertIn("[7:4]", gaps[0])
+                    self.assertEqual(trail.locator("[data-step]").all_inner_texts(), walk)
+
     def test_conn_edge_receives_a_real_pointer_click(self):
         report = self.open_report("conn", "atlas")
         self.finding("WIDTH_MISMATCH", "0")

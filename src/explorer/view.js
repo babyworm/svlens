@@ -269,26 +269,23 @@ function drawTrail() {
   let from = cursor;
   while (from>0 && history[from].via) from--;
   if (from===cursor) return;
+  let range, lastForward;
   for (let i=from; i<=cursor; i++) {
     const {node,via} = history[i];
     if (i>from) {
-      const prev = history[i-1];
       const forward = via.b===node;
-      // Consecutive clicks on different lanes do not carry the same bits.
-      const incoming = prev.via;
-      if (incoming && i>from+1 && (incoming.b===prev.node)===forward) {
-        const a = incoming.raw?.[forward?'dest_bits':'source_bits'];
-        const b = via.raw?.[forward?'source_bits':'dest_bits'];
-        if (a && b && (a.high<b.low || b.high<a.low))
-          add(steps,'span','Disjoint bits '+bits(a)+' / '+bits(b),'nx-gap');
-      }
+      const mapped = walkBits(via,forward,forward===lastForward ? range : null);
+      if (mapped.gap) add(steps,'span','Disjoint bits '+mapped.gap,'nx-gap');
+      range = mapped.range;
+      lastForward = forward;
       const hop = button(steps,(forward?'→ ':'← ')+edgeKind(via),()=>visit({edge:via}));
       hop.dataset.hop = via.kind;
       hop.title = 'Inspect ' + via.a.name + bits(via.raw?.source_bits) + ' → ' + via.b.name + bits(via.raw?.dest_bits);
     }
-    const step = button(steps,shorten(leaf(node.name),28),()=>goTo(i));
+    const label = cdc ? leaf(node.name) : node.name.split('.').slice(-2).join('.');
+    const step = button(steps,shorten(label,28),()=>goTo(i));
     step.dataset.step = node.name;
-    step.title = [node.name,node.domain].filter(Boolean).join(' · ');
+    step.title = [node.name,node.domain,bits(range)].filter(Boolean).join(' · ');
     step.setAttribute('aria-current',String(i===cursor));
   }
   steps.scrollLeft = steps.scrollWidth;

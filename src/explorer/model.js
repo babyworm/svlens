@@ -32,6 +32,22 @@ const edgeKind = e => approximate(e) ? 'Approximate mapping' : ({finding:'Report
   origin:'Undriven origin', driver:'Driver', data:'FF data', control:'FF control', peer:'Port connection',
   binding:'Port binding', assignment:'Assignment', copy:'Copy'})[e.kind] || e.kind;
 
+// Carry the selected offsets through one-to-one wiring only. A dependency
+// through logic can mix lanes, even when both ports have the same width.
+function walkBits(edge, forward, allowed) {
+  const {a,b,kind,raw} = edge;
+  if (kind!=='copy' && !(kind==='peer' && raw.kind==='direct' && raw.status==='OK')) return {};
+  const source = raw.source_bits || (a.width && {low:0, high:a.width-1});
+  const dest = raw.dest_bits || (b.width && {low:0, high:b.width-1});
+  if (!source || !dest || raw.narrowing || source.high-source.low!==dest.high-dest.low) return {};
+  const [near,far] = forward ? [source,dest] : [dest,source];
+  if (!allowed) return {range:far};
+  const low = Math.max(allowed.low,near.low), high = Math.min(allowed.high,near.high);
+  if (low>high) return {range:far, gap:bits(allowed)+' / '+bits(near)};
+  const offset = far.low-near.low;
+  return {range:{low:low+offset, high:high+offset}};
+}
+
 function register(n, id) {
   n.id = id;
   n.inputs = [];

@@ -1649,15 +1649,18 @@ private:
                 if (!doubt_.empty())
                     throw GiveUp{doubt_};
                 out.check.status = HoldCheck::Status::Violated;
-                if (query_.diagnose_direct && !edge_order_.empty() && edge_order_.find('D') == edge_order_.size() - 1)
+                out.check.capture_window = window_;
+                const bool first = window_ && !window_->previous_clock_step;
+                if (!late_dependency_.empty())
+                    out.check.reason = "The next value of " + late_dependency_ + ", which can change " +
+                                       (first ? "before the first " + clock + " edge in this trace."
+                                              : "after the previous " + clock + " edge.");
+                else if (first)
                     out.check.reason = nameOf(transfer.payload) + " can change before the first " + clock +
-                                       " edge in this trace, when " + nameOf(transfer.capture) + " samples it.";
-                else if (late_dependency_.empty())
+                                       " edge in this trace, when " + nameOf(transfer.capture) + " captures it.";
+                else
                     out.check.reason = nameOf(transfer.payload) + " can change after the last " + clock +
                                        " edge before " + nameOf(transfer.capture) + " captures it.";
-                else
-                    out.check.reason = "The next value of " + late_dependency_ +
-                                       ", which can change after the previous " + clock + " edge.";
                 out.check.trace = trace_;
                 out.edge_order = edge_order_;
                 out.check.waveform = std::move(waveform_);
@@ -6365,6 +6368,8 @@ private:
                     const std::vector<std::vector<Fn>>& searchSteps) {
         trace_.clear();
         edge_order_.clear();
+        window_.reset();
+        size_t previousClock = 0, firstChange = 0;
         doubt_.clear();
         ticks_.clear();
         joined_.clear();
@@ -6492,14 +6497,20 @@ private:
             findMissed(steps_[c], others, state, picked);
             checkReads(others, state, c, picked);
             const auto next = follow(others, state, c, picked);
+            const auto clock = clocks_[c];
+            const auto dirty = levels_.at({Kind::Dirty});
+            const bool late = next[dirty] == True && (state[dirty] != True || clock == to_);
+            if (clock == to_) {
+                previousClock = trace_.size() + 1;
+                firstChange = 0;
+            }
+            if (late && !firstChange)
+                firstChange = trace_.size() + 1;
             if (waveform_) {
-                const auto clock = clocks_[c];
                 auto& wave = *waveform_;
                 const auto& previous = wave.steps.empty() ? wave.initial : wave.steps.back().state;
                 auto values = waveState(next, others, false);
-                const auto dirty = levels_.at({Kind::Dirty});
-                const bool changed = (values[0] != 'x' && previous[0] != 'x' && values[0] != previous[0]) ||
-                                     (next[dirty] == True && (state[dirty] != True || clock == to_));
+                const bool changed = late || (values[0] != 'x' && previous[0] != 'x' && values[0] != previous[0]);
                 if (clock == to_)
                     wave.change_step = 0;
                 if (changed && !wave.change_step)
@@ -6525,7 +6536,9 @@ private:
             copy ? "" : (reader ? bitName(reader) : nameOf(capture_)) + " depends on " + bitName(payload_[0]);
         const auto event =
             copy ? nameOf(reader) + " captures " + bitName(payload_[0]) : "the next value of " + late_dependency_;
-        if (query_.diagnose_direct && edge_order_.find('D') == std::string::npos)
+        window_ = std::make_shared<HoldCheck::CaptureWindow>(bitName(payload_[0]), reader ? bitName(reader) : "",
+                                                             clockName(to_), copy, previousClock, firstChange);
+        if (!previousClock)
             addPart(out, event + ", which changed before the first " + clockName(to_) + " edge in this trace");
         else
             addPart(out, event + ", which changed since the previous " + clockName(to_) + " edge");
@@ -7241,6 +7254,7 @@ private:
     std::vector<std::string> resets_off_, named_resets_, unnamed_resets_, opposite_resets_, settling_, kept_,
         start_names_, trace_;
     std::string edge_order_, late_dependency_;
+    std::shared_ptr<const HoldCheck::CaptureWindow> window_;
     std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there
     std::map<std::string, Word> unsettled_;          // bits by their variable, or other logic
     std::set<std::string> local_inputs_;

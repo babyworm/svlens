@@ -990,6 +990,51 @@ endmodule
                         self.assertEqual(len(hold["trace"]), 2)
                         self.assertIn(f"captures data_a[{bit}]", hold["trace"][-1])
 
+    def test_checked_direct_capture_depth_matches_replayed_late_changes(self):
+        bench = HOLD.parents[2] / "bench/data_hold/direct"
+        with (bench / "expected.csv").open() as stream:
+            cases = list(csv.DictReader(stream))
+        for case in cases:
+            wait, change, capture = (int(case[k]) for k in ("wait", "change", "capture"))
+            for depth in (capture - 1, capture):
+                with self.subTest(wait=wait, depth=depth):
+                    _, rows = self.crossings("late", "-G", f"Wait={wait}", "--data-hold-direct", "late.stage1",
+                                             "--data-hold-depth", str(depth), rtl=[bench / "late.sv"])
+                    hold, = [r["hold_check"] for r in rows if "hold_check" in r]
+                    self.assertTrue(hold["direct_diagnostic"])
+                    if depth < capture:
+                        self.assertEqual(hold["status"], "unproven")
+                        self.assertEqual(hold["resource_limit"]["peak_rings"], depth)
+                        self.assertNotIn("capture_window", hold)
+                    else:
+                        self.assertEqual(hold["status"], "violated")
+                        window = hold["capture_window"]
+                        self.assertIsNone(window["previous_clock_step"])
+                        self.assertEqual((window["change_step"], window["capture_step"]), (change, capture))
+
+    def test_capture_window_links_the_selected_bits_without_a_waveform(self):
+        for top, src, dst, role, prev, change, capture in (
+            ("run_bit", "data_a", "data_b[0]", "copy", 3, 4, 5),
+            ("open_nested_count", "u_tx.data_a[0]", "u_rx.data_b[0]", "dependency", 4, 7, 8),
+            ("run_raw_request", "data_a[0]", "data_b[0]", "copy", None, 1, 3),
+        ):
+            with self.subTest(top=top):
+                _, (row,) = self.payload(top)
+                hold = row["hold_check"]
+                self.assertNotIn("vcd", hold)
+                self.assertNotIn("direct_diagnostic", hold)
+                self.assertEqual(hold.get("capture_window"), {
+                    "source_bit": src, "receiver_bit": dst, "role": role, "dest_clock": "clk_b",
+                    "previous_clock_step": prev, "change_step": change, "capture_step": capture,
+                })
+                for text in (hold["reason"], hold["trace"][-1]):
+                    if prev is None:
+                        self.assertIn("before the first clk_b edge", text)
+                        self.assertNotIn("previous", text)
+        _, (failed,) = self.payload("run_bit", "--data-hold-depth", "1")
+        self.assertEqual(failed["hold_check"]["status"], "unproven")
+        self.assertNotIn("capture_window", failed["hold_check"])
+
     def test_direct_diagnostic_preserves_crossing_and_replays_usb_startup(self):
         target = ("--data-hold-direct", "usb_startup.stage1")
         for fixed in (False, True):
@@ -1020,6 +1065,16 @@ endmodule
                 self.assertEqual(p["edges"], "SDSSDSSDSSDSSD")
                 self.assertEqual((p["vcd_change_step"], p["vcd_capture_step"]), (13, 14))
                 self.assertIn("previous sys_clk edge", p["trace"][-1])
+                self.assertIs(check.get("direct_diagnostic"), True)
+                for probe, prev, change, capture in ((check, None, 9, 10), (p, 11, 13, 14)):
+                    window = probe["capture_window"]
+                    self.assertEqual(window, {
+                        "source_bit": "link_state_q[0]", "receiver_bit": "stage1[0]",
+                        "role": "copy", "dest_clock": "sys_clk", "previous_clock_step": prev,
+                        "change_step": change, "capture_step": capture,
+                    })
+                    self.assertEqual(window["change_step"], probe["vcd_change_step"])
+                    self.assertEqual(window["capture_step"], probe["vcd_capture_step"])
                 samples = [line for line in p["trace"] if line.startswith("usb_clk edge")]
                 self.assertEqual(len(samples), 9)
                 self.assertTrue(all("vbus=1" in line for line in samples[:6]))
@@ -1067,18 +1122,20 @@ endmodule
         with tempfile.TemporaryDirectory() as tmp:
             cmd = [BINARY, "cdc", "--top", "usb_startup", STARTUP / "usb_startup.sv",
                    "--sgdc", STARTUP / "clocks.sgdc", "--format", "json", "-o", "out", "-q"]
+
+            def invoke(*args):
+                report = Path(tmp, "out/cdc_report.json")
+                report.unlink(missing_ok=True)
+                proc = subprocess.run([*cmd, *args], cwd=tmp, text=True, capture_output=True, check=False)
+                self.assertTrue(report.exists(), proc.stderr)
+                return proc, json.loads(report.read_text())
+
             for target, extra in (("*.stage1", ["-D", "DIRECT"]), ("stage1", ["-D", "DIRECT"]),
                                   ("usb_startup.stage1", []),  # Already has a guarded check.
                                   ("usb_startup.stage1", ["-D", "DIRECT", "--sync-stages", "3"])):
                 with self.subTest(target=target, extra=extra):
-                    def invoke(*args):
-                        report = Path(tmp, "out/cdc_report.json")
-                        report.unlink(missing_ok=True)
-                        proc = subprocess.run([*cmd, *extra, *args], cwd=tmp, text=True, capture_output=True)
-                        self.assertTrue(report.exists(), proc.stderr)
-                        return proc, json.loads(report.read_text())
-                    baseline, original = invoke()
-                    proc, report = invoke("--data-hold-direct", target)
+                    baseline, original = invoke(*extra)
+                    proc, report = invoke(*extra, "--data-hold-direct", target)
                     self.assertEqual(proc.returncode, baseline.returncode, proc.stderr)
                     self.assertEqual(report, original)
                     self.assertIn("--data-hold-direct", proc.stderr)
@@ -1091,7 +1148,7 @@ endmodule
             all_cmd = [BINARY, "all", "--top", "usb_startup", "-D", "DIRECT", STARTUP / "usb_startup.sv",
                        "--cdc-sgdc", STARTUP / "clocks.sgdc", "--cdc-format", "json", "-o", "both", "-q",
                        "--cdc-data-hold-direct", "usb_startup.stage1", "--cdc-data-hold-periodic"]
-            proc = subprocess.run(all_cmd, cwd=tmp, text=True, capture_output=True)
+            proc = subprocess.run(all_cmd, cwd=tmp, text=True, capture_output=True, check=False)
             self.assertNotEqual(proc.returncode, 255, proc.stderr)
             row, = json.loads(Path(tmp, "both/cdc/cdc_report.json").read_text())["crossings"]
             self.assertEqual(row["hold_check"]["periodic"]["status"], "violated")

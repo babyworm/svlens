@@ -829,6 +829,20 @@ has the path of that port: `top.bus.tx.valid`.
   * `trace` -- for `violated` and `conditional`, the clock edges leading to
     a changed capture (see [Reading a trace](#reading-a-trace)). The trace
     starts at release for `conditional`. It is empty for other statuses.
+  * `capture_window` identifies the selected bits and events in a replayed
+    violation, even without VCD output. A replayed periodic violation has
+    its own `periodic.capture_window`. Use the corresponding `trace` for
+    each window. All steps count from 1.
+    * `source_bit` names the selected changing bit. `receiver_bit` is
+      present when a particular receiving bit is known. Names use the
+      same relative paths as the trace. A `role` of `copy` means the
+      receiver reads the source value directly. For `dependency`, the
+      source contributes to the next value through logic.
+    * `previous_clock_step` is the preceding edge of `dest_clock` or
+      `null` before the first such edge in the trace. This is the
+      modeled clock edge. A gated receiver may skip that edge.
+    * `change_step` is the first confirmed change in this window, or
+      `null` if unavailable. `capture_step` is the final trace entry.
   * With `--data-hold-vcd <dir>`, a `violated` check also has `vcd` (the path as
     written, relative to the working directory if the option was relative)
     and `vcd_capture_step` (the last entry in `trace`, numbered from 1).
@@ -1698,7 +1712,8 @@ no existing `hold_check`. A warning explains an empty selection. The
 existing category, severity, rule, synchronizer, declaration, waiver and
 exit code are preserved. A direct copy alone gives no protocol guarantee.
 
-The added `hold_check.reason` starts with `Direct capture diagnostic.`
+The added `hold_check` has `direct_diagnostic: true` and its `reason`
+starts with `Direct capture diagnostic.`
 The same label appears in periodic evidence and waveform comments.
 The direct search shares a separate 16,777,216-step allowance among
 matching source words after the ordinary searches and retries. It uses

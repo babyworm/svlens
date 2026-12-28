@@ -2139,6 +2139,21 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                     out << "}";
                 }
             };
+            if (hold.direct_diagnostic)
+                out << ", \"direct_diagnostic\": true";
+            const auto writeWindow = [&](const auto& result) {
+                if (const auto& w = result.capture_window) {
+                    out << ", \"capture_window\": {\"source_bit\": \"" << jsonEscape(w->source_bit) << "\"";
+                    if (!w->receiver_bit.empty())
+                        out << ", \"receiver_bit\": \"" << jsonEscape(w->receiver_bit) << "\"";
+                    out << ", \"role\": \"" << (w->copy ? "copy" : "dependency") << "\", \"dest_clock\": \""
+                        << jsonEscape(w->dest_clock) << "\""
+                        << ", \"previous_clock_step\": "
+                        << (w->previous_clock_step ? std::to_string(w->previous_clock_step) : "null")
+                        << ", \"change_step\": " << (w->change_step ? std::to_string(w->change_step) : "null")
+                        << ", \"capture_step\": " << result.trace.size() << "}";
+                }
+            };
             const auto writeWave = [&](const auto& wave) {
                 if (wave && !wave->file.empty()) {
                     out << ", \"vcd\": \"" << jsonEscape(wave->file) << "\"";
@@ -2161,6 +2176,7 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                     if (!p.trace.empty()) {
                         out << ", \"edges\": \"" << p.edges << "\"";
                         list("trace", p.trace);
+                        writeWindow(p);
                         writeWave(p.waveform);
                     }
                 }
@@ -2203,6 +2219,7 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                 list("unsettled_inputs", hold.unsettled_inputs);
             list("assumptions", hold.assumptions);
             list("trace", hold.trace);
+            writeWindow(hold);
             writeWave(hold.waveform);
             const auto startup = [&](const char* key, const HoldCheck::InitialStateReachability& reach) {
                 out << ", \"" << key << "\": {";

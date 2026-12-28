@@ -558,6 +558,13 @@ struct HoldCheck {
     };
     // An earlier step limit can coexist with a different stop on retry.
     std::shared_ptr<const ResourceLimit> resource_limit;
+    struct CaptureWindow {
+        std::string source_bit, receiver_bit, dest_clock;
+        bool copy;
+        size_t previous_clock_step, change_step; // one-based, zero when absent
+    };
+    std::shared_ptr<const CaptureWindow> capture_window;
+    bool direct_diagnostic = false;
     // A second search under continuous clocks never discharges the original finding.
     struct Periodic {
         std::string status = "unsupported", reason, original_edges, edges;
@@ -568,6 +575,7 @@ struct HoldCheck {
         std::shared_ptr<HoldWaveform> waveform;
         std::shared_ptr<const StepLimit> step_limit;
         std::shared_ptr<const ResourceLimit> resource_limit;
+        std::shared_ptr<const CaptureWindow> capture_window;
     };
     std::shared_ptr<Periodic> periodic;
     // A possible change in a prerequisite transfer leaves the payload unproven.

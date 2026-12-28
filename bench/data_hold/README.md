@@ -10,6 +10,28 @@ three CSV files using only Python. The test derives the labels from edge
 timing, checks every expected case exactly once and checks the recorded
 cover status. It does not run the proof engines.
 
+## First capture at a known depth
+
+[direct/late.sv](direct/late.sv) increments a counter from reset for
+`Wait` source edges, then changes the word on source edge `Wait+1`.
+The earliest first capture is step `Wait+2` under freely scheduled
+clocks. [Six cases](direct/expected.csv) cover steps 40 through 92.
+[replay.sv](direct/replay.sv) also samples after one fewer source edge
+and checks that both stages still read zero.
+
+Run from the repository root with Icarus Verilog and the built checker.
+
+```sh
+python3 -B bench/data_hold/direct/check.py
+python3 -B tests/test_cdc_payload_hold.py build-release/svlens -k checked_direct_capture_depth
+```
+
+The test selects `--data-hold-direct late.stage1` and checks the exact
+depth and a budget one step shorter. For the default `Wait=90`, depth
+91 leaves data-hold unproven and depth 92 gives a change at step 91 and
+a capture at step 92. This is a diagnostic of first-sample timing.
+Whether the word requires a stability guarantee depends on its use.
+
 ## Directed samples
 
 [samples.csv](samples.csv) labels individual transfers. Clocks run through

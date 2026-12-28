@@ -162,6 +162,7 @@ void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& qu
         }
         p.edges = std::move(alt.edge_order);
         p.trace = std::move(check.trace);
+        p.capture_window = std::move(check.capture_window);
         p.waveform = std::move(check.waveform);
         p.status = "violated";
     }
@@ -1192,6 +1193,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
             for (const auto& name : *names)
                 check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");
         const std::string scope = "Direct capture diagnostic. ";
+        check.direct_diagnostic = true;
         check.reason = scope + check.reason + result.caveat;
         if (hold_periodic_ && check.status == HoldCheck::Status::Violated) {
             check.periodic =

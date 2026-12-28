@@ -2234,13 +2234,96 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     out << "}\n";
 }
 
-bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, const std::string& top_module) const {
-    std::ostringstream json;
-    writeJSON(json);
-    std::string embedded = json.str();
-    for (size_t pos = embedded.find("</"); pos != std::string::npos; pos = embedded.find("</", pos + 3))
-        embedded.replace(pos, 2, "<\\/");
+// Stream JSON into a raw-text script without copying an entire SoC report
+// into the template. Neither a closing tag nor an HTML comment can start in it.
+class ScriptJsonBuffer final : public std::streambuf {
+public:
+    explicit ScriptJsonBuffer(std::ostream& out) : out_(out) { setp(buffer_, buffer_ + sizeof(buffer_)); }
 
+private:
+    std::ostream& out_;
+    char buffer_[8192];
+
+    int sync() override {
+        std::string_view rest(pbase(), static_cast<size_t>(pptr() - pbase()));
+        while (!rest.empty()) {
+            const auto pos = rest.find('<');
+            if (pos == rest.npos)
+                break;
+            out_ << rest.substr(0, pos);
+            rest.remove_prefix(pos + 1);
+            if (rest.starts_with('/')) {
+                out_ << "<\\/";
+                rest.remove_prefix(1);
+            } else
+                out_ << "\\u003c";
+        }
+        out_ << rest;
+        setp(buffer_, buffer_ + sizeof(buffer_));
+        return out_ ? 0 : -1;
+    }
+
+    int_type overflow(int_type ch) override {
+        if (sync() != 0)
+            return traits_type::eof();
+        if (!traits_type::eq_int_type(ch, traits_type::eof()))
+            sputc(traits_type::to_char_type(ch));
+        return traits_type::not_eof(ch);
+    }
+};
+
+// Paths can be shared by distinct FFs. Use their positions in the node
+// array for edge endpoints, including same-domain arcs absent from crossings.
+static void writeNetwork(std::ostream& out, const AnalysisResult& result) {
+    std::unordered_map<const FFNode*, size_t> index;
+    index.reserve(result.ff_nodes.size());
+    auto field = [&](const char* key, const std::string& value) {
+        if (!value.empty())
+            out << ",\"" << key << "\":\"" << ReportGenerator::jsonEscape(value) << "\"";
+    };
+    out << "{\"nodes\":[";
+    for (const auto& ff : result.ff_nodes) {
+        if (!index.empty())
+            out << ',';
+        index.emplace(ff.get(), index.size());
+        out << "{\"name\":\"" << ReportGenerator::jsonEscape(ff->hier_path) << "\",\"width\":" << ff->width;
+        if (ff->domain) {
+            field("domain", ff->domain->canonical_name);
+            field("edge", edgeName(ff->domain->edge));
+        }
+        field("clock", ff->clock_path);
+        if (const auto* reset = ff->reset) {
+            field("reset", reset->hier_path);
+            out << ",\"reset_async\":" << (reset->is_async ? "true" : "false");
+            field("reset_polarity", reset->polarity == ResetSignal::Polarity::ActiveLow ? "active_low" : "active_high");
+        }
+        if (const auto* sm = result.sourceManager; sm && ff->location.valid()) {
+            const std::string name(sm->getFileName(ff->location));
+            if (!name.empty()) {
+                field("file", commoncli::reportPath(name));
+                out << ",\"line\":" << sm->getLineNumber(ff->location)
+                    << ",\"column\":" << sm->getColumnNumber(ff->location);
+            }
+        }
+        out << '}';
+    }
+    out << "],\"edges\":[";
+    bool first = true;
+    for (const auto& edge : result.edges) {
+        const auto src = index.find(edge.source), dst = index.find(edge.dest);
+        if (src == index.end() || dst == index.end())
+            continue;
+        if (!first)
+            out << ',';
+        first = false;
+        const int flags =
+            edge.control_only | (edge.has_comb_logic << 1) | (edge.mux_select << 2) | (edge.reconvergent << 3);
+        out << '[' << src->second << ',' << dst->second << ',' << flags << ']';
+    }
+    out << "]}";
+}
+
+bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, const std::string& top_module) const {
     std::string title;
     for (char c : top_module.empty() ? std::string("CDC analysis") : top_module) {
         switch (c) {
@@ -2265,19 +2348,37 @@ bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, con
         }
     }
 
-    std::string html(CDC_HTML_TEMPLATE);
-    auto replaceAll = [&](const std::string& marker, const std::string& value) {
-        size_t pos = 0;
-        while ((pos = html.find(marker, pos)) != std::string::npos) {
-            html.replace(pos, marker.size(), value);
-            pos += value.size();
-        }
-    };
-    replaceAll("{{TOP_MODULE}}", title);
-    replaceAll("{{JSON_DATA}}", embedded);
     std::ofstream out(output_path);
     if (!out.is_open())
         return false;
+
+    // Scan only the template. Marker-like text in the design name or
+    // embedded data must never trigger another substitution.
+    std::string_view html(CDC_HTML_TEMPLATE);
+    while (!html.empty()) {
+        const auto begin = html.find("{{");
+        if (begin == html.npos)
+            break;
+        const auto end = html.find("}}", begin + 2);
+        if (end == html.npos)
+            break;
+        out << html.substr(0, begin);
+        const auto marker = html.substr(begin, end + 2 - begin);
+        if (marker == "{{TOP_MODULE}}")
+            out << title;
+        else if (marker == "{{JSON_DATA}}" || marker == "{{NETWORK_DATA}}") {
+            ScriptJsonBuffer buffer(out);
+            std::ostream json(&buffer);
+            if (marker == "{{JSON_DATA}}")
+                writeJSON(json);
+            else
+                writeNetwork(json, result_);
+            if (!json.flush())
+                return false;
+        } else
+            out << marker;
+        html.remove_prefix(end + 2);
+    }
     out << html;
     return finishWrite(out);
 }

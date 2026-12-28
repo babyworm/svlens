@@ -303,6 +303,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
   render();
 })();
 </script>
+<script id="network-data" type="application/json">{{NETWORK_DATA}}</script>
 </body>
 </html>)SVLENSHTML";
 

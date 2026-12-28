@@ -1583,6 +1583,49 @@ TEST_CASE("CDC ReportGenerator: HTML embeds navigable crossing data safely", "[c
     CHECK(html.find("review </script> path") == std::string::npos);
 }
 
+TEST_CASE("CDC ReportGenerator: HTML embeds the FF network with distinct driver identities", "[cdc][report][html]") {
+    auto result = makeCdcResult();
+    result.ff_nodes.clear();
+    auto ff = [&](std::string path, ClockDomain* domain) {
+        auto& node = result.ff_nodes.emplace_back(std::make_unique<FFNode>());
+        node->hier_path = path;
+        node->domain = domain;
+        return node.get();
+    };
+    auto* src = ff("soc.s", result.clock_db.domains[0].get());
+    auto* other = ff("soc.s", result.clock_db.domains[1].get());
+    auto* dst = ff("soc.d", nullptr);
+    src->clock_path = "soc.clk";
+    src->width = 3;
+    ResetSignal reset;
+    reset.hier_path = "rst</script><!--<script>{{TOP_MODULE}}";
+    reset.is_async = true;
+    src->reset = &reset;
+    result.edges.emplace_back().source = src; // dangling destination must not become a link
+    auto& edge = result.edges.emplace_back();
+    edge.source = other;
+    edge.dest = dst;
+    edge.control_only = edge.mux_select = edge.has_comb_logic = edge.reconvergent = true;
+    result.edges.push_back({dst, src});
+
+    ReportGenerator generator(result);
+    const auto path = fs::temp_directory_path() / "svlens_cdc_network.html";
+    REQUIRE(generator.generateHTML(path, "{{JSON_DATA}}"));
+    const auto html = readHoldReport(path);
+    const auto start = html.find(R"(<script id="network-data" type="application/json">)");
+    REQUIRE(start != std::string::npos);
+    const auto network = html.substr(start, html.find("</script>", start) - start);
+    CHECK(network.find(R"("name":"soc.s","width":3,"domain":"sys_clk","edge":"posedge")") != std::string::npos);
+    CHECK(network.find(R"("clock":"soc.clk")") != std::string::npos);
+    CHECK(network.find(R"("reset_async":true,"reset_polarity":"active_low")") != std::string::npos);
+    CHECK(network.find(R"("name":"soc.d","width":1})") != std::string::npos);
+    CHECK(network.find(R"("edges":[[1,2,15],[2,0,0]])") != std::string::npos);
+    CHECK(network.find("<!--") == std::string::npos);
+    CHECK(network.find("{{TOP_MODULE}}") != std::string::npos);
+    CHECK(html.find("{{JSON_DATA}}") != std::string::npos);
+    CHECK(html.find("{{NETWORK_DATA}}") == std::string::npos);
+}
+
 TEST_CASE("CDC ReportGenerator: reset usage groups FF sinks by reset path", "[cdc][report][reset]") {
     auto result = makeCdcResult();
     auto reset = std::make_unique<ResetSignal>();

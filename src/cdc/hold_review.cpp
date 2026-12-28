@@ -986,8 +986,16 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
                 }
                 if (next.check.status != HoldCheck::Status::Unproven || next.check.step_limit)
                     result = std::move(next);
-                else
+                else if (const auto& stop = next.check.resource_limit) {
+                    // Keep the earlier attempt's evidence, but explain why more steps did not settle the row.
+                    const std::string_view kind = stop->kind;
+                    const auto* units = kind == "bdd_nodes" ? "BDD nodes" : kind == "depth" ? "rounds" : "variables";
+                    result.check.reason =
+                        "The data-hold retry reached the limit of " + std::to_string(stop->limit) + " " + units +
+                        " during " + stop->phase + ". The earlier attempt needed more than " +
+                        std::to_string(result.check.step_limit->budget) + " steps. " + next.check.reason;
                     result.check.resource_limit = std::move(next.check.resource_limit);
+                }
             }
         } else if (named) {
             result = search(*source->second, *dest->second);

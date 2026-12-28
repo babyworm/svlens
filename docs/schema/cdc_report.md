@@ -784,7 +784,9 @@ has the path of that port: `top.bus.tx.valid`.
     depth and per-diagram node limits independently. `budget`, `spent`
     and `tracked_bits` describe the attempt that hit this limit. If a
     larger retry reached a resource limit, the earlier `step_limit` stays
-    visible alongside it. Neither limit is a verdict about the circuit.
+    visible alongside it. In this case `reason` gives the retry limit and
+    phase first, then the earlier step budget. Neither limit is a verdict
+    about the circuit.
     For the main temporal search, both limits report `peak_rings`. This is
     the largest number of reachability rounds built in that attempt,
     including the initial target set. Zero means no such set was built.

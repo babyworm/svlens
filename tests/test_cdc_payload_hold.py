@@ -2334,6 +2334,11 @@ endmodule
         self.assertEqual((stop["kind"], stop["limit"]), ("variables", 8192))
         self.assertGreater(stop["budget"], check["step_limit"]["budget"])
         self.assertLess(stop["spent"], stop["budget"])
+        self.assertIn("retry", check["reason"])
+        self.assertIn("8192", check["reason"])
+        self.assertIn("variable", check["reason"])
+        self.assertIn("step", check["reason"])
+        self.assertIn(str(check["step_limit"]["budget"]), check["reason"])
 
     def test_direct_copy_with_a_clock_gate_still_checks_the_sender(self):
         design = """

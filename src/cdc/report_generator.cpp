@@ -3,7 +3,9 @@
 #include "cdc_html_template.h"
 #include "hold_waveform.h"
 #include "port_input_groups.h"
+#include <slang/ast/Expression.h>
 #include <slang/ast/symbols/BlockSymbols.h>
+#include <slang/ast/symbols/InstanceSymbols.h>
 #include <slang/text/SourceManager.h>
 #include <fstream>
 #include <algorithm>
@@ -242,26 +244,90 @@ static std::map<std::string, ResetUsageRecord> collectResetUsage(const AnalysisR
     return usage;
 }
 
+EndpointLocations::EndpointLocations(const AnalysisResult& result) : result_(result) {
+    nodes_.reserve(result.ff_nodes.size());
+    for (const auto& ff : result.ff_nodes) {
+        auto& match = nodes_[ff->hier_path];
+        if (!match.first)
+            match.first = ff.get();
+        match.last = ff.get();
+    }
+}
+
+EndpointLocations::Match EndpointLocations::find(std::string_view path) const {
+    const auto it = nodes_.find(path);
+    return it == nodes_.end() ? Match{} : it->second;
+}
+
+slang::SourceLocation EndpointLocations::location(std::string_view path) const {
+    // An output FF can also be a top port. Keep its original anchor.
+    if (const auto* ff = find(path).first; ff && ff->location.valid())
+        return ff->location;
+    const auto* top = result_.top;
+    if (!top || !path.starts_with(top->name))
+        return {};
+    path.remove_prefix(top->name.size());
+    if (!path.starts_with('.'))
+        return {};
+    path.remove_prefix(1);
+    // A selected port still refers to the port declaration. Never turn a
+    // nested instance or a field with the same leaf name into a top port.
+    const auto* port = top->body.findPort(path);
+    if (!port && path.ends_with(']')) {
+        const auto bracket = path.find('[');
+        if (bracket != path.npos && path.find_first_not_of("0123456789-:[]", bracket) == path.npos)
+            port = top->body.findPort(path.substr(0, bracket));
+    }
+    return port ? port->location : slang::SourceLocation{};
+}
+
+std::string EndpointLocations::format(slang::SourceLocation loc) const {
+    const auto* manager = result_.sourceManager;
+    if (!manager || !loc.valid())
+        return {};
+    const std::string file(manager->getFileName(loc));
+    if (file.empty())
+        return {};
+    return commoncli::reportPath(file) + ":" + std::to_string(manager->getLineNumber(loc)) + ":" +
+           std::to_string(manager->getColumnNumber(loc));
+}
+
+std::string EndpointLocations::describe(std::string_view path) const {
+    return format(location(path));
+}
+
+std::string EndpointLocations::writes(std::string_view path) const {
+    // These are possible assignment sites, including reset writes. They
+    // cannot establish which branch a counterexample took.
+    const auto match = find(path);
+    if (!match.first || match.first != match.last)
+        return {};
+    std::string sites;
+    std::vector<slang::SourceLocation> seen;
+    for (const auto* target : match.first->targets) {
+        if (!target)
+            continue;
+        const auto loc = target->sourceRange.start();
+        if (std::ranges::find(seen, loc) != seen.end())
+            continue;
+        seen.push_back(loc);
+        if (const auto site = format(loc); !site.empty()) {
+            if (!sites.empty())
+                sites += ", ";
+            sites += site;
+        }
+    }
+    return sites;
+}
+
 // Rebuild per report so all references stay local to the current analysis.
-struct ReportIndex {
+struct ReportIndex : EndpointLocations {
     const ClockDatabase& clocks;
-    // Locations use the first driver, toggle sources use the last. Chain
-    // stages and primitive assertions require a unique driver.
-    struct Match {
-        const FFNode* first = nullptr;
-        const FFNode* last = nullptr;
-    };
-    std::unordered_map<std::string_view, Match> nodes;
+    using EndpointLocations::find;
     std::unordered_map<const FFNode*, const FFNode*> next;
 
-    explicit ReportIndex(const AnalysisResult& result, bool includeStages) : clocks(result.clock_db) {
-        nodes.reserve(result.ff_nodes.size());
-        for (const auto& ff : result.ff_nodes) {
-            auto& match = nodes[ff->hier_path];
-            if (!match.first)
-                match.first = ff.get();
-            match.last = ff.get();
-        }
+    explicit ReportIndex(const AnalysisResult& result, bool includeStages)
+        : EndpointLocations(result), clocks(result.clock_db) {
         if (!includeStages)
             return;
         for (const auto& edge : result.edges) {
@@ -271,11 +337,6 @@ struct ReportIndex {
             if (!inserted && it->second != edge.dest)
                 it->second = nullptr; // Distinct successors make a chain ambiguous.
         }
-    }
-
-    Match find(std::string_view path) const {
-        const auto it = nodes.find(path);
-        return it == nodes.end() ? Match{} : it->second;
     }
 
     const FFNode* unique(std::string_view path) const {
@@ -323,7 +384,7 @@ static const char* severityToString(Severity sev) {
     return "unknown";
 }
 
-static const char* holdStatusToString(HoldCheck::Status status) {
+const char* holdStatusToString(HoldCheck::Status status) {
     switch (status) {
     case HoldCheck::Status::Unproven:
         return "unproven";
@@ -1005,6 +1066,7 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
     }
     out << "\n## Crossings\n\n";
     const PortInputGroups inputs(result_);
+    const EndpointLocations locations(result_);
     auto writeCrossing = [&](const CrossingReport& c, bool nested) {
         const bool summary = nested && c.rule == "Port_input";
         out << (nested ? "#### " : "### ") << c.id << ": ";
@@ -1043,6 +1105,14 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (!nested)
             out << "- Source: " << mdEscape(c.source_signal) << "\n";
         out << (summary ? "- Representative: " : "- Dest: ") << mdEscape(c.dest_signal) << "\n";
+        const auto endpoint = [&](const char* role, const std::string& signal) {
+            if (const auto loc = locations.describe(signal); !loc.empty())
+                out << "- " << role << " location: " << mdEscape(loc) << "\n";
+            if (const auto sites = locations.writes(signal); !sites.empty())
+                out << "- " << role << " writes: " << mdEscape(sites) << "\n";
+        };
+        endpoint("Source", c.source_signal);
+        endpoint(summary ? "Representative" : "Destination", c.dest_signal);
         if (!c.path.empty()) {
             out << (summary ? "- Receivers: " : "- Path: ");
             for (size_t i = 0; i < c.path.size(); i++) {
@@ -1665,10 +1735,9 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     auto writeSourceLocation = [&](const char* prefix, const std::string& signal) {
         if (!result_.sourceManager)
             return;
-        const auto* ff = index.find(signal).first;
-        if (!ff || !ff->location.valid())
+        const auto location = index.location(signal);
+        if (!location.valid())
             return;
-        const auto location = ff->location;
         const std::string filename(result_.sourceManager->getFileName(location));
         if (filename.empty())
             return;

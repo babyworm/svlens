@@ -16,6 +16,7 @@ class SourceManager;
 }
 namespace slang::ast {
 class Expression;
+class InstanceSymbol;
 class ProceduralBlockSymbol;
 class ValueSymbol;
 } // namespace slang::ast
@@ -843,6 +844,7 @@ struct AnalysisResult {
     // Populated only by extended CDC runs, including designs with no ports.
     std::optional<StructuralSummary> structural;
     std::vector<ClockPhase> unused_clock_phases;
+    const slang::ast::InstanceSymbol* top = nullptr;
 
     [[nodiscard]] int violation_count() const;
     [[nodiscard]] int caution_count() const;

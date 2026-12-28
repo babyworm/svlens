@@ -854,12 +854,19 @@ has the path of that port: `top.bus.tx.valid`.
   * Packed pointer stages such as `{tail, pipe} <= {pipe, word}` count
     when the pipe consists of whole words and shifts unconditionally.
     A tap on an intermediate word prevents full stage credit.
-- optional `source_file`, `source_line`, `source_column` -- source FF
-  declaration location when known (`source_file` is relative to the
-  directory svlens ran in when the file is below it, and absolute
-  otherwise, never `../`; `dest_file` likewise)
-- optional `dest_file`, `dest_line`, `dest_column` -- destination FF
-  declaration location when known
+- Optional `source_file`, `source_line`, `source_column` and the equivalent
+  `dest_*` fields locate each endpoint independently. Lines and columns
+  start at one. Paths below the run directory are relative to it. Paths
+  outside it are absolute. For an FF, the location usually identifies
+  the declared variable. It can also point to a procedural block or
+  primitive instance. Otherwise an exact top-level port or a numeric
+  select such as `top.d[1]` uses the port declaration. Match the endpoint
+  name as well as the location when several instances share a definition.
+- The Markdown report lists source and destination locations separately.
+  When a single FF driver has known assignment sites, the corresponding
+  writes list gives the left-hand sides, including reset writes. These
+  are candidate sites. A trace may exercise only some of them. An absent
+  list gives no conclusion about the driver.
 - optional `waiver` -- present only on `WAIVED` crossings; see below
 - optional `declaration` -- present only on INFO crossings downgraded by a
   `--declare` entry; see below

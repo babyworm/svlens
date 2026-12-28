@@ -951,6 +951,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     int reqackSequence = 0;
     for (const auto* top : compilation.getRoot().topInstances) {
         if (top && top->name == opts.topModule) {
+            result.top = top;
             appendNamedReqackReviews(top->body, std::string(top->name), clockDb, crossings, reqackSequence);
             annotateFifoTransferContracts(top->body, std::string(top->name), crossings);
         }

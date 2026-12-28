@@ -11,6 +11,29 @@ namespace sv_cdccheck {
 // cdc_report.json "version"; docs/schema/cdc_report.md lists what each one changed.
 inline constexpr const char* kCdcReportVersion = "1.8";
 
+const char* holdStatusToString(HoldCheck::Status status);
+
+/// Reuse the per-report FF index for console, Markdown, JSON and waveforms.
+class EndpointLocations {
+public:
+    explicit EndpointLocations(const AnalysisResult& result);
+    [[nodiscard]] std::string describe(std::string_view path) const;
+    [[nodiscard]] std::string writes(std::string_view path) const;
+    [[nodiscard]] slang::SourceLocation location(std::string_view path) const;
+
+protected:
+    struct Match {
+        const FFNode* first = nullptr;
+        const FFNode* last = nullptr;
+    };
+    [[nodiscard]] Match find(std::string_view path) const;
+
+private:
+    const AnalysisResult& result_;
+    std::unordered_map<std::string_view, Match> nodes_;
+    [[nodiscard]] std::string format(slang::SourceLocation location) const;
+};
+
 /// Pass 6: Report generation
 class ReportGenerator {
 public:

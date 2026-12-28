@@ -44,6 +44,48 @@ module top(input logic clk_a, clk_b, sel, input logic [3:0] d,
         return self.report(rtl, options=("--sgdc", "design.sgdc"), files={"design.sgdc": clocks},
                            extended=extended, all_checks=all_checks)["crossings"]
 
+    def test_port_and_ff_coordinates_preserve_roles(self):
+        body = """logic a, b;
+always_ff @(posedge clk_a) a <= d[1];
+always_ff @(posedge clk_b) b <= d[1] ^ d[3];
+assign y = {a ^ b, a};"""
+        for combined in (False, True):
+            with self.subTest(combined=combined):
+                rows = self.sgdc_rows(body, all_checks=combined, reset=False)
+                branches = [r for r in rows if r["rule"] == "Port_unsync"]
+                self.assertEqual(len(branches), 2)
+                for branch in branches:
+                    self.assertEqual(branch["source"], "top.d[1]")
+                    self.assertEqual((branch["source_file"], branch["source_line"], branch["source_column"]),
+                                     ("top.sv", 2, 61))
+                    self.assertEqual((branch["dest_file"], branch["dest_line"], branch["dest_column"]),
+                                     ("top.sv", 4, 7 if branch["dest"] == "top.a" else 10))
+                out, = [r for r in rows if r["rule"] == "Port_output"]
+                self.assertEqual(out["dest"], "top.y[1]")
+                self.assertEqual((out["dest_file"], out["dest_line"], out["dest_column"]), ("top.sv", 3, 31))
+
+    def test_markdown_distinguishes_endpoint_and_write_sites(self):
+        rtl = """module top(input logic clk_a, clk_b, load, d,
+           output logic q);
+    logic a;
+    always_ff @(posedge clk_a) begin
+        if (load) a <= d;
+        else a <= 0;
+    end
+    always_ff @(posedge clk_b) q <= a;
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "top.sv").write_text(rtl)
+            cmd = [BINARY, "cdc", "--top", "top", "top.sv", "--format", "all", "-o", "out"]
+            proc = subprocess.run(cmd, cwd=tmp, text=True, capture_output=True)
+            self.assertNotEqual(proc.returncode, 255, proc.stderr)
+            md = Path(tmp, "out/cdc_report.md").read_text()
+            self.assertIn("- Source location: top.sv:3:11", md)
+            self.assertIn("- Destination location: top.sv:2:25", md)
+            self.assertIn("- Source writes: top.sv:5:19, top.sv:6:14", md)
+            self.assertIn("- Destination writes: top.sv:8:32", md)
+
     def test_reset_pin_and_data_consumers_are_distinct(self):
         for shared_reset in (False, True):
             first = ("@(posedge clk_a or negedge sel) if (!sel) a<=0; else a<=d[0];"

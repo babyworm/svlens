@@ -1,9 +1,9 @@
 """Report proven wire holes once, at the receiving input or the local wire."""
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 
 
 def run(rtl, *options, combined=False, save=None, added=None):
@@ -12,7 +12,7 @@ def run(rtl, *options, combined=False, save=None, added=None):
         mode = "all" if combined else "conn"
         cmd = [Path(sys.argv[1]).resolve(), mode, "test.sv", "--top", "top", "-o", "out", *options]
         cmd.extend(["--conn-format" if combined else "--format", "json"])
-        result = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(cmd, check=False, cwd=directory, capture_output=True, text=True, timeout=30)
         assert 0 <= result.returncode < 255, result.stderr
         path = Path(directory, "out/conn" if combined else "out", "connect_report.json")
         assert path.exists(), result.stderr
@@ -48,7 +48,43 @@ def probe(body, *options):
     """, *options)
 
 
+def masked_inputs():
+    bench = Path(__file__).resolve().parents[1] / "bench/conn_undriven"
+    labels = json.loads((bench / "labels.json").read_text())
+    binary = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory() as tmp:
+        for options in ([], ["--warn-partial-inputs"], ["--check-undriven-nets"], ["-GRepair=1"],
+                        ["--no-check-undriven"]):
+            cmd = [binary, "conn", bench / "masked.sv", "--top", "masked_inputs", "--format", "json",
+                   "-o", "out", *options]
+            p = subprocess.run(cmd, check=False, cwd=tmp, capture_output=True, text=True, timeout=30)
+            assert 0 <= p.returncode < 255, p.stderr
+            doc = json.loads(Path(tmp, "out/connect_report.json").read_text())
+            gaps = {}
+            for issue in doc["issues"]:
+                assert (issue["type"], issue["severity"]) == ("UNDRIVEN_INPUT", "ERROR"), issue
+                assert "undriven_origins" not in issue, issue
+                gaps[issue["port"]] = [bit for r in issue["undriven_bits"] for bit in range(r["low"], r["high"] + 1)]
+            expected = {f"masked_inputs.u_{name}.i": case["gaps"] for name, case in labels.items() if case["gaps"]}
+            if "-GRepair=1" in options or "--no-check-undriven" in options:
+                expected = {}
+            assert gaps == expected and p.returncode == len(expected), (options, gaps, expected)
+
+            # The value can change through a mask or a shift. Even an
+            # unmasked lane is not a declaration of signal identity.
+            pairs = []
+            for c in doc["connections"]:
+                assert c["kind"] == "approximate" and c["source"] == "masked_inputs.tx.q[3:0]", c
+                src, dst = c["source_bits"], c["dest_bits"]
+                pairs.extend((c["dest"], a, b) for a, b in zip(range(src["low"], src["high"] + 1),
+                                                               range(dst["low"], dst["high"] + 1), strict=True))
+            lanes = [(f"masked_inputs.u_{name}.i[7:0]", int(bit), i) for name, case in labels.items()
+                     for i, bit in enumerate(reversed(case["tx_msb_first"])) if bit != "-"]
+            assert sorted(pairs) == sorted(lanes), (options, pairs, lanes)
+
+
 if __name__ == "__main__":
+    masked_inputs()
     issues = run((Path(__file__).parent / "conn/paired/links.sv").read_text())
     for name in ("alias_hole", "partial"):
         issue, = [i for i in issues if i["port"] == "top.u_rx_" + name + ".data"]
@@ -81,7 +117,7 @@ if __name__ == "__main__":
         for i in hits:
             assert (i["type"], i["severity"]) == ("UNDRIVEN_NET", "ERROR"), i
             lo, hi = expected[i["port"]]
-            assert i["undriven_bits"] == [dict(low=lo, high=hi)], i
+            assert i["undriven_bits"] == [{"low": lo, "high": hi}], i
 
     fixed = local.replace("endmodule", '''
         assign partial[7:4] = d[7:4];

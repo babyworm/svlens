@@ -111,6 +111,8 @@ private:
         uint32_t offset = 0;
         uint32_t width() const { return static_cast<uint32_t>(std::abs(wire.left - wire.right) + 1); }
     };
+    static const slang::ast::Expression* binaryRanges(const slang::ast::Expression& expr, const std::string& scopePath,
+                                                      std::vector<Candidate>& ranges);
     static std::vector<Candidate> runtimeRanges(const slang::ast::Expression& expr, const std::string& scopePath);
     enum class WidthLoss : uint8_t { None, Net, Cast };
     struct BitFlowLink {

@@ -1475,6 +1475,82 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::resolveWireRa
                      right, storage.value_or(0)};
 }
 
+// Each active lane requires its source even if the value changes. A known
+// operation can yield no dependencies, e.g. an all-zero AND mask. Only
+// nullptr requests the conservative fallback for an unsupported operation.
+const slang::ast::Expression* ConnectionExtractor::binaryRanges(const slang::ast::Expression& expr,
+                                                                const std::string& scopePath,
+                                                                std::vector<Candidate>& ranges) {
+    using namespace slang::ast;
+    const auto& op = expr.as<BinaryExpression>();
+    const auto width = expr.type->getBitWidth();
+    if (!width || width > 4096)
+        return nullptr;
+    const bool invert = op.op == BinaryOperator::BinaryXor || op.op == BinaryOperator::BinaryXnor;
+    const bool mask = op.op == BinaryOperator::BinaryAnd || op.op == BinaryOperator::BinaryOr;
+    if (!mask && !invert && op.op != BinaryOperator::LogicalShiftLeft && op.op != BinaryOperator::LogicalShiftRight)
+        return nullptr;
+    auto constant = [](const Expression& expr) -> std::optional<slang::SVInt> {
+        const auto& raw = expr.unwrapImplicitConversions();
+        if (const auto* literal = raw.as_if<IntegerLiteral>())
+            return literal->getValue();
+        const auto* value = expr.getConstant();
+        if (const auto* ref = raw.as_if<NamedValueExpression>(); ref && ref->symbol.kind == SymbolKind::Parameter)
+            value = &ref->symbol.as<ParameterSymbol>().getValue();
+        if (value && value->isInteger())
+            return value->integer();
+        return std::nullopt;
+    };
+    const auto* data = &op.left();
+    auto bits = constant(op.right());
+    if (!bits && (mask || invert)) {
+        bits = constant(op.left());
+        data = &op.right();
+    }
+    if (!bits || bits->hasUnknown() || !namedBaseSymbol(*data) || data->type->getBitWidth() != width ||
+        hasNonIdentityConversion(*data))
+        return nullptr;
+    const auto source = resolveWireRange(*data, scopePath, width);
+    if (!source)
+        return nullptr;
+    auto emit = [&](uint32_t from, uint32_t to, uint32_t size) {
+        auto wire = *source;
+        const int64_t step = wire.left >= wire.right ? 1 : -1;
+        wire.right += step * from;
+        wire.left = wire.right + step * (size - 1);
+        ranges.push_back({std::move(wire), to});
+    };
+    if (invert) {
+        emit(0, 0, width);
+        return data;
+    }
+    if (!mask) {
+        const auto amount = bits->as<uint32_t>();
+        if (!amount)
+            return nullptr;
+        if (*amount < width) {
+            const bool left = op.op == BinaryOperator::LogicalShiftLeft;
+            emit(left ? 0 : *amount, left ? *amount : 0, width - *amount);
+        }
+        return data;
+    }
+
+    if (bits->getBitWidth() != width)
+        return nullptr;
+    const bool pass = op.op == BinaryOperator::BinaryAnd;
+    for (uint32_t bit = 0; bit < width;) {
+        if (bool((*bits)[int32_t(bit)]) != pass) {
+            ++bit;
+            continue;
+        }
+        const auto first = bit++;
+        while (bit < width && bool((*bits)[int32_t(bit)]) == pass)
+            ++bit;
+        emit(first, first, bit - first);
+    }
+    return data;
+}
+
 bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                                         const std::string& scopePath, bool approximate, bool forceInteresting) {
     constexpr uint32_t kMaxMappedWidth = 4096;
@@ -1521,72 +1597,19 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
     }
 
     const size_t firstLink = bitFlowLinks_.size();
-    // Masks and logical shifts prove positions, never signal identity or
-    // driver coverage. Keep unsupported expressions on the ordinary path.
-    auto mapBinary = [&](const slang::ast::BinaryExpression& op) {
-        using namespace slang::ast;
-        const bool mask = op.op == BinaryOperator::BinaryAnd || op.op == BinaryOperator::BinaryOr;
-        if (!mask && op.op != BinaryOperator::LogicalShiftLeft && op.op != BinaryOperator::LogicalShiftRight)
-            return false;
-        auto constant = [](const Expression& expr) -> std::optional<slang::SVInt> {
-            const auto& raw = expr.unwrapImplicitConversions();
-            if (const auto* literal = raw.as_if<IntegerLiteral>())
-                return literal->getValue();
-            const auto* value = expr.getConstant();
-            if (const auto* ref = raw.as_if<NamedValueExpression>(); ref && ref->symbol.kind == SymbolKind::Parameter)
-                value = &ref->symbol.as<ParameterSymbol>().getValue();
-            if (value && value->isInteger())
-                return value->integer();
-            return std::nullopt;
-        };
-        const auto* data = &op.left();
-        auto bits = constant(op.right());
-        if (!bits && mask) {
-            bits = constant(op.left());
-            data = &op.right();
-        }
-        if (!bits || bits->hasUnknown() || !namedBaseSymbol(*data) || data->type->getBitWidth() != rhsWidth ||
-            hasNonIdentityConversion(*data) || hasNonIdentityConversion(lhs))
-            return false;
-        const auto source = resolveWireRange(*data, scopePath, rhsWidth);
-        const auto dest = resolveWireRange(lhs, scopePath, lhsWidth);
-        if (!source || !dest)
-            return false;
-        auto emit = [&](uint32_t from, uint32_t to, uint32_t size) {
-            bitFlowLinks_.push_back(
-                {*source, *dest, from, to, size, true, true, namedBaseSymbol(*data), namedBaseSymbol(lhs)});
-        };
-        if (!mask) {
-            const auto amount = bits->as<uint32_t>();
-            if (!amount)
-                return false;
-            if (*amount < rhsWidth) {
-                const bool left = op.op == BinaryOperator::LogicalShiftLeft;
-                emit(left ? 0 : *amount, left ? *amount : 0, rhsWidth - *amount);
+    if (!approximate && rhs.kind == slang::ast::ExpressionKind::BinaryOp && !hasNonIdentityConversion(lhs)) {
+        std::vector<Candidate> lanes;
+        const auto* data = binaryRanges(rhs, scopePath, lanes);
+        if (auto dest = data ? resolveWireRange(lhs, scopePath, lhsWidth) : std::nullopt) {
+            for (const auto& lane : lanes) {
+                bitFlowLinks_.push_back({lane.wire, *dest, 0, lane.offset, lane.width(), true, true,
+                                         namedBaseSymbol(*data), namedBaseSymbol(lhs)});
+                bitFlowLinks_.back().positionalCoverage = true;
             }
+            if (recordTrace_)
+                traceLinks_[&rhs] = {firstLink, bitFlowLinks_.size()};
             return true;
         }
-
-        if (bits->getBitWidth() != rhsWidth)
-            return false;
-        const bool pass = op.op == BinaryOperator::BinaryAnd;
-        for (uint32_t bit = 0; bit < rhsWidth;) {
-            if (bool((*bits)[int32_t(bit)]) != pass) {
-                ++bit;
-                continue;
-            }
-            const auto first = bit++;
-            while (bit < rhsWidth && bool((*bits)[int32_t(bit)]) == pass)
-                ++bit;
-            emit(first, first, bit - first);
-        }
-        return true;
-    };
-    if (!approximate && rhsWidth > 1 && rhs.kind == slang::ast::ExpressionKind::BinaryOp &&
-        mapBinary(rhs.as<slang::ast::BinaryExpression>())) {
-        if (recordTrace_)
-            traceLinks_[&rhs] = {firstLink, bitFlowLinks_.size()};
-        return true;
     }
 
     struct Part {
@@ -2655,6 +2678,17 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         bindings.push_back({port, driver, wire, port.fullPath(), right, kind, &value});
     };
     const bool inputBinding = &bindings == &rangeBindings_ && port.direction == ArgumentDirection::In;
+    if (inputBinding && value.kind == ExpressionKind::BinaryOp) {
+        std::vector<Candidate> lanes;
+        const auto* data = binaryRanges(value, scopePath, lanes);
+        if (!data)
+            return false;
+        for (const auto& lane : lanes) {
+            add(lane.wire, offset + lane.offset, ConnectionKind::Approximate);
+            bindings.back().actual = data;
+        }
+        return true;
+    }
     if (const auto* cast = value.as_if<ConversionExpression>(); inputBinding && cast && narrowsNamedValue(*cast)) {
         const auto& signal = cast->operand();
         auto wire = resolveWireRange(signal, scopePath, signal.type->getBitWidth());
@@ -3151,8 +3185,10 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         if (canBridge || inputChoice) {
             const auto begin = rangeBindings_.size();
             const bool repeated = actual.kind == slang::ast::ExpressionKind::Replication;
+            const bool binaryInput = actual.kind == slang::ast::ExpressionKind::BinaryOp &&
+                                     pinfo.direction == slang::ast::ArgumentDirection::In;
             const bool truncateMux = inputChoice && actual.type->getBitWidth() > pinfo.width;
-            if ((repeated || mux || !packedParts(actual).empty() || !selectors.empty()) &&
+            if ((repeated || binaryInput || mux || !packedParts(actual).empty() || !selectors.empty()) &&
                 (actual.type->getBitWidth() == pinfo.width || truncateMux) &&
                 bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
                 if (checkPartialInputs_ && pinfo.direction == slang::ast::ArgumentDirection::In &&
@@ -5044,7 +5080,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         });
     top.body.visit(visitor);
 
-    // Only propagate a proven hole through a sole exact copy. Constant
+    // Propagate holes only through a sole writer with required lanes. Constant
     // padding and additional writers stay covered. Each bit can clear once.
     std::vector<Coverage*> pending;
     auto enqueue = [&](Coverage& coverage) {

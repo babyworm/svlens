@@ -1,0 +1,3 @@
+min_sync_stages: 2
+reset_policy:
+  check_same_clock_reset_crossings: true

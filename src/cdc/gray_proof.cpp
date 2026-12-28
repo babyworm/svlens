@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <functional>
 #include <map>
 #include <random>
@@ -835,6 +836,93 @@ Word countOf(BitModel& model, const Word& code, const ResetPins& is_reset, Effor
         }
     } catch (const GiveUp&) {}
     return {};
+}
+
+// Prove the actual cycle of a small registered encoder. The index can pause
+// or advance, and the last legal slot need not be the largest binary value.
+// All other inputs are free. A proof here says nothing about FIFO addressing.
+size_t grayRingSlots(BitModel& model, const Word& code, const ResetPins& is_reset, Effort& effort) {
+    const auto& g = model.graph;
+    if (code.size() < 2 || code.size() > 8 || g.node(code.front()).kind != Kind::Register)
+        return 0;
+    const auto clock = model.clocking(code.front());
+    if (clock.controls.size() != 1)
+        return 0;
+    const Bit reset = clock.controls.front();
+    if (g.node(reset).kind != Kind::Input || InReset(model, is_reset, effort).of(reset).level != True)
+        return 0;
+    auto aligned = [&](Bit x) {
+        if (g.node(x).kind != Kind::Register || model.startsLate(x))
+            return false;
+        const auto& other = model.clocking(x);
+        return !other.problem && other.edge == clock.edge && other.controls == clock.controls;
+    };
+    if (!std::ranges::all_of(code, aligned))
+        return 0;
+
+    const Word encoded = nextOf(model, code);
+    Word count;
+    for (Bit x : leavesOf(g, encoded, effort)) {
+        if (x == (reset & ~Bit(1)))
+            continue;
+        if (!aligned(x) || std::ranges::find(code, x) != code.end())
+            return 0;
+        if (count.empty())
+            count = model.value(*g.leafOf(x).symbol);
+        if (std::ranges::find(count, x) == count.end())
+            return 0;
+    }
+    if (count.size() != code.size() || !std::ranges::all_of(count, aligned))
+        return 0;
+
+    const Word next = nextOf(model, count);
+    Functions::Scope scope{.roots = encoded, .states = {count}, .whole = true};
+    scope.roots.insert(scope.roots.end(), next.begin(), next.end());
+    scope.roots.push_back(reset);
+    Functions logic(g, scope, effort);
+    logic.set(count, logic.bits[0]);
+    logic.run();
+    Bdd& bdd = logic.bdd;
+    const Fn active = logic.of(reset);
+    for (const auto* word : {&encoded, &next})
+        for (Bit x : *word)
+            if (bdd.both(active, logic.of(x)) != False)
+                return 0;
+
+    const Fns loaded = logic.of(next);
+    auto equals = [&](const Fns& bits, size_t value) {
+        Fn match = True;
+        for (size_t i = 0; i < bits.size(); ++i)
+            match = bdd.both(match, bits[i] ^ ((value >> i) & 1 ? 0 : 1));
+        return match;
+    };
+    const Fn wraps = equals(loaded, 0);
+    const size_t limit = size_t(1) << count.size();
+    std::vector<bool> seen(limit);
+    size_t previous = 0;
+    for (size_t i = 0; i < limit; ++i) {
+        effort.spend(count.size());
+        const Fn here = bdd.both(active ^ 1, equals(logic.bits[0], i));
+        size_t value = 0;
+        for (size_t j = 0; j < encoded.size(); ++j)
+            if (bdd.both(here, logic.of(encoded[j])) != False)
+                value |= size_t(1) << j;
+        if (seen[value] || (i == 0 ? value != 0 : !std::has_single_bit(value ^ previous)))
+            return 0;
+        seen[value] = true;
+        previous = value;
+
+        // Only count zero is reachable at release. Inductively close each
+        // successor set before excluding the unused tail of the binary range.
+        const Fn moving = bdd.both(here, equals(loaded, i) ^ 1);
+        if (moving == False)
+            return 0;
+        if (bdd.both(moving, wraps ^ 1) == False)
+            return i >= 3 && std::has_single_bit(value) ? i + 1 : 0;
+        if (i + 1 == limit || bdd.both(moving, equals(loaded, i + 1) ^ 1) != False)
+            return 0;
+    }
+    return 0;
 }
 
 std::optional<bool> writesWhenFull(BitModel& model, const Word& pointer, const Word& memory, const Word& other_side,

@@ -1088,8 +1088,20 @@ or a waiver handled it.
   A system task that slang does not know, such as `$fsdbDumpvars`, counts as
   one for simulation only: what it names is not looked at.
   Each proof has a limit of steps, and so have all those of a run together.
-  An early wrap, mismatched enables, or an unproven encoding leaves
-  the ordinary bus checks in effect, regardless of signal names.
+  A separate proof can cover early wrap for a 2 to 8 bit registered
+  encoder of one same-width slot counter. Both must share a clock and
+  an asynchronous startup reset to zero. The encoder must load a function
+  of the previous slot alone outside reset. For each slot starting at zero,
+  svlens checks all input values for a hold or a single advance until a
+  required return to zero. It checks the reset code, distinct codes and
+  single-bit changes including the last-to-first step. The unused binary
+  tail is excluded only after proving this cycle is closed.
+  `gray_ring=N` in the rationale records the number of slots. This covers
+  `Ac_cdc04` and equal-depth reconvergence of different lanes of this
+  bus. It cannot qualify FIFO pointers, clear duplicate synchronizers or
+  establish physical skew and reset timing. See the
+  [structural examples](../../bench/cdc_structural/README.md).
+  An unproven encoding leaves the ordinary bus checks in effect.
   A proven Gray bus synchronized as a single bus keeps its flop-chain
   `sync_type` and does not trigger `Ac_cdc04`
 - `johnson_counter` -- a synchronized crossing (bit by bit or as one bus)

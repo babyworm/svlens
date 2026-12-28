@@ -22,6 +22,9 @@ using ResetPins = std::function<bool(const slang::ast::ValueSymbol&, uint32_t, b
 /// loads only from the counter and asynchronous controls. Empty when this is not proven.
 Word countOf(BitModel& model, const Word& code, const ResetPins& is_reset, Effort& effort);
 
+/// Number of slots in a proven cyclic single-bit encoding, or zero without a proof.
+size_t grayRingSlots(BitModel& model, const Word& code, const ResetPins& is_reset, Effort& effort);
+
 /// Whether the registers of a write pointer can wait for the registers `other_side`, or for logic that is not modelled,
 /// while `memory` is written. A FIFO that does so when it is full overwrites an entry, unless it always leaves that one
 /// free or its inputs prevent the write. Empty when this is not known, as for a write that reads what the pointer waits

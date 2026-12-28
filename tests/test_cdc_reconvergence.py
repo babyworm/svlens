@@ -1,4 +1,5 @@
 """Check post-synchronizer bit paths and pre-synchronizer logic via the CDC CLI."""
+import hashlib
 import itertools
 import json
 from pathlib import Path
@@ -1313,6 +1314,101 @@ assign q = |last;
                 row, = self.run_cdc(case)
                 self.assertEqual(row["category"], "INFO" if step == 1 else "CAUTION")
                 self.assertEqual("encoding=gray" in row["rationale"], step == 1)
+
+    def test_structural_review_pairs(self):
+        root = Path(__file__).resolve().parents[1] / "bench/cdc_structural"
+        rules = json.loads((root / "mapping.json").read_text())
+        cases = [json.loads(line) for line in (root / "labels.jsonl").read_text().splitlines()]
+        self.assertEqual(len({case["id"] for case in cases}), 24)
+        pairs = {}
+        for case in cases:
+            name = case["id"]
+            with self.subTest(case=name, family=case["family"]):
+                path = root / "rtl" / (name + ".sv")
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), case["sha256"])
+                pairs.setdefault(case["pair"], []).append(case["positive"])
+                with tempfile.TemporaryDirectory() as tmp:
+                    cmd = [BINARY, "cdc", "--top", "dut", "--sdc", root / "clocks.sdc", "--extended-checks",
+                           "--sync-stages", "2", "--strict", "--format", "json", "-o", tmp, "-q", path]
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                    self.assertIn(proc.returncode, range(255), proc.stderr)
+                    report = json.loads(Path(tmp, "cdc_report.json").read_text())
+                target = [r for r in report["crossings"] if r["source"] == "dut.tx" and r["dest"] == "dut.meta"
+                          and r["source_domain"] == "clk_a" and r["dest_domain"] == "clk_b"]
+                self.assertTrue(target, "Missing endpoint")
+                self.assertEqual(report["summary"]["waived"], 0)
+                alerts = {r["rule"] for r in target if r["category"] in ("VIOLATION", "CAUTION")}
+                self.assertEqual(bool(alerts.intersection(rules[case["family"]]["svlens"])), bool(case["positive"]))
+        self.assertEqual(len(pairs), 12)
+        for labels in pairs.values():
+            self.assertCountEqual(labels, [0, 1])
+
+    def test_short_gray_ring_requires_a_closed_one_bit_cycle(self):
+        # A six-entry table with an unreachable tail. Only reachable codes
+        # matter, but the last to first transition and reset must be checked.
+        body = """
+logic [2:0] slot, tx, meta, settled;
+wire [2:0] offset = slot + 3'd1;
+always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) begin slot <= 0; tx <= 0; end
+    else begin
+        if (d) slot <= slot == 5 ? 0 : slot + 1'b1;
+        tx <= (offset ^ (offset >> 1)) ^ 3'd1;
+    end
+always_ff @(posedge clk_b) begin meta <= tx; settled <= meta; end
+assign q = ^settled;
+"""
+        for extended in (False, True):
+            for name, design in (
+                ("ring", body),
+                ("bad wrap", body.replace("(offset ^ (offset >> 1)) ^ 3'd1", "slot ^ (slot >> 1)")),
+                ("wrong reset", body.replace("tx <= 0", "tx <= 3")),
+                ("illegal slot", body.replace("slot <= 0", "slot <= 6")),
+                ("skip", body.replace("slot + 1'b1", "slot + 2")),
+                ("early clear", body.replace("slot == 5", "sel || slot == 5")),
+                ("independent enable", body.replace("tx <= (offset", "if (e) tx <= (offset")),
+                ("no reset", body.replace(" or negedge rst_n", "").replace("if (!rst_n)", "if (1'b0)")),
+            ):
+                with self.subTest(name=name, extended=extended):
+                    rows = self.run_cdc(design, extended=extended)
+                    row, = (x for x in rows if x["dest"] == "top.meta")
+                    if name == "ring":
+                        self.assertEqual(row["category"], "INFO")
+                        self.assertEqual(row["rationale"].count("gray_ring=6"), 1)
+                        self.assertNotEqual(row["sync_type"], "async_fifo")
+                    else:
+                        self.assertEqual(row["rule"], "Ac_cdc04")
+            rows = self.run_cdc(body, "--sync-stages", "3", extended=extended)
+            self.assertTrue(any(x["category"] == "VIOLATION" for x in rows))
+
+    def test_gray_lanes_must_arrive_at_the_same_depth(self):
+        # In 0,2,3,7,6,4 the predicate bit 0 AND NOT bit 1 is always
+        # false. Sampling 0 then 3 can make it true across two stages.
+        case = """
+logic [2:0] slot, tx, meta, settled, piped;
+wire [2:0] offset = slot + 3'd1;
+always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) begin slot <= 0; tx <= 0; end
+    else begin
+        if (d) slot <= slot == 5 ? 0 : slot + 1'b1;
+        tx <= (offset ^ (offset >> 1)) ^ 3'd1;
+    end
+always_ff @(posedge clk_b) begin
+    meta <= tx;
+    settled <= meta;
+    piped <= settled;
+    q <= settled[0] & ~piped[1];
+end
+"""
+        for extended in (False, True):
+            for rhs, expect in (("piped[1]", True), ("settled[1]", False), ("piped[0]", False)):
+                with self.subTest(extended=extended, rhs=rhs):
+                    rows = self.run_cdc(case.replace("piped[1]", rhs), extended=extended)
+                    joins = [r for r in rows if r["rule"] == "Ac_cdc03"]
+                    self.assertEqual(len(joins), int(expect))
+                    if expect:
+                        self.assertEqual(joins[0]["path"], ["top.meta[0]", "top.meta[1]", "top.q"])
+                        self.assertIn("depths=2,3", joins[0]["rationale"])
 
     def test_gray_table_bit_order(self):
         # A permutation preserves every transition, including wraparound. A

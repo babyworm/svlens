@@ -278,6 +278,9 @@ private:
     /// or by a proof on the logic when it is written in another way.
     bool isGrayCounter(const FFNode& ff) { return hasGrayForm(ff) || countBehind(ff); }
 
+    /// A closed single-bit cycle suffices for bus coherence, not FIFO pointer arithmetic.
+    size_t grayRingSize(const FFNode& ff);
+
     /// True when `ff` holds the gray code of a unit-step counter flop of its
     /// own domain (FFNode::gray_counter, FFNode::unit_counter) and updates in
     /// the same branches as that counter (FFNode::update_guard) and, for the

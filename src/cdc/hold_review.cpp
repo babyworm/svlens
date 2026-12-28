@@ -429,7 +429,8 @@ struct SyncVerifier::PointerLogic : Logic {
     struct Budget {
         size_t steps = size_t(1) << 27;
         int models = 0;
-    } pointers, storage, stages;
+    } pointers, storage, stages, rings;
+    std::unordered_map<const FFNode*, size_t> ring_sizes;
 
     // Asks within a part of the budget. Without an answer, that is the default of its type.
     template <typename Question> auto prove(Budget& budget, const Question& question) {
@@ -459,6 +460,17 @@ const ValueSymbol* SyncVerifier::countBehind(const FFNode& ff) {
         it->second = pointer_logic_->prove(pointer_logic_->pointers, [&](BitModel& model, Effort& effort) {
             const auto count = countOf(model, registerBits(model, ff), pointer_logic_->is_reset, effort);
             return count.empty() ? nullptr : model.graph.leafOf(count[0]).symbol;
+        });
+    return it->second;
+}
+
+size_t SyncVerifier::grayRingSize(const FFNode& ff) {
+    if (!pointer_logic_ || ff.width < 2 || ff.width > 8)
+        return 0;
+    const auto [it, added] = pointer_logic_->ring_sizes.try_emplace(&ff);
+    if (added)
+        it->second = pointer_logic_->prove(pointer_logic_->rings, [&](BitModel& model, Effort& effort) {
+            return grayRingSlots(model, registerBits(model, ff), pointer_logic_->is_reset, effort);
         });
     return it->second;
 }

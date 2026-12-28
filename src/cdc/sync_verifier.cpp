@@ -1486,6 +1486,10 @@ void SyncVerifier::detectLegacyBusCrossings() {
         // clock (detectJohnsonCounter, detectGrayCodePattern).
         if (src_it->second->twisted_ring || isGrayCounter(*src_it->second))
             continue;
+        if (const auto slots = grayRingSize(*src_it->second)) {
+            c.rationale += " Single-bit cycle after reset, gray_ring=" + std::to_string(slots) + ".";
+            continue;
+        }
         c.category = ViolationCategory::Caution;
         c.severity = Severity::Medium;
         c.id = "CAUTION-" + std::to_string(++caution_counter_);

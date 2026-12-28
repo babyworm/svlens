@@ -124,7 +124,7 @@ void visitBits(Arrivals& seen, Bits bits, Arrival arrival, auto&& fresh, auto&& 
                 seen.emplace_hint(std::next(it), end, Segment{it->second.hi, it->second.paths});
             it->second.hi = end;
             for (const auto& path : it->second.paths) {
-                if (path.index != arrival.index)
+                if (path.index != arrival.index || path.depth != arrival.depth)
                     join(path, arrival, Bits{bits.lo, end});
             }
             if (std::ranges::none_of(it->second.paths,
@@ -350,6 +350,7 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
         if (width < 2)
             continue;
         const bool gray = isGrayCounter(*source);
+        const auto slots = gray || source->twisted_ring ? 0 : grayRingSize(*source);
         for (auto index : indices) {
             if (bus[index])
                 continue;
@@ -358,6 +359,11 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
             c.rationale += " bus=" + c.source_signal + " chains=" + std::to_string(indices.size()) + ".";
             if (gray || source->twisted_ring) {
                 c.rationale += gray ? " Structural encoding=gray." : " Structural encoding=johnson.";
+                continue;
+            }
+            if (slots) {
+                if (extended_checks_) // the default bus pass records this evidence separately
+                    c.rationale += " Single-bit cycle after reset, gray_ring=" + std::to_string(slots) + ".";
                 continue;
             }
             flag(c, "Ac_cdc04",
@@ -372,6 +378,21 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
             std::swap(a, b);
         const auto& left = crossings_[a.index];
         const auto& right = crossings_[b.index];
+        if (a.index == b.index && a.depth != b.depth) {
+            // A single packed synchronizer can feed two different pipeline
+            // stages. Compare known lanes without following feedback again.
+            if (!bus[a.index] || left.rule == "Ac_cdc04" || !findEdge(left.source_signal, left.dest_signal))
+                return;
+            for (auto* path : {&a, &b}) {
+                if (path->capture.positional)
+                    path->capture = {path->capture.offset + bits.lo, false};
+                if (path->capture.offset < 0)
+                    return;
+            }
+            const auto& source = *ff_by_path_.at(left.source_signal);
+            if (!source.twisted_ring && !isGrayCounter(source) && !grayRingSize(source))
+                return;
+        }
         // Multiple launch flops can drive a single synchronizer through logic.
         if (left.dest_signal == right.dest_signal && a.capture.sameLanes(b.capture, bits))
             return;
@@ -397,7 +418,7 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
         if (a.depth == b.depth && left.source_signal == right.source_signal && left.rule != "Ac_cdc03" &&
             right.rule != "Ac_cdc03") {
             const auto& source = *ff_by_path_.at(left.source_signal);
-            if (source.twisted_ring || isGrayCounter(source))
+            if (source.twisted_ring || isGrayCounter(source) || grayRingSize(source))
                 return;
         }
         std::string op(a.op.empty() ? b.op : a.op);

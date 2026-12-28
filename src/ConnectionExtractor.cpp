@@ -369,6 +369,58 @@ bool conditionReferencesReset(std::span<const slang::ast::ConditionalStatement::
     return found;
 }
 
+// Elaboration loses the difference between .name(), an empty positional
+// argument and an omitted pin. Index the syntax only for instances with opens.
+struct OpenPortSyntax {
+    const slang::syntax::HierarchicalInstanceSyntax* instance = nullptr;
+    std::unordered_map<std::string_view, const slang::syntax::NamedPortConnectionSyntax*> named;
+    bool wildcard = false;
+
+    explicit OpenPortSyntax(const slang::ast::InstanceSymbol& child) {
+        using namespace slang::syntax;
+        const auto* syntax = child.getSyntax();
+        if (!syntax || syntax->kind != SyntaxKind::HierarchicalInstance)
+            return;
+        instance = &syntax->as<HierarchicalInstanceSyntax>();
+        for (const auto* connection : instance->connections) {
+            if (connection->kind == SyntaxKind::NamedPortConnection) {
+                const auto& pin = connection->as<NamedPortConnectionSyntax>();
+                named.emplace(pin.name.valueText(), &pin);
+            } else if (connection->kind == SyntaxKind::WildcardPortConnection) {
+                wildcard = true;
+            }
+        }
+    }
+
+    std::optional<ConnectionGraph::OpenPort> site(std::string_view name, size_t index) const {
+        using namespace slang::syntax;
+        using OpenPort = ConnectionGraph::OpenPort;
+        if (!instance)
+            return std::nullopt;
+        if (auto it = named.find(name); it != named.end()) {
+            const auto& pin = *it->second;
+            if (!pin.openParen || !pin.closeParen || pin.expr)
+                return std::nullopt;
+            return OpenPort{OpenPort::Kind::ExplicitOpen, pin.name.location()};
+        }
+        if (wildcard)
+            return std::nullopt;
+        const auto& slots = instance->connections;
+        if (named.empty() && index < slots.size()) {
+            if (slots[index]->kind != SyntaxKind::EmptyPortConnection)
+                return std::nullopt;
+            if (slots.size() > 1) {
+                // Point at the delimiter ending the slot, even if it contains a comment.
+                auto end = index + 1 == slots.size() ? instance->closeParen : slots.elems()[2 * index + 1].token();
+                return OpenPort{OpenPort::Kind::EmptyPositional, end.location()};
+            }
+        }
+        if (!instance->decl)
+            return std::nullopt;
+        return OpenPort{OpenPort::Kind::Omitted, instance->decl->name.location()};
+    }
+};
+
 slang::ast::ArgumentDirection inferInterfaceDirection(const slang::ast::PortConnection& conn) {
     const auto [_, modport] = conn.getIfaceConn();
     if (!modport)
@@ -2920,7 +2972,9 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
 
     // Process port connections for the child instance
     auto portConns = childInst.getPortConnections();
-    for (auto* conn : portConns) {
+    std::optional<OpenPortSyntax> openSyntax;
+    for (size_t connectionIndex = 0; connectionIndex < portConns.size(); ++connectionIndex) {
+        const auto* conn = portConns[connectionIndex];
         auto& portSym = conn->port;
         if (portSym.kind != slang::ast::SymbolKind::Port &&
             portSym.kind != slang::ast::SymbolKind::InterfacePort)
@@ -3121,7 +3175,13 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         }
 
         if (!binding) {
-            // Port is unconnected -- already in allPorts, skip net mapping
+            if (pinfo.direction == slang::ast::ArgumentDirection::Out ||
+                pinfo.direction == slang::ast::ArgumentDirection::InOut) {
+                if (!openSyntax)
+                    openSyntax.emplace(childInst);
+                if (auto site = openSyntax->site(portSym.name, connectionIndex))
+                    graph_.openPorts.emplace(pinfo.fullPath(), *site);
+            }
             continue;
         }
 

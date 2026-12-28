@@ -53,6 +53,33 @@ IssueLocation locate(slang::SourceLocation location, const ReportData& data) {
             static_cast<uint32_t>(manager.getColumnNumber(location))};
 }
 
+struct OpenPortContext {
+    const char* kind;
+    const char* description;
+    IssueLocation site;
+};
+
+std::optional<OpenPortContext> openPortContext(const Issue& issue, const ReportData& data) {
+    if (issue.type != Issue::Type::DANGLING_OUTPUT)
+        return std::nullopt;
+    const auto it = data.graph.openPorts.find(issue.subject());
+    if (it == data.graph.openPorts.end())
+        return std::nullopt;
+    const auto site = locate(it->second.location, data);
+    if (site.file.empty() || !site.line || !site.column)
+        return std::nullopt;
+    using Kind = ConnectionGraph::OpenPort::Kind;
+    switch (it->second.kind) {
+    case Kind::ExplicitOpen:
+        return OpenPortContext{"explicit_open", "Explicitly open port", site};
+    case Kind::EmptyPositional:
+        return OpenPortContext{"empty_positional", "Empty positional slot", site};
+    case Kind::Omitted:
+        return OpenPortContext{"omitted", "Port omitted from instance", site};
+    }
+    return std::nullopt;
+}
+
 // File/line/column for an issue. A file is paired with a line only when
 // the line belongs to that file: text-anchored findings carry their own
 // file; otherwise the port location supplies the file, and an explicit
@@ -144,6 +171,11 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     if (!issue.ruleId.empty())
         out << fmt::format("      \"rule_id\": \"{}\",\n", escapeJson(issue.ruleId));
     out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.subject()));
+    if (auto open = openPortContext(issue, data)) {
+        out << fmt::format(
+            "      \"open_port\": {{\"kind\": \"{}\", \"file\": \"{}\", \"line\": {}, \"column\": {}}},\n", open->kind,
+            escapeJson(open->site.file), open->site.line, open->site.column);
+    }
     auto binding = [&](const char* key, const PortInfo& port) {
         const auto loc = locate(port.binding, data);
         if (!loc.file.empty() && loc.line)
@@ -335,6 +367,8 @@ std::string issueContext(const Issue& issue, const ReportData& data) {
     std::string context;
     if (issue.connection)
         context = endpoint(issue.connection->source) + " -> " + endpoint(issue.connection->dest);
+    else if (auto open = openPortContext(issue, data))
+        context = fmt::format("{} at {}", open->description, at(open->site));
     else if (auto binding = at(locate(issue.port.binding, data)); !binding.empty())
         context = "Binding at " + binding;
     for (const auto& path : issue.relatedPaths)

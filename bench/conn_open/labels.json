@@ -1,0 +1,29 @@
+{
+  "declarations": {"payload": [3, 23], "ready": [4, 17], "ack": [38, 26], "busy": [38, 43]},
+  "tops": {
+    "open_pins": {
+      "open": {
+        "u_named.payload": {"kind": "explicit_open", "line": 18, "column": 10},
+        "u_named.ready": {"kind": "explicit_open", "line": 16, "column": 10},
+        "u_missed.ready": {"kind": "omitted", "line": 20, "column": 14},
+        "u_slot.payload": {"kind": "empty_positional", "line": 24, "column": 23},
+        "u_tail.ready": {"kind": "omitted", "line": 25, "column": 14},
+        "u_mix.ready": {"kind": "explicit_open", "line": 27, "column": 40}
+      },
+      "connected": ["u_missed.payload", "u_slot.ready", "u_tail.payload", "u_short.payload", "u_short.ready", "u_mix.payload"]
+    },
+    "wildcard_pins": {
+      "open": {},
+      "connected": ["u_auto.payload", "u_auto.ready"]
+    },
+    "edge_slots": {
+      "open": {
+        "u_left.ack": {"kind": "empty_positional", "line": 44, "column": 18},
+        "u_right.busy": {"kind": "empty_positional", "line": 45, "column": 26},
+        "u_empty.ack": {"kind": "omitted", "line": 46, "column": 11},
+        "u_empty.busy": {"kind": "omitted", "line": 46, "column": 11}
+      },
+      "connected": ["u_left.busy", "u_right.ack"]
+    }
+  }
+}

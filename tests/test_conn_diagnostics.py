@@ -11,6 +11,7 @@ from pathlib import Path
 BIN = Path(sys.argv.pop(1)).resolve()
 ROOT = Path(__file__).resolve().parents[1]
 WIDTH = "tests/sv/width_narrow_net.sv"
+OPEN_PINS = "bench/conn_open/pins.sv"
 
 
 class ConnectionDiagnostics(unittest.TestCase):
@@ -91,6 +92,46 @@ class ConnectionDiagnostics(unittest.TestCase):
         self.assertNotIn("source_binding", sink)
         self.assertEqual(driver["source_binding"]["line"], 125)
         self.assertNotIn("dest_binding", driver)
+
+    def test_open_pins_preserve_the_declaration_and_show_the_instance_syntax(self):
+        labels = json.loads((ROOT / OPEN_PINS).with_name("labels.json").read_text())
+        descriptions = {"explicit_open": "Explicitly open port",
+                        "empty_positional": "Empty positional slot",
+                        "omitted": "Port omitted from instance"}
+        for top, case in labels["tops"].items():
+            with self.subTest(top=top):
+                doc = self.report(top, OPEN_PINS)
+                issues = {issue["port"]: issue for issue in doc["issues"]}
+                self.assertEqual(doc["summary"]["warnings"], len(case["open"]))
+                self.assertEqual(issues.keys(), {f"{top}.{pin}" for pin in case["open"]})
+                for pin, expected in case["open"].items():
+                    row = issues[f"{top}.{pin}"]
+                    self.assertEqual((row["type"], row["severity"]), ("DANGLING_OUTPUT", "WARN"))
+                    line, column = labels["declarations"][pin.split(".")[-1]]
+                    self.assertEqual((row["file"], row["line"], row["column"]), (OPEN_PINS, line, column))
+                    self.assertNotIn("source_binding", row)
+                    self.assertNotIn("dest_binding", row)
+                    self.assertEqual(row.get("open_port"), {"file": OPEN_PINS, **expected})
+                    site = f'{OPEN_PINS}:{expected["line"]}:{expected["column"]}'
+                    for output in (self.console, self.markdown):
+                        self.assertIn(f'{descriptions[expected["kind"]]} at {site}', output)
+                        self.assertIn(f"declaration at {OPEN_PINS}:{line}:{column}", output)
+
+    def test_open_pin_context_survives_waiver_and_matches_older_reports(self):
+        top = "open_pins"
+        doc = self.report(top, OPEN_PINS)
+        baseline = self.folder / "connect_report.json"
+        for row in doc["issues"]:
+            row.pop("open_port", None)
+        baseline.write_text(json.dumps(doc))
+        repeated = self.report(top, OPEN_PINS, extra=("--diff", baseline, "--fail-on-diff"))
+        self.assertEqual(sum(repeated["diff"]["counts"].values()), 0)
+        waiver = self.folder / "waiver.yaml"
+        waiver.write_text("waivers:\n  - pattern: open_pins.u_named.payload\n    type: DANGLING_OUTPUT\n")
+        waived = self.report(top, OPEN_PINS, extra=("--waiver", waiver))
+        row, = waived["waived_issues"]
+        self.assertEqual(row.get("open_port"), {"file": OPEN_PINS, "line": 18, "column": 10,
+                                                "kind": "explicit_open"})
 
     def test_shared_loss_names_all_consumers_in_human_reports(self):
         top = "narrow_net_two_sinks_top"

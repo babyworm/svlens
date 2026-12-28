@@ -194,6 +194,13 @@ struct ConnectionGraph {
     std::unordered_map<std::string, std::map<std::string, std::vector<BitRange>>> undrivenOrigins;
     std::unordered_set<std::string> directInputGaps; // all missing bits originate on the actual wires
     std::unordered_set<std::string> connectedPorts; // ports with non-empty expressions
+    struct OpenPort {
+        enum class Kind { ExplicitOpen, EmptyPositional, Omitted };
+        Kind kind;
+        slang::SourceLocation location;
+    };
+    // Only unbound outputs with source evidence. An omitted pin points to the instance name.
+    std::unordered_map<std::string, OpenPort> openPorts;
     std::unordered_set<std::string> tieOffPorts;    // ports connected only to compile-time constants
     std::unordered_set<std::string> constantZeroTieOffPorts; // ports tied to an explicit constant zero
     std::string topModule;

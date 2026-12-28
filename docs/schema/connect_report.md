@@ -130,6 +130,15 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   without a peer can supply just the output or input binding. The console
   and Markdown views show the paths and available locations separately
   from the original message.
+- optional `open_port` on a `DANGLING_OUTPUT` gives the parent-side source
+  site as `{kind, file, line, column}`. The one-based position points to the
+  port identifier in `.name()` for `explicit_open`, the comma or closing
+  parenthesis ending an empty slot for `empty_positional`, or the instance
+  name for `omitted`. An empty argument list omits all ports. The field
+  requires both syntax evidence and a source location. The main issue
+  location still identifies the declaration. An explicit open can be
+  intentional or unfinished, so all three kinds retain the warning.
+  The field also appears on waived findings and does not affect diff matching.
 
 ## `issues[*].source`
 - `instance` -- hierarchical instance path

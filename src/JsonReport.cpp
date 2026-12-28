@@ -178,6 +178,21 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
             out << "      ";
             writeBitRanges(out, it->second.overlap, "driver_overlap");
             out << ",\n";
+            bool first = true;
+            for (const auto& site : it->second.sites) {
+                const auto loc = locate(site.location, data);
+                if (loc.file.empty() || !loc.line)
+                    continue;
+                out << (first ? "      \"driver_sites\": [" : ", ");
+                first = false;
+                out << fmt::format("{{\"low\": {}, \"high\": {}, \"file\": \"{}\", \"line\": {}, \"column\": {}",
+                                   site.bits.low, site.bits.high, escapeJson(loc.file), loc.line, loc.column);
+                if (!site.port.empty())
+                    out << fmt::format(", \"port\": \"{}\"", escapeJson(site.port));
+                out << "}";
+            }
+            if (!first)
+                out << "],\n";
         }
     }
 
@@ -324,6 +339,32 @@ std::string issueContext(const Issue& issue, const ReportData& data) {
         context = "Binding at " + binding;
     for (const auto& path : issue.relatedPaths)
         context += " / " + path.source + " -> " + path.dest;
+    auto append = [&](const std::string& text) {
+        if (!context.empty())
+            context += " / ";
+        context += text;
+    };
+    if (issue.type == Issue::Type::MULTIPLE_DRIVERS) {
+        const auto conflict = data.graph.driverConflicts.find(issue.subject());
+        if (conflict != data.graph.driverConflicts.end()) {
+            for (const auto& site : conflict->second.sites) {
+                const auto location = at(locate(site.location, data));
+                if (!location.empty())
+                    append(fmt::format("{} drives [{}:{}] at {}", site.port.empty() ? "Assignment" : site.port,
+                                       site.bits.high, site.bits.low, location));
+            }
+        }
+    }
+    if (issue.type == Issue::Type::UNDRIVEN_INPUT) {
+        if (issue.severity == Issue::Severity::WARN && data.graph.directInputGaps.contains(issue.subject()))
+            append("direct partial input (--warn-partial-inputs)");
+        const auto origins = data.graph.undrivenOrigins.find(issue.subject());
+        if (origins != data.graph.undrivenOrigins.end()) {
+            for (const auto& [wire, ranges] : origins->second)
+                for (const auto& bits : ranges)
+                    append(fmt::format("Undriven upstream {}[{}:{}]", wire, bits.high, bits.low));
+        }
+    }
     if (auto location = at(locate(issue, data)); !location.empty() && issue.file.empty())
         context += (context.empty() ? "Declaration at " : " / declaration at ") + location;
     return context;

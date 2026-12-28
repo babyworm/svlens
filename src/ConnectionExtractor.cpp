@@ -2814,6 +2814,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             pinfo.binding = binding->sourceRange.start();
         }
         // Always add the bundle-level port to allPorts
+        const size_t portIndex = graph_.allPorts.size();
         graph_.allPorts.push_back(pinfo);
 
         // For interface ports with modports, also emit per-signal port entries
@@ -3038,9 +3039,11 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                                                                                                             : parent);
             }
             if (!approximate && pinfo.direction == slang::ast::ArgumentDirection::Out && port.internalSymbol &&
-                (maxDepth_ < 0 || static_cast<int>(childInst.instanceDepth) <= maxDepth_))
+                (maxDepth_ < 0 || static_cast<int>(childInst.instanceDepth) <= maxDepth_)) {
                 outputCopies_.push_back(
                     {*internal, parent, 0, 0, width, false, false, port.internalSymbol, namedBaseSymbol(actual)});
+                outputCopies_.back().outputPort = portIndex;
+            }
         };
         auto bridgeExtended = [&](WireRange wire, const slang::ast::Expression& signal, bool signExtend,
                                   bool transformed = false) {
@@ -3413,7 +3416,7 @@ void ConnectionExtractor::processContinuousAssign(const slang::ast::Expression& 
         net && (net->kind == slang::ast::SymbolKind::Net || net->kind == slang::ast::SymbolKind::Variable) &&
         definiteDrive(value)) {
         if (auto range = resolveWireRange(target, scopePath, target.type->getBitWidth()))
-            recordDrive(net, *range);
+            recordDrive(net, *range, target.sourceRange.start());
     }
     const auto isModportMember = [](const slang::ast::Expression& expr) {
         if (expr.kind == slang::ast::ExpressionKind::MemberAccess)
@@ -3557,7 +3560,7 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
                 if (const auto* copy = singleAssignment(body, true); copy && definiteDrive(copy->right())) {
                     const auto& lhs = copy->left();
                     if (auto range = resolveWireRange(lhs, scopePath, lhs.type->getBitWidth()))
-                        recordDrive(namedBaseSymbol(lhs), *range);
+                        recordDrive(namedBaseSymbol(lhs), *range, lhs.sourceRange.start());
                 } else {
                     recordGuardedOutputs(body, /*nonblocking=*/true);
                 }
@@ -4537,7 +4540,8 @@ bool ConnectionExtractor::RangeBinding::implicitExtension() const {
 }
 
 // Driver ranges are ordinal, counted from the declared right bound.
-void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const WireRange& range) {
+void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const WireRange& range,
+                                      slang::SourceLocation location, const PortInfo* port) {
     using namespace slang::ast;
     if (!symbol)
         return;
@@ -4554,7 +4558,7 @@ void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const Wi
     const auto low = std::abs(range.right - bounds.right);
     const auto high = std::abs(range.left - bounds.right);
     if (low <= high && high < type.getBitWidth())
-        activeDrives_[symbol].push_back({low, high});
+        activeDrives_[symbol].push_back({{low, high}, location, port});
 }
 
 // An initialized wire can also have drivers on individual bits, through
@@ -4725,7 +4729,7 @@ void ConnectionExtractor::projectOutputDrives() {
             continue;
         const auto declared = link.sourceSymbol->as<ValueSymbol>().getType().getFixedRange();
         const auto offset = std::abs(link.source.right - declared.right);
-        auto driven = it->second;
+        std::vector<BitRange> driven(it->second.begin(), it->second.end());
         mergeBitRanges(driven);
         for (const auto& bits : driven) {
             const auto low = std::max<int64_t>(0, bits.low - offset);
@@ -4736,7 +4740,8 @@ void ConnectionExtractor::projectOutputDrives() {
             const int step = projected.left >= projected.right ? 1 : -1;
             projected.left = link.dest.right + step * high;
             projected.right = link.dest.right + step * low;
-            recordDrive(link.destSymbol, projected);
+            const auto& port = graph_.allPorts[link.outputPort];
+            recordDrive(link.destSymbol, projected, port.binding, &port);
         }
     }
 }
@@ -4747,7 +4752,7 @@ void ConnectionExtractor::findDriverConflicts() {
     auto previous = checkPartialInputs_ && !guardedOutputs_.empty() ? std::optional{activeDrives_} : std::nullopt;
     for (const auto* output : guardedOutputs_) {
         const auto width = output->as<ValueSymbol>().getType().getBitWidth();
-        activeDrives_[output].push_back({0, width - 1});
+        activeDrives_[output].push_back({{0, width - 1}});
     }
     projectOutputDrives();
     for (auto& [symbol, ranges] : activeDrives_) {
@@ -4768,7 +4773,15 @@ void ConnectionExtractor::findDriverConflicts() {
         const auto& net = symbol->as<NetSymbol>();
         PortInfo port{path.substr(0, path.rfind('.')), std::string(net.name),    ArgumentDirection::Out,
                       net.getType().getBitWidth(),     net.getType().isSigned(), net.location};
-        graph_.driverConflicts.emplace(path, ConnectionGraph::DriverConflict{port, std::move(overlap)});
+        ConnectionGraph::DriverConflict conflict{port, std::move(overlap), {}};
+        for (const auto& range : ranges) {
+            if (!range.location.valid())
+                continue;
+            auto hit = std::ranges::lower_bound(conflict.overlap, range.low, {}, &BitRange::high);
+            if (hit != conflict.overlap.end() && hit->low <= range.high)
+                conflict.sites.push_back({range, range.location, range.port ? range.port->fullPath() : ""});
+        }
+        graph_.driverConflicts.emplace(path, std::move(conflict));
     }
     if (previous) {
         activeDrives_ = std::move(*previous);

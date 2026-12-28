@@ -67,6 +67,12 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   of a register or mux assignment. The `MULTIPLE_DRIVERS` error names the wire in
   `port`. Offset zero is the declared right bound. Adjacent intervals
   merge into one range within the same finding.
+- optional `driver_sites` gives the known contributors to a conflict.
+  Each entry has a `file`, `line` and `column` for the assignment target
+  or the child output binding. A child output also names its full `port`.
+  The inclusive `low` and `high` offsets describe the range driven by
+  that site. Use `driver_overlap` for the contested bits. Sites without
+  a reliable location are omitted.
 - `UNDRIVEN_NET` is an opt-in error from `conn --check-undriven-nets`
   or `all --conn-check-undriven-nets`. One finding groups all proven
   missing bits read from an ordinary local wire of up to 4,096 bits.
@@ -96,7 +102,9 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   right bound. For example, a copy of `a[7:4]` into a four-bit input may
   show wire ordinals 6–7 and input ordinals 2–3. Only proven origins are
   included. Evidence can be partial and does not affect issue counts,
-  severity or diff identity.
+  severity or diff identity. The console and Markdown views display
+  these origins and identify direct partial gaps graded by
+  `--warn-partial-inputs`.
 - optional `source`, `dest` -- for connection issues, objects describing the
   two ends of the connection
 - optional `related_paths` lists additional connections affected by one

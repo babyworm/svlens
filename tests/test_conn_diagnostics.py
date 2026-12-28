@@ -99,6 +99,43 @@ class ConnectionDiagnostics(unittest.TestCase):
             self.assertIn(f"{top}.u_j.i_data", output)
             self.assertIn(f"{top}.u_k.i_data", output)
 
+    def test_conflicts_distinguish_assignment_and_output_driver_sites(self):
+        rtl = "tests/conn/paired/drivers.sv"
+        by_wire = {issue["port"]: issue for issue in self.report("top", str(rtl))["issues"]}
+        overlap = by_wire["top.overlap"]
+        self.assertEqual(overlap["line"], 9)
+        self.assertEqual(overlap["driver_overlap"], [{"low": 2, "high": 3}])
+        sites = overlap["driver_sites"]
+        self.assertEqual({(s["port"], s["line"], s["low"], s["high"]) for s in sites},
+                         {("top.l.y", 13, 0, 3), ("top.h.y", 13, 2, 5)})
+        self.assertEqual(len({s["column"] for s in sites}), 2)
+        direct = by_wire["top.direct"]["driver_sites"]
+        self.assertEqual({s["line"] for s in direct}, {16, 17})
+        self.assertTrue(all("port" not in s and s["file"] == rtl for s in direct))
+        for output in (self.console, self.markdown):
+            self.assertIn("top.l.y", output)
+            self.assertIn("top.h.y", output)
+            self.assertIn(f"{rtl}:16:", output)
+            self.assertIn(f"{rtl}:17:", output)
+
+    def test_reordered_undriven_bits_retain_the_upstream_offsets(self):
+        self.report("top", "tests/conn/paired/input_gaps.sv", extra=("--warn-partial-inputs",))
+        for output in (self.console, self.markdown):
+            self.assertIn("top.direct_source[7:4]", output)
+            self.assertIn("direct partial input", output)
+
+    def test_nonoverlapping_driver_on_the_same_wire_is_not_implicated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp) / "partial.sv"
+            rtl.write_text("module top(input wire [7:0] a, b, output wire [7:0] d);\n"
+                           "  assign d[3:0] = a[3:0];\n"
+                           "  assign d[2:1] = b[2:1];\n"
+                           "  assign d[7:4] = b[7:4];\n"
+                           "endmodule\n")
+            issue, = self.report("top", str(rtl))["issues"]
+            self.assertEqual(issue["driver_overlap"], [{"low": 1, "high": 2}])
+            self.assertEqual({s["line"] for s in issue["driver_sites"]}, {2, 3})
+
 
 if __name__ == "__main__":
     unittest.main()

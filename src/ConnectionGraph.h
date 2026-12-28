@@ -207,6 +207,12 @@ struct ConnectionGraph {
     struct DriverConflict {
         PortInfo net;
         std::vector<BitRange> overlap;
+        struct Site {
+            BitRange bits;
+            slang::SourceLocation location;
+            std::string port;
+        };
+        std::vector<Site> sites;
     };
     std::map<std::string, DriverConflict> driverConflicts;
     // --sgdc only: whole-port bindings to a single signal in the parent.

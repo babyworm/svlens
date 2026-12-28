@@ -83,7 +83,11 @@ private:
     void findDriverConflicts();
     bool definiteDrive(const slang::ast::Expression& value) const;
     std::unordered_set<const slang::ast::Symbol*> drivenInputs_;
-    std::unordered_map<const slang::ast::Symbol*, std::vector<BitRange>> activeDrives_;
+    struct Drive : BitRange {
+        slang::SourceLocation location{};
+        const PortInfo* port = nullptr; // assigned only after allPorts is complete
+    };
+    std::unordered_map<const slang::ast::Symbol*, std::vector<Drive>> activeDrives_;
     bool checkPartialInputs_ = false;
     std::unordered_set<std::string> partialInputDrivers_;
     bool recordLocalReads_ = false;
@@ -98,7 +102,8 @@ private:
         int64_t right = 0;
         uint64_t storageOffset = 0; // unpacked element offset for driver coverage only
     };
-    void recordDrive(const slang::ast::Symbol* symbol, const WireRange& range);
+    void recordDrive(const slang::ast::Symbol* symbol, const WireRange& range, slang::SourceLocation location,
+                     const PortInfo* port = nullptr);
     static std::optional<WireRange> resolveWireRange(const slang::ast::Expression& expr, const std::string& scopePath,
                                                      uint32_t portWidth);
     struct Candidate {
@@ -120,6 +125,7 @@ private:
         bool runtimeRead = false;
         bool positionalCoverage = false; // approximate data, but each lane still requires its source
         bool control = false;            // a scalar guard can affect the entire destination
+        size_t outputPort = 0;           // allPorts index for an output copy
     };
     struct Influence {
         const slang::ast::Expression* source;

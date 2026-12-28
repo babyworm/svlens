@@ -394,6 +394,8 @@ endmodule"""
         expect(lines).to_have_count(2)
         expect(lines.first).to_contain_text("assign shared = a")
         expect(lines.last).to_contain_text("assign shared = b")
+        selected = self.inspector.locator(".nx-code option:checked")
+        self.assertEqual(selected.all_text_contents(), ["Driver 1 · 4:12", "Driver 2 · 5:12"])
 
     def test_rtl_context_is_opt_in_offline_and_inert(self):
         literal = "</script><script>window.unwanted = 1</script>{{TOP_MODULE}}"

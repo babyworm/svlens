@@ -26,7 +26,7 @@ function rtlTab(state, tab, box) {
       seen.add(fmtSite(loc));
       sites.push({kind,loc});
     }
-    for (const driver of drivers) include(driver.port || 'Driver',driver);
+    drivers.forEach((driver,i)=>include(driver.port || 'Driver '+(i+1),driver));
     const endpoint = f && site(f,side);
     if (!cdc) {
       include('Binding',endpoint);

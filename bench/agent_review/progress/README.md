@@ -6,6 +6,9 @@ sources in `design(name)`. Birch writes only on acceptance. Dune publishes
 the staged word. Cedar is unchanged. The `birch_drop_zero` mutation matches
 [the simulation regression](../test_drop_zero.py) and blocks even messages.
 
+The [eventual consumption reference](LIVENESS.md) distinguishes a late
+transfer from a permanent block or a repeatable wait with a possible exit.
+
 ## Property
 
 One common synchronous active-low reset precedes all traffic. Each subsequent

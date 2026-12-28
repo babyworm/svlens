@@ -1,0 +1,99 @@
+{
+  "progress_allow": "allow",
+  "periods_ns": {
+    "src": 10,
+    "dst": 13
+  },
+  "cases": [
+    {
+      "design": "birch",
+      "clock_model": "free",
+      "status": "eventual",
+      "reachable_states": 120,
+      "pending_states": 96,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "birch",
+      "clock_model": "periodic",
+      "status": "eventual",
+      "reachable_states": 2288,
+      "pending_states": 1888,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "cedar",
+      "clock_model": "free",
+      "status": "eventual",
+      "reachable_states": 84,
+      "pending_states": 48,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "cedar",
+      "clock_model": "periodic",
+      "status": "eventual",
+      "reachable_states": 1448,
+      "pending_states": 944,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "dune",
+      "clock_model": "free",
+      "status": "eventual",
+      "reachable_states": 152,
+      "pending_states": 128,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "dune",
+      "clock_model": "periodic",
+      "status": "eventual",
+      "reachable_states": 3024,
+      "pending_states": 2624,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "birch_drop_zero",
+      "clock_model": "free",
+      "status": "blocked",
+      "reachable_states": 73,
+      "pending_states": 60,
+      "blocked_states": 30,
+      "fair_cycle_states": 10
+    },
+    {
+      "design": "birch_drop_zero",
+      "clock_model": "periodic",
+      "status": "blocked",
+      "reachable_states": 1403,
+      "pending_states": 1180,
+      "blocked_states": 590,
+      "fair_cycle_states": 230
+    },
+    {
+      "design": "birch_starve",
+      "clock_model": "free",
+      "status": "starvation",
+      "reachable_states": 120,
+      "pending_states": 96,
+      "blocked_states": 0,
+      "fair_cycle_states": 32
+    },
+    {
+      "design": "birch_starve",
+      "clock_model": "periodic",
+      "status": "starvation",
+      "reachable_states": 2288,
+      "pending_states": 1888,
+      "blocked_states": 0,
+      "fair_cycle_states": 736
+    }
+  ]
+}

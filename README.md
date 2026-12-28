@@ -16,6 +16,8 @@ and reset assumptions, then repeat the checks on the revised RTL.
 compact JSON for a group, a finding or a previously reported path.
 Engineers can inspect the same evidence in HTML and Markdown.
 Verify the intended behavior independently and keep final sign-off checks.
+Try the [six RTL review tasks](bench/agent_review/README.md) to score
+repairs against simulation and check for unnecessary edits to correct RTL.
 
 svlens also reports code complexity. It builds on
 [slang](https://github.com/MikePopoloski/slang) v10+ and requires C++20.

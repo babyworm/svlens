@@ -157,6 +157,9 @@ add_test(NAME report_convert
             -p test_report_convert.py
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+add_test(NAME agent_review_score
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/agent_review/test_score.py)
+
 add_test(NAME python_api
     COMMAND ${CMAKE_COMMAND} -E env "SVLENS_BINARY=$<TARGET_FILE:svlens>"
             python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/python/tests

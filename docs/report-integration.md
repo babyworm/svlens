@@ -124,6 +124,26 @@ the bindings, reachable traffic and limits for an inconclusive result.
 Changing either `source_offer` or `return_ready` changes both source keys.
 Changing only `source_offer` leaves the return key intact.
 
+On a violated `Data_accept`, inspect `evidence.accept_check.failure_modes`
+when present. The original `failure` and `trace` show one shortest witness.
+The matching entry has `primary_trace: true`. Other violated entries carry
+their own traces. Each excerpt has an independent `trace_omitted` count.
+Replay complete traces from the original CDC JSON.
+
+* `can_be_first: true` means this failure can occur without an earlier
+  acceptance failure, even if another path to it is shorter.
+* `can_be_first: false` means an earlier acceptance failure is required.
+  Investigate the first mismatch in that trace, then recheck the same key.
+* If a violated entry omits `can_be_first`, the trace demonstrates the
+  failure but its dependence on a prior mismatch remains open. See `reason`.
+* A `proven` entry rules out that failure under this contract. An
+  `unproven` entry records a search limit. Neither overrides the violation
+  on the primary row.
+
+The entries share one finding key. They count failure types within one
+check and can have a common RTL cause. Older reports without this object
+provide no conclusion about other types.
+
 The key ignores report numbering and severity. It uses the rule and
 endpoints, CDC domains, reported case analysis, reset declarations, SGDC
 port clock bindings and the bindings and clock model of a named delivery

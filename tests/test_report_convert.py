@@ -518,6 +518,87 @@ class AgentReviewTests(unittest.TestCase):
             item, = self.run_agent("--finding", self.row["id"])["findings"]
             self.assertIn(status, item["review"])
 
+    def acceptance_modes(self) -> dict:
+        check = self.source_check()
+        edge = check["trace"][0]
+        idle = dict(edge, offer=False, accept=False)
+        missed = dict(edge, accept=False)
+        extra = dict(edge, offer=False)
+        busy = dict(edge, ready=False, pending=True)
+        return dict(check, failure="missed_accept", trace=[idle] * 12 + [missed], failure_modes={
+            "missed_accept": dict(status="violated", can_be_first=True, primary_trace=True),
+            "accept_without_offer": dict(status="violated", can_be_first=True, trace=[idle] * 14 + [extra]),
+            "accept_without_ready": dict(status="violated", can_be_first=False, trace=[idle] * 14 + [extra, busy]),
+        })
+
+    def test_acceptance_modes_preserve_key_and_clip_each_witness(self):
+        check = self.acceptance_modes()
+        modes = check.pop("failure_modes")
+        self.write([dict(self.row, rule="Data_accept", accept_check=check)], [])
+        old, = self.run_agent("--finding", self.row["id"])["findings"]
+        check["failure_modes"] = modes
+        self.write([dict(self.row, rule="Data_accept", accept_check=check)], [])
+        item, = self.run_agent("--match", old["key"])["findings"]
+        result = item["evidence"]["accept_check"]
+        self.assertEqual(result["trace_omitted"], 1)
+        self.assertEqual(result["trace"], old["evidence"]["accept_check"]["trace"])
+        for name, original in modes.items():
+            mode = result["failure_modes"][name]
+            if name == check["failure"]:
+                self.assertEqual(mode, original)
+            else:
+                self.assertEqual(mode["trace"], original["trace"][:6] + original["trace"][-6:])
+                self.assertEqual(mode["trace_omitted"], len(original["trace"]) - 12)
+        for term in ("missed", "accept_without_offer can occur first", "accept_without_ready requires an earlier"):
+            self.assertIn(term, item["review"])
+
+    def test_acceptance_modes_distinguish_inconclusive_searches(self):
+        check = self.acceptance_modes()
+        modes = check["failure_modes"]
+        modes["accept_without_offer"] = dict(status="unproven", reason="Depth limit")
+        limited = modes["accept_without_ready"]
+        limited.pop("can_be_first")
+        limited["reason"] = "Search limit"
+        self.write([dict(self.row, rule="Data_accept", accept_check=check)], [])
+        item, = self.run_agent("--finding", self.row["id"])["findings"]
+        self.assertIn("accept_without_offer is unproven", item["review"])
+        self.assertIn("whether accept_without_ready can occur first", item["review"])
+        self.assertNotIn("requires an earlier", item["review"])
+        modes["accept_without_offer"] = modes["accept_without_ready"] = {"status": "proven"}
+        self.write([dict(self.row, rule="Data_accept", accept_check=check)], [])
+        item, = self.run_agent("--finding", self.row["id"])["findings"]
+        self.assertIn("missed", item["review"])
+
+    def test_acceptance_modes_reject_contradictory_results(self):
+        check = self.acceptance_modes()
+        modes = check["failure_modes"]
+        first, later = modes["accept_without_offer"], modes["accept_without_ready"]
+        changed_pins = [dict(step, inputs={"top.extra": 0}) for step in first["trace"]]
+        for bad in (None, [], {}, dict(modes, other={}), dict(modes, missed_accept={"status": "proven"}),
+                    dict(modes, missed_accept=dict(modes["missed_accept"], primary_trace=1)),
+                    dict(modes, missed_accept=dict(modes["missed_accept"], trace=check["trace"])),
+                    dict(modes, accept_without_offer=dict(first, primary_trace=True)),
+                    dict(modes, accept_without_offer=dict(first, trace=changed_pins)),
+                    dict(modes, accept_without_offer={"status": "proven"}),
+                    dict(modes, accept_without_ready=dict(later, can_be_first=0)),
+                    dict(modes, accept_without_ready=dict(later, can_be_first=True)),
+                    dict(modes, accept_without_ready=dict(later, trace=first["trace"])),
+                    dict(modes, accept_without_ready=dict(later, trace=later["trace"][3:])),
+                    dict(modes, accept_without_ready=dict(later, trace=[later["trace"][-1]])),
+                    dict(modes, accept_without_ready=dict(later, status="proven")),
+                    dict(modes, accept_without_ready={"status": "unproven", "reason": " "}),
+                    dict(modes, accept_without_ready={"status": "violated", "trace": later["trace"]})):
+            with self.subTest(bad=bad):
+                self.write([dict(self.row, rule="Data_accept", accept_check=dict(check, failure_modes=bad))], [])
+                self.run_agent(error=True)
+        proven = dict(check, status="proven", trace=[])
+        proven.pop("failure")
+        for row in (dict(self.row, rule="Data_accept", accept_check=proven),
+                    dict(self.row, rule="Data_delivery", delivery_check={"failure_modes": modes}),
+                    dict(self.row, rule="Data_ready", ready_check=dict(self.source_check(), failure_modes=modes))):
+            self.write([row], [])
+            self.run_agent(error=True)
+
     def test_source_rejects_inconsistent_contracts_and_witnesses(self):
         check = self.source_check()
         accepted, early = check["trace"]

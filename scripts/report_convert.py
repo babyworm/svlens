@@ -430,14 +430,27 @@ def _source_advice(check: dict, ready: bool) -> str:
         trigger = "an acceptance" if ready else "ready and offer together"
         return (f"The source check is {check['status']}. Check bindings, search limits and whether "
                 f"{trigger} can occur on a source edge.")
-    return {
+    advice = {
         "early_ready": ("Ready was high with a pending word before its take. Inspect the busy state and "
                         "acknowledgment path even if there was no new offer."),
         "missed_accept": ("The source missed an offer with ready high. Inspect any extra enable "
                           "suppressing acceptance on that source edge."),
         "accept_without_offer": "The source accepted without an offer. Check the offer binding and acceptance logic.",
         "accept_without_ready": "The source accepted an offer without ready. Check the ready gate on acceptance.",
-    }[check["failure"]]
+    }
+    detail = [advice[check["failure"]]]
+    for name, mode in check.get("failure_modes", {}).items():
+        if name == check["failure"] or mode["status"] == "proven":
+            continue
+        if mode["status"] == "unproven":
+            detail.append(f"{name} is unproven. See its search limit.")
+        elif "can_be_first" not in mode:
+            detail.append(f"The trace reaches {name}. It remains uncertain whether {name} can occur first.")
+        elif mode["can_be_first"]:
+            detail.append(f"{name} can occur first. {advice[name]}")
+        else:
+            detail.append(f"{name} requires an earlier acceptance failure. Fix the earlier failure and recheck.")
+    return " ".join(detail)
 
 
 def _liveness_advice(progress: dict) -> str:
@@ -530,6 +543,10 @@ def _review_evidence(row: dict, limit: int) -> dict:
         if isinstance(value, dict) and key in ("delivery_check", "progress_check", "return_check", "ready_check",
                                               "accept_check", "liveness", "recovery", "hold_check", "periodic"):
             result[key] = _review_evidence(value, limit)
+            if key == "accept_check" and "failure_modes" in value:
+                result[key]["failure_modes"] = {
+                    name: _review_evidence(mode, limit) for name, mode in value["failure_modes"].items()
+                }
         elif isinstance(value, list) and len(value) > limit:
             first = limit // 2
             result[key] = value[:first] + value[-(limit - first):]
@@ -584,6 +601,7 @@ _DELIVERY_BINDINGS = ("name", "clock_model", "source_clock", "dest_clock", "sour
                       "dest_period_ns", "reset", "reset_active", "accept", "take", "sent", "received")
 _PROGRESS_BOUNDS = ("progress_source_edges", "progress_dest_edges")
 _SOURCE_BINDINGS = ("return_ready", "source_offer")
+_ACCEPT_FAILURES = {"missed_accept", "accept_without_offer", "accept_without_ready"}
 
 
 def _valid_inputs(check: dict, inputs: dict, first: dict) -> bool:
@@ -598,20 +616,63 @@ def _valid_source(check: dict, ready: bool) -> bool:
         return False
     if any(k in check for k in ("liveness", "classification", "recovery", "loop_start", "progress_allow")):
         return False
+    if "failure_modes" in check and (ready or check.get("status") != "violated"):
+        return False
     trace = check.get("trace")
     if check.get("status") != "violated":
         return check.get("status") in ("proven", "unsupported", "unproven") and trace == [] and "failure" not in check
+    if not _valid_source_trace(check, ready, trace, check.get("failure"), prior=False):
+        return False
+    return "failure_modes" not in check or _valid_accept_modes(check)
+
+
+def _valid_accept_modes(check: dict) -> bool:
+    modes = check["failure_modes"]
+    if (not isinstance(modes, dict) or modes.keys() != _ACCEPT_FAILURES
+            or not all(isinstance(mode, dict) for mode in modes.values())):
+        return False
+    for name, mode in modes.items():
+        status = mode.get("status")
+        reason = mode.get("reason")
+        if "reason" in mode and (not isinstance(reason, str) or not reason.strip()):
+            return False
+        if name == check["failure"]:
+            if (status != "violated" or mode.get("primary_trace") is not True
+                    or mode.get("can_be_first") is not True or "trace" in mode):
+                return False
+            continue
+        if "primary_trace" in mode:
+            return False
+        if status in ("proven", "unproven"):
+            if "trace" in mode or "can_be_first" in mode or (status == "unproven" and not reason):
+                return False
+            continue
+        first = mode.get("can_be_first")
+        if status != "violated":
+            return False
+        if "can_be_first" in mode:
+            if type(first) is not bool:
+                return False
+        elif not reason:
+            return False
+        if not _valid_source_trace(check, False, mode.get("trace"), name, prior=not first):
+            return False
+    return True
+
+
+def _valid_source_trace(check: dict, ready: bool, trace, target, *, prior: bool) -> bool:
     if not isinstance(trace, list):
         return False
     # An S sample sees the old slot state. Only a D take clears it.
     pending = False
+    seen_failure = False
     for i, step in enumerate(trace):
         if (not isinstance(step, dict) or step.get("edge") not in ("S", "D")
                 or not _valid_return_step(step) or step.get("pending") is not pending
                 or type(step.get("accept")) is not bool or type(step.get("offer")) is not bool):
             return False
         inputs = step.get("inputs", {})
-        if not isinstance(inputs, dict) or not _valid_inputs(check, inputs, trace[0].get("inputs", {})):
+        if not isinstance(inputs, dict) or not _valid_inputs(check, inputs, check["trace"][0].get("inputs", {})):
             return False
         samples = (("take", "take"),) if step["edge"] == "D" else (
             ("accept", "accept"), ("source_offer", "offer"), ("return_ready", "ready"))
@@ -635,7 +696,19 @@ def _valid_source(check: dict, ready: bool) -> bool:
         elif step["offer"] and step["ready"] and not step["accept"]:
             failure = "missed_accept"
         if failure:
-            return i == len(trace) - 1 and check.get("failure") == failure
+            # No witness can fail before the shortest primary trace.
+            if i + 1 < len(check["trace"]):
+                return False
+            if i == len(trace) - 1:
+                return failure == target and seen_failure == prior
+            if not prior or failure == target:
+                return False
+            # A dependent trace can reveal a mode whose own search hit a
+            # limit, but cannot pass through a proven unreachable mode.
+            earlier = check["failure_modes"][failure]
+            if earlier.get("status") == "proven" or (not seen_failure and earlier.get("can_be_first") is False):
+                return False
+            seen_failure = True
         pending = pending or step["accept"]
     return False
 
@@ -795,6 +868,8 @@ def _review_rows(kind: str, report: dict, include_info: bool):
                 if "liveness" in check and not _valid_liveness(check):
                     raise ValueError(f"invalid progress liveness at CDC row {i}")
                 bindings += ("progress_allow", *_PROGRESS_BOUNDS)
+            if "failure_modes" in row or (rule != "Data_accept" and "failure_modes" in check):
+                raise ValueError(f"misplaced acceptance modes at CDC row {i}")
             contract = tuple(check.get(k) for k in bindings) if check else None
             identity = (target, mode, contract)
         else:

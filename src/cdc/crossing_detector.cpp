@@ -371,7 +371,13 @@ void CrossingDetector::analyze() {
                     src->second.root, src->second.live(), dst->second.live(), opposite, src->second.controls,
                     dst->second.controls);
             }
-            if (edge.dest->width > 1) {
+            // A packed register can receive separate scalar crossings from unrelated sources.
+            const bool scalarLane = edge.source->width == 1 && !edge.bit_mapping_partial &&
+                                    edge.bit_routes.size() == 1 && edge.bit_routes.front().positional &&
+                                    !edge.bit_routes.front().control &&
+                                    edge.bit_routes.front().dst_hi - edge.bit_routes.front().dst_lo == 1;
+            const bool bus = edge.dest->width > 1 && !scalarLane;
+            if (bus) {
                 report.recommendation =
                     "[Ac_cdc01] Review the clock relationship and use a coherent multi-bit CDC scheme "
                     "(bundled-data handshake, async FIFO, or validated Gray-coded protocol) at " +
@@ -384,7 +390,7 @@ void CrossingDetector::analyze() {
             }
             report.rationale =
                 "Source and destination domains are treated as asynchronous; CDC synchronization is required.";
-            if (edge.dest->width > 1)
+            if (bus)
                 report.rationale += " Independent bit synchronizers alone do not prove coherent bus capture.";
         } else if (relationship && (*relationship == DomainRelationship::Type::PhysicallyExclusive ||
                                     *relationship == DomainRelationship::Type::LogicallyExclusive)) {

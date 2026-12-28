@@ -712,6 +712,13 @@ struct CrossingReport {
         std::optional<int> copies = std::nullopt;
     };
     std::vector<LaneEvidence> lane_evidence;
+    // One example for a mixed second register. Offsets count from the packed LSB.
+    struct StageRead {
+        std::string reader;
+        int first_offset, reader_offset;
+        std::optional<int> other_first_offset, other_reader_offset;
+    };
+    std::shared_ptr<const StageRead> stage_read;
     uint8_t trace_issues = 0;            // Setup_trace only, grouped by cause
     bool direct_capture = false;         // all readers copy the source on passing edges outside reset
     std::shared_ptr<const DeliveryCheck> delivery_check;

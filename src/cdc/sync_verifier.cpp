@@ -208,6 +208,60 @@ bool SyncVerifier::isMixture(const FFNode& ff) const {
     return known->second;
 }
 
+static int sourceAt(const BitRoute& route, int dest) {
+    return route.src_lo + (route.broadcast ? 0 : dest - route.dst_lo);
+}
+
+// A competing input is structural evidence. A copy requires the verified
+// next-state equation from directStageBit, even when the offsets match.
+static void explainStageRead(CrossingReport& row, const FFEdge& edge, int bit, const BitRoute* copy) {
+    if (row.stage_read || edge.bit_mapping_partial || edge.indexed_read || edge.indexed_write ||
+        edge.bit_routes.size() < 2 || edge.control_only)
+        return;
+    CrossingReport::StageRead read{edge.dest->hier_path, bit, copy ? copy->dst_lo : -1};
+    for (const auto& r : edge.bit_routes) {
+        if (r.control || (!r.positional && !r.broadcast))
+            return;
+        if (bit < r.src_lo || bit >= r.src_hi)
+            continue;
+        int target = r.dst_lo + (r.broadcast ? 0 : bit - r.src_lo);
+        if (!copy) {
+            if (r.positional)
+                read.reader_offset = target;
+            continue;
+        }
+        if (target == read.reader_offset && r.broadcast)
+            ++target;
+        if (target != read.reader_offset && target < r.dst_hi &&
+            (!read.other_reader_offset || target < *read.other_reader_offset))
+            read.other_reader_offset = target;
+    }
+    const auto first = edge.source->hier_path + " offset " + std::to_string(bit);
+    const auto dest = read.reader + " offset " + std::to_string(read.reader_offset);
+    if (copy) {
+        row.rationale += " " + dest + " copies " + first + ".";
+        if (read.other_reader_offset)
+            row.rationale += " This first-stage bit also feeds " + read.reader + " offset " +
+                             std::to_string(*read.other_reader_offset) + ".";
+    } else {
+        if (read.reader_offset < 0)
+            return;
+        for (const auto& r : edge.bit_routes)
+            if (r.dst_lo <= read.reader_offset && read.reader_offset < r.dst_hi) {
+                const auto other = sourceAt(r, read.reader_offset);
+                if (other != bit) {
+                    read.other_first_offset = other;
+                    break;
+                }
+            }
+        if (!read.other_first_offset)
+            return;
+        row.rationale += " " + dest + " has routes from " + first + " and offset " +
+                         std::to_string(*read.other_first_offset) + ". No unconditional second-stage copy was found.";
+    }
+    row.stage_read = std::make_shared<CrossingReport::StageRead>(std::move(read));
+}
+
 bool SyncVerifier::sharesDestBits(const FFEdge& edge) const {
     if (edge.dest->proven_shift)
         return false;
@@ -230,8 +284,7 @@ bool SyncVerifier::sharesDestBits(const FFNode& dest, const FFNode& source, cons
         // Compare the actual source at the common positions. An aligned
         // slice advances, while every bit of a broadcast reads one source.
         const int lo = std::max(route.dst_lo, b.dst_lo);
-        const auto sourceAt = [lo](const BitRoute& r) { return r.src_lo + (r.broadcast ? 0 : lo - r.dst_lo); };
-        return sourceAt(route) != sourceAt(b) ||
+        return sourceAt(route, lo) != sourceAt(b, lo) ||
                (route.broadcast != b.broadcast && std::min(route.dst_hi, b.dst_hi) - lo > 1);
     };
     if (std::ranges::any_of(dest.own_routes, [&](const BitRoute& b) { return other(&dest, b); }) ||
@@ -1367,6 +1420,16 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
                     crossing.rationale +=
                         " Assumed by SGDC sync_cell at line " + std::to_string(cell->rule->line) + ".";
             }
+        }
+
+        if (stages == 1 && crossing.sync_type == SyncType::None && dest_ff && edge && !edge->bit_mapping_partial &&
+            edge->bit_routes.size() == 1 && edge->bit_routes.front().positional &&
+            edge->bit_routes.front().dst_hi - edge->bit_routes.front().dst_lo == 1 && dest_ff->width > 1) {
+            if (const auto out = edges_from_.find(dest_ff); out != edges_from_.end())
+                for (const auto* reader : out->second)
+                    if (reader->dest && reader->dest != dest_ff &&
+                        sameCaptureDomain(dest_ff->domain, reader->dest->domain))
+                        explainStageRead(crossing, *reader, edge->bit_routes.front().dst_lo, nullptr);
         }
 
         // A recognized synchronizer is INFO. A chain short of --sync-stages
@@ -2930,6 +2993,8 @@ std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSy
                      (edge->dest->proven_shift || std::ranges::all_of(edge->bit_routes, &BitRoute::positional) ||
                       !isMixture(*edge->dest)));
                 const auto direct = copies ? std::nullopt : directStageBit(*edge, incoming);
+                if (direct)
+                    explainStageRead(crossing, *edge, direct->src_lo, &*direct);
                 bool vague = false; // a route without positions, as from a loop: do two bits take in the same one?
                 for (const auto& route : edge->bit_routes) {
                     if (!usesCapturedBit(incoming, route))

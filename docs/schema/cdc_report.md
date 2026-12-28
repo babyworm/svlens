@@ -337,6 +337,19 @@ has the path of that port: `top.bus.tx.valid`.
 - `severity` -- `high`, `medium`, `low`, `info`, or `none`. A waived crossing
   keeps its severity.
 - `sync_type` -- see [Recognized `sync_type` values](#recognized-sync_type-values)
+- Optional `stage_read` identifies one downstream FF (`reader`) when a
+  single launch reaches a mixed, packed first stage. `first_offset` is
+  relative to the destination FF of the crossing. `reader_offset` is
+  relative to the downstream FF. Both count from the least significant bit.
+  - `kind: copy` means the reader bit copies the first-stage bit
+    unconditionally. An optional `other_reader_offset` shows a second D
+    input fed by that same bit, which can expose first-stage fanout.
+  - `kind: shared` gives an `other_first_offset` feeding the same D input.
+    The graph shows competing inputs and the verifier found no
+    unconditional second-stage copy. This is structural evidence.
+  - This object describes one example. Use `rule`, `category` and
+    `sync_type` for the crossing verdict. The field can be absent even
+    when other stages exist.
 - Optional `lane_evidence` gives partial structural evidence on a
   data or shared input violation under `--sgdc --extended-checks`. The array
   partitions the destination in increasing offset order. Each entry has

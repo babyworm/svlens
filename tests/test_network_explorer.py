@@ -600,6 +600,28 @@ clock -name aclk -domain D -period 10
         expect(self.scene.locator('[data-node$=".launch_q"]')).to_contain_text("4 of 8 bits")
         expect(self.scene.locator('[data-node$=".capture_q"]')).to_contain_text("4 of 6 bits")
 
+    def test_mixed_second_stage_links_to_its_actual_reader(self):
+        base = (BENCH.parent / "cdc_structural/routes/readers.sv").read_text()
+        for word, expected in (("{x,x,x,s}", "Additional use · f[0] → q[1]"),
+                               ("{x,s,x,x}", "Shared D input · f[2] / f[0] → q[2]")):
+            with self.subTest(word=word):
+                report = self.open_report("cdc", "top", "--rtl-context", rtl=base.replace("{x,x,x,s}", word))
+                alert, = [r for r in report["crossings"] if r["category"] == "VIOLATION"]
+                self.finding(alert["id"], alert["id"])
+                link = self.inspector.get_by_role("button", name=expected, exact=True)
+                expect(link).to_have_count(1)
+                self.page.locator('[data-hop-name="top.f"]').click()
+                link.click()
+                expect(self.page.locator("#nx-current")).to_have_text("top.q")
+                expect(self.inspector).to_contain_text("top.f")
+                self.inspector.locator("[data-site]").last.click()
+                expect(self.inspector.locator('[aria-current=true]')).to_contain_text("q <= selected")
+                self.page.locator("#nx-back").click()
+                self.inspector.get_by_role("button", name="Inspect link · f → q").click()
+                expect(self.page.locator("#nx-current")).to_have_text("top.f → top.q")
+                self.page.locator('[data-hop-name="top.selected"]').click()
+                expect(self.inspector.locator('[aria-current=true]')).to_contain_text("en ? f")
+
     def test_replicated_launch_shows_both_the_single_bit_and_the_capture_count(self):
         self.open_report("cdc", "sampled", "--extended-checks", "--rtl-context", rtl="""
             module sampled(input logic src_clk, dst_clk, input logic [1:0] d, output logic [7:0] copied_q);

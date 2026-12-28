@@ -1856,6 +1856,16 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
         out << ", \"sync_type\": \"" << syncTypeToString(c.sync_type) << "\"";
         if (c.sync_stages)
             out << ", \"sync_stages\": " << *c.sync_stages;
+        if (const auto& read = c.stage_read) {
+            out << ", \"stage_read\": {\"reader\": \"" << jsonEscape(read->reader)
+                << "\", \"first_offset\": " << read->first_offset << ", \"reader_offset\": " << read->reader_offset
+                << ", \"kind\": \"" << (read->other_first_offset ? "shared" : "copy") << "\"";
+            if (read->other_first_offset)
+                out << ", \"other_first_offset\": " << *read->other_first_offset;
+            if (read->other_reader_offset)
+                out << ", \"other_reader_offset\": " << *read->other_reader_offset;
+            out << '}';
+        }
         if (!c.lane_evidence.empty()) {
             out << ", \"lane_evidence\": [";
             for (const auto& lane : c.lane_evidence) {

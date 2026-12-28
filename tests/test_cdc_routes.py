@@ -91,6 +91,17 @@ class RouteEvidence(unittest.TestCase):
                 rows, _ = self.run_case(rtl)
                 row, = [r for r in rows if r["source"] == "top.s" and r["dest"] == "top.f"]
                 self.assertEqual((row["rule"], row["category"], row["sync_type"]), expected[role])
+                _, lane, lo, _, _ = name.split("_")
+                evidence = {"reader": "top.q", "first_offset": int(lane), "reader_offset": int(lane),
+                            "kind": "shared" if role == "mixed" else "copy"}
+                if role == "mixed":
+                    evidence["other_first_offset"] = int(lo)
+                if role == "tap":
+                    evidence["other_reader_offset"] = int(lo) + 1
+                self.assertEqual(row.get("stage_read"), evidence)
+                self.assertIn("top.q", row["rationale"])
+                self.assertNotIn("coherent bus", row["rationale"])
+                self.assertNotIn("multi-bit CDC scheme", row.get("recommendation", ""))
 
     def test_a_replacement_value_or_enable_is_not_an_identity_copy(self):
         for other in ("~f[0]", "f[1]", "1'b0", "d", "f[0] & x", "f[0] | x", "q[0]", "f[en]", "f[0] ^ f[2]"):

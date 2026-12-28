@@ -83,6 +83,25 @@ function findingButton(container, i) {
 // For a crossing with a synchronizer, the clock relationship alone
 // does not explain a warning such as a glitch before the first stage.
 function crossingReview(info, f) {
+  const read = f.stage_read;
+  if (read) {
+    const first = names.get(f.dest), reader = names.get(read.reader);
+    if (first && reader && !first.ambiguous && !reader.ambiguous) {
+      const pin = (ff,bit) => leaf(ff.name) + (ffRange(ff,[bit,bit+1]) || ' · offset '+bit);
+      const links = first.outputs.filter(e=>e.b===reader && !isReview(e));
+      const source = pin(first,read.first_offset);
+      const target = pin(reader,read.reader_offset);
+      const label = read.kind==='shared' ?
+        'Shared D input · '+source+' / '+pin(first,read.other_first_offset)+' → '+target :
+        'Second-stage copy · '+source+' → '+target;
+      jump(info,reader,label);
+      if (read.other_reader_offset!=null)
+        jump(info,reader,'Additional use · '+source+' → '+pin(reader,read.other_reader_offset));
+      if (links.length===1)
+        button(info,'Inspect link · '+leaf(first.name)+' → '+leaf(reader.name),
+          ()=>visit({edge:links[0]}));
+    }
+  }
   if (f.rule?.startsWith('Ac_cdc') && ['VIOLATION','CAUTION'].includes(f.category) &&
       f.recommendation && f.recommendation!==f.rationale && f.recommendation!==f.hold_check?.reason)
     add(info,'p',f.recommendation);
@@ -192,7 +211,7 @@ function inspect(state) {
       if (f.declaration) add(info,'p','Declared by '+f.declaration.id+' · '+f.declaration.reason);
       if (f.rule==='Setup_trace' && f.recommendation) add(info,'p',f.recommendation);
       else if (f.sync_type) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
-      if (detail!==f.recommendation) crossingReview(info,f);
+      if (f.stage_read || detail!==f.recommendation) crossingReview(info,f);
       if (!cdc && f.file) reference(info,'Reported at',f);
       describe(source,a,b?'Source':'Signal',site(f,'source'),f.source_writes);
       if (f.undriven_bits?.length)

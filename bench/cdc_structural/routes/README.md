@@ -87,6 +87,11 @@ single launch to score. These are correlated variants of one template.
 | tap | One D always copies the launched lane. At least one other D also uses the lane. |
 | copy | Only one D reads the launched lane, unconditionally. Other lanes may be mixed. |
 
+The regression also checks `stage_read` offsets in the JSON report.
+In the network view, select the first FF, then follow its reader or
+inspect the link to see which mux drives the next D input. Use
+`--rtl-context` to include the corresponding source lines.
+
 [fanout.sv](fanout.sv) separates two sources in a five-bit first stage.
 Only lane 2, driven by `t`, feeds multiple second-stage positions. The
 four copies of `s` instead use four independent chains. The oracle checks

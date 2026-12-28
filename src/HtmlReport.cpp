@@ -63,8 +63,17 @@ void writeNetwork(std::ostream& out, const ReportData& data, RtlContext* rtl) {
 
     std::map<std::string, slang::SourceLocation> instances;
     if (rtl) {
+        for (const auto& inst : graph.instances) {
+            auto [it, inserted] = instances.emplace(inst.scopePath + "." + inst.name, inst.location);
+            if (!inserted && it->second != inst.location)
+                it->second = {};
+        }
         // Capture diagnostic sites before other nodes consume the excerpt budget.
         for (const auto& issue : data.active) {
+            if (!issue.port.binding.valid()) {
+                if (auto it = instances.find(issue.port.instancePath); it != instances.end())
+                    rtl->add(it->second);
+            }
             rtl->add(issue.port.location);
             rtl->add(issue.port.binding);
             if (issue.connection) {
@@ -77,11 +86,6 @@ void writeNetwork(std::ostream& out, const ReportData& data, RtlContext* rtl) {
                     for (const auto& driver : it->second.sites)
                         rtl->add(driver.location);
             }
-        }
-        for (const auto& inst : graph.instances) {
-            auto [it, inserted] = instances.emplace(inst.scopePath + "." + inst.name, inst.location);
-            if (!inserted && it->second != inst.location)
-                it->second = {};
         }
     }
     const auto site = [&](slang::SourceLocation loc, const char* field = nullptr) {
@@ -96,8 +100,8 @@ void writeNetwork(std::ostream& out, const ReportData& data, RtlContext* rtl) {
         out << ',';
         if (field)
             out << '"' << field << "\":{";
-        out << "\"file\":" << jsonStr(commoncli::reportPath(filename))
-            << ",\"line\":" << sm.getLineNumber(loc) << ",\"column\":" << sm.getColumnNumber(loc);
+        out << "\"file\":" << jsonStr(commoncli::reportPath(filename)) << ",\"line\":" << sm.getLineNumber(loc)
+            << ",\"column\":" << sm.getColumnNumber(loc);
         if (field)
             out << '}';
     };

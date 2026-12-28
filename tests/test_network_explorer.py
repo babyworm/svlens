@@ -348,6 +348,23 @@ class NetworkExplorer(unittest.TestCase):
         self.inspector.locator('[data-site="18"]', has_text="Binding").click()
         expect(panel.locator('[aria-current=true]')).to_contain_text(".data(partial)")
 
+    def test_rtl_context_prioritizes_the_unbound_instance_over_unrelated_ports(self):
+        # Earlgrey has thousands of open outputs. Exhaust the excerpt budget
+        # with unrelated input bindings that sort before the affected instance.
+        filler = "<" * 4000
+        bindings = "\n".join(f"    tap a{i}(.d(d)); // {filler}" for i in range(400))
+        rtl = f"""module tap(input wire d); endmodule
+module flag(output wire q); assign q = 1; endmodule
+module crowded(input wire d);
+{bindings}\n\n\n\n
+    flag z(.q()); // repair here
+endmodule"""
+        self.open_report("conn", "crowded", "--rtl-context", rtl=rtl)
+        expect(self.page.locator("#nx-totals")).to_contain_text("Partial RTL")
+        self.assertEqual(self.page.locator("#nx-current").inner_text(), "DANGLING_OUTPUT")
+        self.inspector.locator("#nx-rtl-tab").click()
+        self.assertIn("repair here", self.inspector.inner_text())
+
     def test_rtl_context_follows_assignments_past_the_reported_crossing(self):
         self.open_report("cdc", "birch", "--rtl-context")
         self.signal("birch.synced")

@@ -101,6 +101,11 @@ function drawNode(n, point, active, focus, compact) {
     draw(g,'circle',{cx:x,cy:43,r:3.5,fill:'#142030',stroke:active?tint:'#7087a2','stroke-width':1.6});
 }
 
+const clockLabels = new Map([
+  ['asynchronous','CDC'], ['same_source','Same source'], ['divided','Divided'], ['gated','Gated'],
+  ['physically_exclusive','Physical excl.'], ['logically_exclusive','Logical excl.']
+]);
+
 function drawGraph(state) {
   const graph = neighbourhood(state);
   const {layers,placement,links,primary,roots,focus} = graph;
@@ -170,16 +175,18 @@ function drawGraph(state) {
     drawn.set(key,nth+1);
     const spread = Math.min(15,56/parallel.get(key))*(nth-(parallel.get(key)-1)/2);
     const dx = to.x-from.x;
-    const cross = cdc && e.a.domain && e.b.domain && e.a.domain !== e.b.domain;
-    const tint = active ? (f ? color(f) : '#62dfc4') : cross ? '#a695e0' : '#6b829e';
+    const evidence = clockFinding(e);
+    const cross = clockLabels.get(evidence?.relationship);
+    const detail = cross ? ' · '+evidence.rule+' · '+evidence.relationship : '';
+    const tint = active ? (f ? color(f) : '#62dfc4') : cross === 'CDC' ? '#a695e0' : '#6b829e';
     const special = isReview(e) || e.kind === 'dependency' || approximate(e);
     const dashed = special ? '3 5' : e.kind === 'control' ? '9 4' : '';
     const g = draw(world,'g',{'data-edge':index++,'data-kind':e.kind,
       'data-from':e.kind === 'peer' ? e.raw.source : e.a.name,
       'data-to':e.kind === 'peer' ? e.raw.dest : e.b.name,
-      'aria-label':edgeKind(e) + ' from ' + e.a.name + ' to ' + e.b.name});
+      'aria-label':edgeKind(e) + ' from ' + e.a.name + ' to ' + e.b.name + detail});
     activate(g, () => visit({edge:e, origin: active ? state.index ?? state.origin : undefined}));
-    draw(g,'title',{},edgeKind(e)+' · '+e.a.name+' → '+e.b.name);
+    draw(g,'title',{},edgeKind(e)+' · '+e.a.name+' → '+e.b.name+detail);
     let path;
     const y = from.y+43, v = to.y+43;
     const x = from.x+W+4, u = to.x-5;
@@ -202,7 +209,7 @@ function drawGraph(state) {
     if (!compact && (active || cross || e.kind === 'control') && dx === pitchX && Math.abs(y-v)<80 && !nth) {
       const mid = hit.getPointAtLength(hit.getTotalLength()/2);
       const txt = approximate(e) ? 'Approximate' : e.kind==='peer' && e.a.width && e.b.width && e.a.width !== e.b.width ?
-        e.a.width+' → '+e.b.width+' bit' : isReview(e) ? edgeKind(e) : cross ? 'CDC' : edgeKind(e);
+        e.a.width+' → '+e.b.width+' bit' : cross || edgeKind(e);
       draw(g,'text',{x:mid.x,y:mid.y-11,fill:tint,'text-anchor':'middle','font-size':11.5,
         'font-weight':650,stroke:'#0c131d','stroke-width':5,'paint-order':'stroke'},txt);
     }

@@ -86,6 +86,19 @@ for (let i = 0; i < findings.length; i++) {
   if (a) (a.rows ||= []).push(i);
   if (b && a !== b) (b.rows ||= []).push(i);
 }
+// SGDC can group distinct clock names or explicitly separate matching periods.
+// Rely on the analyzer's directed FF pair and relationship in either case.
+function clockFinding(e) {
+  if (!cdc || (e.kind !== 'data' && e.kind !== 'control')) return;
+  const src = e.a.rows, dst = e.b.rows;
+  if (!src || !dst) return;
+  for (const i of src.length < dst.length ? src : dst) {
+    if (endpoints[i].a !== e.a || endpoints[i].b !== e.b) continue;
+    const f = findings[i];
+    if (f.rule?.startsWith('Ac_cdc') && f.source_domain === e.a.domain && f.dest_domain === e.b.domain)
+      return f;
+  }
+}
 const palette = ['#64dabe','#a997ff','#6ebaff','#e3b267','#e091bc','#96d7f2','#c0d58a'];
 const domainColors = new Map();
 function domainColor(key) {

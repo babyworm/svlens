@@ -116,6 +116,36 @@ class NetworkExplorer(unittest.TestCase):
         wires.first.press("Enter")
         expect(self.inspector).to_contain_text("Approximate mapping")
 
+    def test_cdc_clock_labels_follow_sgdc_findings_instead_of_clock_names(self):
+        rtl = """module top(input logic clk_a, aclk, d, output logic q);
+            logic s;
+            always_ff @(posedge clk_a) s <= d;
+            always_ff @(posedge aclk) q <= s;
+        endmodule"""
+        clocks = """current_design top
+clock -name top.clk_a -domain D -period 10
+clock -name aclk -domain D -period 10
+"""
+        tagged = clocks.replace("clk_a ", "clk_a -tag T1 ").replace("aclk ", "aclk -tag T2 ")
+        sgdc = self.work / "top.sgdc"
+        for constraints, relationships, labels in (
+            (clocks, [], []),
+            (clocks.replace("aclk -domain D", "aclk -domain B"), ["asynchronous"], ["CDC"]),
+            (clocks.replace("aclk -domain D -period 10", "aclk -domain D -period 15"),
+             ["same_source"], ["Same source"]),
+            (tagged + "sg_clock_group -group1 T1 -group2 T2\n", ["asynchronous"], ["CDC"]),
+        ):
+            with self.subTest(sgdc=constraints):
+                sgdc.write_text(constraints)
+                report = self.open_report("cdc", "top", "--sgdc", sgdc, rtl=rtl)
+                self.assertEqual([r["relationship"] for r in report["crossings"] if r["rule"] == "Ac_cdc01"],
+                                 relationships)
+                self.signal("top.s")
+                edge = self.scene.locator('[data-from="top.s"][data-to="top.q"]')
+                expect(edge).to_have_count(1)
+                self.assertEqual(edge.locator("text").all_text_contents(), labels)
+                self.assertEqual("Ac_cdc01" in (edge.locator("title").text_content() or ""), bool(labels))
+
     def test_cdc_clock_direction_filters_only_the_findings_list(self):
         report = self.open_report("cdc", "birch", "--sgdc", BENCH / "receiver.sgdc",
                                   "--extended-checks", "--data-delivery", BENCH / "source.yaml")

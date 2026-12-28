@@ -382,7 +382,7 @@ def _review_key(parts: tuple) -> str:
     return hashlib.sha256(data.encode()).hexdigest()[:24]
 
 
-def _recovery_advice(recovery: dict) -> str:
+def _recovery_advice(recovery: dict, *, returning: bool = False) -> str:
     path = recovery["trace"]
     if not path:
         return "See recovery.reason for the replay limit."
@@ -392,14 +392,34 @@ def _recovery_advice(recovery: dict) -> str:
         bits = ", ".join(f"{k}={changes[k]}" for k in sorted(changes)[:3])
         if len(changes) > 3:
             bits += f" and {len(changes) - 3} more in changed_inputs"
-        detail += (f" In this replay, changing {bits} on the final recovery edge (step {len(path)}) "
+        detail += f" In this replay, changing {bits} on the final recovery edge (step {len(path)}) "
+        detail += ("allows ready on the same source edge." if returning else
                    "allows take on the same destination edge. Inspect the receiver guard.")
     else:
-        detail += " Compare earlier inputs and edge order before attributing take to one signal."
+        event = "ready" if returning else "take"
+        detail += f" Compare earlier inputs and edge order before attributing {event} to one signal."
     last = path[-1]
-    if last.get("expected") and last.get("received") and last["expected"] != last["received"]:
+    if not returning and last.get("expected") and last.get("received") and last["expected"] != last["received"]:
         detail += " The recovery take shows a payload mismatch. Check Data_delivery."
     return detail
+
+
+def _return_advice(check: dict) -> str:
+    classification = check.get("classification")
+    if classification == "eventual":
+        return ("With both clocks advancing, each take eventually leads to ready on a later source edge. "
+                "Check acceptance of the next offer separately.")
+    if classification == "blocked":
+        detail = "After a take, a reachable state has no path to ready."
+    elif classification == "starvation":
+        detail = ("After a take, both clocks can keep advancing without ready. "
+                  "Use the zero-based loop_start in the full return_check.trace.")
+        if "recovery" in check:
+            detail += " " + _recovery_advice(check["recovery"], returning=True)
+    else:
+        return (f"Return to ready is {check['status']}. Check the bindings, reachability of a take "
+                "and search limits before inferring a stall.")
+    return detail + " Trace the acknowledgment back to the source and inspect the ready condition."
 
 
 def _liveness_advice(progress: dict) -> str:
@@ -436,6 +456,8 @@ def _review_advice(kind: str, row: dict) -> str:
         if row["type"] in ("EXPECT_MISSING", "EXPECT_FORBIDDEN"):
             return "Check both endpoint bindings and verify the intended bit dependencies against the interface spec."
         return "Trace the named port to its driver and consumers. Check the parent instance before changing shared RTL."
+    if "return_check" in row:
+        return _return_advice(row["return_check"])
     progress = row.get("progress_check", {})
     if progress:
         if "liveness" in progress:
@@ -483,7 +505,7 @@ def _review_evidence(row: dict, limit: int) -> dict:
         if key in ("file", "line", "column", "source_file", "source_line", "source_column",
                    "dest_file", "dest_line", "dest_column", "id", "category", "rule"):
             continue
-        if isinstance(value, dict) and key in ("delivery_check", "progress_check", "liveness", "recovery",
+        if isinstance(value, dict) and key in ("delivery_check", "progress_check", "return_check", "liveness", "recovery",
                                               "hold_check", "periodic"):
             result[key] = _review_evidence(value, limit)
         elif isinstance(value, list) and len(value) > limit:
@@ -541,8 +563,14 @@ _DELIVERY_BINDINGS = ("name", "clock_model", "source_clock", "dest_clock", "sour
 _PROGRESS_BOUNDS = ("progress_source_edges", "progress_dest_edges")
 
 
-def _valid_recovery(check: dict, loop: list) -> bool:
-    recovery = check["liveness"]["recovery"]
+def _valid_return_step(step: dict) -> bool:
+    return (type(step.get("ready")) is bool and type(step.get("take")) is bool
+            and (not step["ready"] or step["edge"] == "S")
+            and (not step["take"] or step["edge"] == "D"))
+
+
+def _valid_recovery(check: dict, loop: list, *, returning: bool) -> bool:
+    recovery = (check if returning else check["liveness"])["recovery"]
     if not isinstance(recovery, dict) or not isinstance(recovery.get("trace"), list):
         return False
     path = recovery["trace"]
@@ -556,23 +584,29 @@ def _valid_recovery(check: dict, loop: list) -> bool:
         if not isinstance(step, dict) or step.get("edge") not in ("S", "D"):
             return False
         inputs = step.get("inputs")
-        if (not isinstance(inputs, dict) or inputs.keys() != pins or inputs.get(check["progress_allow"]) != 1
+        if (not isinstance(inputs, dict) or inputs.keys() != pins
                 or any(type(v) is not int or v not in (0, 1) for v in inputs.values())):
+            return False
+        if returning:
+            if not _valid_return_step(step):
+                return False
+        elif inputs.get(check["progress_allow"]) != 1:
             return False
         if check.get("reset") in pins and inputs[check["reset"]] == check.get("reset_active"):
             return False
+    event, edge = ("ready", "S") if returning else ("take", "D")
     for i, step in enumerate(path):
-        if step.get("take") is not (i == len(path) - 1):
+        if step.get(event) is not (i == len(path) - 1):
             return False
         if check.get("clock_model") == "periodic" and step["edge"] != loop[i % len(loop)]["edge"]:
             return False
-    if path[-1]["edge"] != "D":
+    if path[-1]["edge"] != edge:
         return False
     if "changed_inputs" not in recovery:
         return True
-    # A direct comparison requires the same history and destination edge.
+    # A direct comparison requires the same history and sampling edge.
     last = len(path) - 1
-    if last >= len(loop) or path[:last] != loop[:last] or loop[last]["edge"] != "D":
+    if last >= len(loop) or path[:last] != loop[:last] or loop[last]["edge"] != edge:
         return False
     changes = recovery["changed_inputs"]
     before, after = loop[last]["inputs"], path[-1]["inputs"]
@@ -580,37 +614,55 @@ def _valid_recovery(check: dict, loop: list) -> bool:
             and changes == {k: v for k, v in after.items() if before[k] != v})
 
 
-def _valid_liveness(check: dict) -> bool:
-    live = check["liveness"]
+def _valid_liveness(check: dict, *, returning: bool = False) -> bool:
+    live = check if returning else check["liveness"]
     if not isinstance(live, dict):
         return False
     classification = live.get("classification")
     if "recovery" in live and classification != "starvation":
         return False
-    if check.get("status") == "proven":
+    if returning:
+        if "liveness" in check or "progress_allow" in check:
+            return False
+    elif check.get("status") == "proven":
         if classification != "eventual" or "failure" in check:
             return False
     elif check.get("status") != "violated" or check.get("failure") != "deadline":
         return False
-    if (live.get("status"), classification) not in (("proven", "eventual"), ("unproven", None),
-                                                    ("violated", "blocked"), ("violated", "starvation")):
-        return False
+    status = live.get("status")
     trace = live.get("trace", [])
     if not isinstance(trace, list) or any(
             not isinstance(step, dict) or step.get("edge") not in ("S", "D") for step in trace):
         return False
-    if live["status"] != "violated":
-        return not trace and "loop_start" not in live
-    if classification == "blocked":
-        return "loop_start" not in live and any(step.get("accept") for step in trace)
-    start = live.get("loop_start")
-    if type(start) is not int or not 0 < start < len(trace):
+    if status != "violated":
+        if trace or "loop_start" in live:
+            return False
+        if status == "proven":
+            return classification == "eventual"
+        return classification is None and (status == "unproven" or (returning and status == "unsupported"))
+    if classification not in ("blocked", "starvation"):
         return False
+    start = live.get("loop_start", len(trace))
+    if type(start) is not int or not 0 < start <= len(trace):
+        return False
+    if returning:
+        if not all(_valid_return_step(step) for step in trace):
+            return False
+        # Earlier takes may already have been acknowledged. A waiting
+        # suffix must start with at least one take still outstanding.
+        pending = False
+        for step in trace[:start]:
+            pending = step["take"] or (pending and not step["ready"])
+        if not pending:
+            return False
+    elif not any(step.get("accept") for step in trace[:start]):
+        return False
+    if classification == "blocked":
+        return "loop_start" not in live
     loop = trace[start:]
-    return (any(step.get("accept") for step in trace[:start])
-            and not any(step.get("take") for step in loop)
+    return (not any(step.get("ready" if returning else "take") for step in loop)
             and {step["edge"] for step in loop} == {"S", "D"}
-            and ("recovery" not in live or _valid_recovery(check, loop)))
+            and ("recovery" not in live or _valid_recovery(check, loop, returning=returning)))
 
 
 def _review_rows(kind: str, report: dict, include_info: bool):
@@ -641,7 +693,16 @@ def _review_rows(kind: str, report: dict, include_info: bool):
             if not isinstance(check, dict) or not isinstance(row.get("hold_check", {}), dict):
                 raise ValueError(f"invalid check at CDC row {i}")
             bindings = _DELIVERY_BINDINGS
-            if rule == "Data_progress" or "progress_check" in row:
+            if rule == "Data_return" or "return_check" in row:
+                check = row.get("return_check")
+                if (rule != "Data_return" or not isinstance(check, dict)
+                        or "delivery_check" in row or "progress_check" in row):
+                    raise ValueError(f"invalid return check at CDC row {i}")
+                ready = check.get("return_ready")
+                if not isinstance(ready, str) or not ready.strip() or not _valid_liveness(check, returning=True):
+                    raise ValueError(f"invalid return contract or witness at CDC row {i}")
+                bindings += ("return_ready",)
+            elif rule == "Data_progress" or "progress_check" in row:
                 check = row.get("progress_check")
                 if rule != "Data_progress" or not isinstance(check, dict) or "delivery_check" in row:
                     raise ValueError(f"invalid progress check at CDC row {i}")

@@ -382,6 +382,85 @@ class AgentReviewTests(unittest.TestCase):
         self.write([dict(self.row, rule="Data_progress", progress_check=check)], [])
         self.run_agent(error=True)
 
+    @staticmethod
+    def return_check() -> dict:
+        source = {"edge": "S", "take": False, "ready": False, "inputs": {"top.allow": 0, "top.gate": 0}}
+        dest = dict(source, edge="D")
+        return {"return_ready": "top.ready", "take": "top.take", "clock_model": "periodic",
+                "status": "violated", "classification": "starvation", "loop_start": 1,
+                "trace": [dict(dest, take=True), dest, source]}
+
+    def test_return_recheck_follows_the_same_readiness_binding(self):
+        check = self.return_check()
+        check.update(classification="blocked", trace=check["trace"][:1])
+        check.pop("loop_start")
+        row = dict(self.row, rule="Data_return", return_check=check)
+        self.write([row], [])
+        old, = self.run_agent("--finding", row["id"])["findings"]
+        for term in ("take", "ready", "acknowledgment", "source"):
+            self.assertIn(term, old["review"].lower())
+        passed = dict(check, status="proven", classification="eventual", trace=[])
+        self.write([dict(row, category="INFO", id=f"INFO-{i}", return_check=dict(passed, **change))
+                    for i, change in enumerate([{}, {"return_ready": "top.other"}, {"take": "top.other"},
+                                                {"clock_model": "free"}])], [])
+        match, = self.run_agent("--match", old["key"], "--include-info")["findings"]
+        self.assertEqual(match["id"], "INFO-0")
+        self.assertEqual(match["evidence"]["return_check"], passed)
+        for term in ("clock", "accept", "ready"):
+            self.assertIn(term, match["review"].lower())
+
+    def test_return_recovery_clips_both_traces_and_targets_source_ready(self):
+        check = self.return_check()
+        check["trace"][1:] *= 8
+        ready = dict(check["trace"][-1], ready=True, expected="01", received="10",
+                     inputs={"top.allow": 0, "top.gate": 1})
+        path = check["trace"][1:-1] + [ready]
+        check["recovery"] = {"trace": path, "changed_inputs": {"top.gate": 1}}
+        self.write([dict(self.row, rule="Data_return", return_check=check)], [])
+        item, = self.run_agent("--finding", self.row["id"])["findings"]
+        result = item["evidence"]["return_check"]
+        self.assertEqual(result["trace_omitted"], 5)
+        self.assertEqual(result["recovery"], dict(check["recovery"], trace=path[:6] + path[-6:], trace_omitted=4))
+        for term in ("loop_start", "return_check.trace", "recovery.trace", "top.gate=1", "source", "ready"):
+            self.assertIn(term, item["review"])
+        for term in ("payload mismatch", "continuous permission", "destination edge", "deadline"):
+            self.assertNotIn(term, item["review"])
+
+    def test_return_with_no_proof_or_without_a_direct_input_change(self):
+        for status in ("unproven", "unsupported"):
+            check = {"return_ready": "top.ready", "status": status, "trace": []}
+            self.write([dict(self.row, rule="Data_return", return_check=check)], [])
+            item, = self.run_agent("--finding", self.row["id"])["findings"]
+            self.assertIn(status, item["review"])
+            self.assertIn("take", item["review"])
+        check = self.return_check()
+        check["clock_model"] = "free"
+        check["recovery"] = {"trace": [dict(check["trace"][-1], ready=True)]}
+        self.write([dict(self.row, rule="Data_return", return_check=check)], [])
+        item, = self.run_agent("--finding", self.row["id"])["findings"]
+        self.assertIn("edge order", item["review"])
+
+    def test_return_rejects_inconsistent_witnesses(self):
+        check = self.return_check()
+        take, dest, source = check["trace"]
+        ready = dict(source, ready=True)
+        for bad in (None, {}, dict(check, return_ready=" "), dict(check, status="proven"),
+                    dict(check, classification="blocked"), dict(check, classification="unknown"),
+                    dict(check, trace=[dest, dest, source]), dict(check, trace=[take, dest, ready]),
+                    dict(check, trace=[take, ready, dest, source], loop_start=2),
+                    dict(check, trace=[dict(source, take=True), dest, source]),
+                    dict(check, recovery={"trace": [ready]}), dict(check, recovery={"trace": [dest, source]}),
+                    dict(check, recovery={"trace": [dict(dest, ready=True)]}),
+                    dict(check, recovery={"trace": [dest, ready], "changed_inputs": {"top.gate": 1}})):
+            with self.subTest(bad=bad):
+                self.write([dict(self.row, rule="Data_return", return_check=bad)], [])
+                self.run_agent(error=True)
+        row = dict(self.row, rule="Data_return", return_check=check)
+        for bad in (dict(self.row, rule="Data_return"), dict(row, rule="Data_delivery"),
+                    dict(row, delivery_check={}), dict(row, progress_check=self.starvation_check())):
+            self.write([bad], [])
+            self.run_agent(error=True)
+
     def test_mux_data_hold_recheck_follows_proof_rule_transition(self):
         early = dict(self.row, rule="Ac_cdc15", sync_type="mux_sync",
                      hold_check={"status": "violated"})

@@ -87,6 +87,21 @@ sequences. Check `Data_delivery` separately since the receiver can still
 capture an incorrect word. An empty recovery trace leaves the starvation
 result intact. See `recovery.reason` for the replay limit.
 
+For a transfer with [`return_ready`](../bench/agent_review/return.yaml),
+inspect the separate `Data_return` row under `evidence.return_check`.
+Each destination take must be followed by ready on a later source edge.
+Both clocks keep running. Permission and the next offer can change unless
+constrained. A readiness proof leaves acceptance of the next offer open.
+If no take is reachable, the result stays `unproven`.
+
+Trace a blocked return through the acknowledgment synchronizer and the
+source ready condition. For starvation, use the zero-based `loop_start` in
+the full `return_check.trace`. Replay `return_check.recovery.trace` at that
+loop boundary. Its final source edge samples ready. Apply any listed
+`changed_inputs` together at that edge. The agent view shortens these two
+traces independently. Changing the ready binding changes the return key
+and leaves the delivery and progress keys intact.
+
 The key ignores report numbering and severity. It uses the rule and
 endpoints, CDC domains, reported case analysis, reset declarations, SGDC
 port clock bindings and the bindings and clock model of a named delivery

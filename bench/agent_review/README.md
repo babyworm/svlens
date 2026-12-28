@@ -36,6 +36,13 @@ Findings may produce a nonzero exit status. Check the run diagnostics and
 A width match alone cannot determine the intended slice. A proof of data-hold
 alone cannot establish the identity of the transferred word.
 
+For a separate environment where the caller registers `allow` on `dst`,
+copy [receiver.sgdc](receiver.sgdc) into the candidate workspace and add
+`--extended-checks --sgdc receiver.sgdc` to the CDC command. The input
+can still change and stall the receiver. Apply this contract only when
+the external launch clock is known. Keep runs without that declaration
+separate when scoring. Other findings such as reset crossings need review.
+
 ## Score a submission
 
 Use Python 3.10 or later, Verilator 5 on PATH, GNU Make and a C++ compiler.

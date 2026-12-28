@@ -1693,6 +1693,9 @@ private:
                 if (initial_values_)
                     out.caveat += " The proof relies on declared initial values, not on a reset.";
                 out.caveat += inactivePins("proof");
+                if (!local_inputs_.empty() && (!guarded_copies_ || !others_read_.empty()))
+                    out.caveat += " The input clock declaration does not establish a guarded payload copy. "
+                                  "Check the capture logic for unsynchronized controls.";
                 std::vector<std::string> names;
                 for (const auto& [name, bits] : unsettled_)
                     names.push_back(bits.empty() ? name : nameOf(bits));
@@ -1704,6 +1707,8 @@ private:
                                    " edge before a capture and the capture.";
             }
             out.check.assumptions = assumptions();
+            if (out.check.status == HoldCheck::Status::Proven)
+                out.check.assumptions.insert(out.check.assumptions.end(), local_inputs_.begin(), local_inputs_.end());
         } catch (const GiveUp& e) {
             out.check = {.reason = e.reason};
             if (controlCut) {
@@ -5994,6 +5999,50 @@ private:
             checkCondition();
     }
 
+    struct Capture {
+        Bit reader;
+        Fn load, when; // what it loads, and when that surely depends on the payload
+    };
+
+    // Check the pin only during structural review. Its value stays free
+    // throughout the reachability search, including under backpressure.
+    bool localInput(const Variable& v, Bit reader) {
+        if (!query_.local_input_clock || v.kind != Kind::Input)
+            return false;
+        const auto* block = model_.clocking(reader).block;
+        const auto& pin = g_.leafOf(v.leaf);
+        if (!block || !pin.symbol || query_.is_clock(*pin.symbol, pin.bit))
+            return false;
+        const auto clock = query_.local_input_clock(*pin.symbol, *block);
+        if (clock.empty())
+            return false;
+        local_inputs_.insert("SGDC input " + pin.symbol->getHierarchicalPath() + " is launched by " + clock + ".");
+        return true;
+    }
+
+    // A declared enable cannot vouch for a foreign bit that also qualifies
+    // the load, even one in the payload. Require a copy with local feedback.
+    bool guardedCopy(const Capture& capture, const std::set<uint32_t>& support) {
+        Fn data = None, feedback = None;
+        for (const auto level : support) {
+            const auto& v = variables_[level];
+            if (v.kind == Kind::Probe) {
+                if (data != None || !isRegister(v.leaf))
+                    return false;
+                data = bdd_->variable(level);
+            } else if (v.leaf == capture.reader) {
+                feedback = bdd_->variable(level);
+            } else if (!isInput(v.leaf) && (!isRegister(v.leaf) || !canTrack(v.leaf) || clockOf(v.leaf) != to_))
+                return false;
+        }
+        if (data == None || feedback == None)
+            return false;
+        for (const auto level : bdd_->support(capture.when))
+            if (variables_[level].leaf == capture.reader)
+                return false;
+        return capture.load == bdd_->ite(capture.when, data, feedback);
+    }
+
     // Notes what the capture reads besides the payload if that is not settled. More registers of
     // another clock can be a part of the word, or a register can have captured a word before. That
     // needs a proof as well.
@@ -6015,18 +6064,26 @@ private:
         }
         const auto readers = readersOf(word_);
         for (const auto& capture : captures_) {
-            for (const auto level : bdd_->support(capture.load)) {
+            const auto support = bdd_->support(capture.load);
+            bool usesLocalInput = false;
+            for (const auto level : support) {
                 const auto v = variables_[level];
                 if (v.kind == Kind::Dirty || contains(readers, v.leaf) || contains(word_, v.leaf))
                     continue;
-                if (isInput(v.leaf) && !isFixed(v.leaf))
-                    addUnsettled(v.leaf);
-                else if (isRegister(v.leaf) && canTrack(v.leaf) && !isForeign(v.leaf, capture_[0]) &&
-                         stagesOf(v.leaf, true) < query_.sync_stages)
+                if (isInput(v.leaf) && !isFixed(v.leaf)) {
+                    if (localInput(v, capture.reader))
+                        usesLocalInput = true;
+                    else
+                        addUnsettled(v.leaf);
+                } else if (isRegister(v.leaf) && canTrack(v.leaf) && !isForeign(v.leaf, capture_[0]) &&
+                           stagesOf(v.leaf, true) < query_.sync_stages)
                     early_.insert(v.leaf);
                 else if (!isRegister(v.leaf) && !isInput(v.leaf))
                     unsettled_[partName(v.leaf)];
             }
+            // The structural verdict covers the whole word. A declared
+            // permit on one lane cannot justify a different capture on another.
+            guarded_copies_ = guarded_copies_ && usesLocalInput && guardedCopy(capture, support);
             const auto sources = foreignSources(capture.load, capture_[0]);
             if (!sources)
                 unsettled_["logic that is not modelled"];
@@ -7087,10 +7144,6 @@ private:
     std::map<std::pair<Bit, Bit>, Fn> after_;
     std::vector<Bit> clocks_;
     std::vector<std::vector<Fn>> steps_; // by clock and level: the next value of a state variable
-    struct Capture {
-        Bit reader;
-        Fn load, when; // what it loads, and when that surely depends on the payload
-    };
     std::vector<Capture> captures_;
     Fn source_turn_ = True, dest_turn_ = True;
     Fn may_capture_ = False, must_capture_ = False, may_ = False, must_ = False;
@@ -7105,6 +7158,8 @@ private:
     std::string edge_order_;
     std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there
     std::map<std::string, Word> unsettled_;          // bits by their variable, or other logic
+    std::set<std::string> local_inputs_;
+    bool guarded_copies_ = true;
     std::string unused_, doubt_;
 
     // Of the trace that is being written: the registers that are followed although they are not tracked,

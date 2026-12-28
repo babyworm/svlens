@@ -1253,6 +1253,17 @@ captured another word counts as settled if the source holds that word as well. A
 capture under a synchronized enable is INFO in spite of these conditions, so read
 them there too.
 
+With `--extended-checks`, a direct input in a capture condition can be
+local to the receiving FF under an SGDC `input -name ... -clock ...`
+declaration. The launch and sampling edges must match. Distinct clocks
+also need the same explicit domain, period and waveform with no overriding
+asynchronous group. The bit remains free in the data-hold search.
+`assumptions` records the input path and physical clock. To remove a
+structural warning on this basis, every affected lane must copy a payload
+bit or retain its prior value under a locally qualified enable. A raw
+foreign control, a payload bit used as a selector, or an uncovered lane
+still requires review. Delivery and eventual progress are separate checks.
+
 If no bit of the payload reaches the destination after all, for example because
 a function picks another element of the array, there is no crossing. `reason`
 says so, and the row is INFO `Ac_cdc01` with `sync_type` `none`.

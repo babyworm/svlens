@@ -41,6 +41,8 @@ struct HoldQuery {
     /// Whether it is a clock.
     std::function<bool(const slang::ast::ValueSymbol&, uint32_t)> is_clock;
     using Block = slang::ast::ProceduralBlockSymbol;
+    /// Declared launch clock for an input on the reader's sampling edge, or empty.
+    std::function<std::string(const slang::ast::ValueSymbol&, const Block&)> local_input_clock;
     /// Whether two always blocks run on clocks that are timed against each other.
     std::function<bool(const Block&, const Block&)> synchronous;
     /// Whether the clocks of two always blocks are declared to tick together.

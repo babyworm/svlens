@@ -626,6 +626,25 @@ void SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation, bool 
     query.is_clock = [&](const ValueSymbol& input, uint32_t bit) {
         return clock_db_ && clock_db_->domainForSignal(input.getHierarchicalPath() + BitModel::selectOf(input, bit));
     };
+    if (clock_db_ && !clock_db_->sgdc_port_clocks.empty()) {
+        query.local_input_clock = [&](const ValueSymbol& input, const Block& block) -> std::string {
+            using namespace slang::ast;
+            const auto& ports = clock_db_->sgdc_port_clocks;
+            const auto it = ports.find(input.getHierarchicalPath());
+            const auto* reader = nodeOf(block);
+            if (it == ports.end() || !reader || !clock_db_->sameCaptureDomain(*it->second, *reader->domain))
+                return {};
+            // The SGDC name denotes the external port. A non-ANSI port
+            // expression can give an unrelated internal signal that name.
+            const auto* body = input.getParentScope()->asSymbol().as_if<InstanceBodySymbol>();
+            const auto* sym = body ? body->findPort(input.name) : nullptr;
+            const auto* port = sym ? sym->as_if<PortSymbol>() : nullptr;
+            if (!port || port->direction != ArgumentDirection::In || port->getInternalExpr() ||
+                port->internalSymbol != &input)
+                return {};
+            return it->second->source->origin_signal;
+        };
+    }
     query.same_clock = [&](const Block& a, const Block& b) {
         const auto *from = nodeOf(a), *to = nodeOf(b);
         return clock_db_ && from && to && clock_db_->sameCaptureDomain(*from->domain, *to->domain);

@@ -1156,7 +1156,10 @@ produces `Port_unsync`, and an isolated chain retains `Port_sync`.
 An asynchronous output produces `Port_output`. Related clocks with
 different waveforms or edges still require review. The observed
 `structural.ports` domains and existing multi-domain checks stay intact.
-These declarations supply no data-hold or reset-release guarantee.
+For a guarded payload copy, the data-hold review also checks whether an
+external enable is launched on the receiver's sampling edge. Its value
+remains free to change. The proof lists the SGDC input clock it used.
+A port declaration alone supplies no data-hold or reset-release guarantee.
 
 `sync_cell -name bridge_a bridge_b -from_clk clk_a -to_clk clk_b`
 trusts captures inside the named module types for that clock pair. Use

@@ -5,6 +5,10 @@ eventually completes when both clocks keep running. The [deadline test](README.m
 asks a different question. For example, Dune can exceed the free-clock
 deadline while still guaranteeing eventual consumption.
 
+The [recovery examples](RECOVERY.md) test how to leave a waiting loop
+without withdrawing permission, including a case requiring a different
+free-clock schedule.
+
 ## Property and outcomes
 
 One common synchronous reset precedes traffic. Exactly one clock rises at

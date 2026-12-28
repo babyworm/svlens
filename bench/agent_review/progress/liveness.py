@@ -1,5 +1,6 @@
 """Generate clock-fair consumption labels from the two-clock mailbox RTL."""
 
+import argparse
 from collections import defaultdict
 from functools import cache
 from itertools import product
@@ -14,20 +15,49 @@ else:
     import reference
 
 DESIGNS = (*reference.DESIGNS, "birch_starve")
+RECOVERY_GUARDS = {
+    "birch_starve": "msg[0]",
+    "birch_joint": "msg[0] && msg[1]",
+    "birch_invert": "!msg[0]",
+    "birch_registered": "grant_q",
+    "birch_order": "(phase_s == sample_d)",
+    "birch_choice": "(msg[0] || (msg[1] && offer))",
+}
+RECOVERY_DESIGNS = tuple(RECOVERY_GUARDS)
 STIMULI = tuple(product((0, 1), repeat=4))  # offer, msg[0], msg[1], allow
 
 
+def truth_table(mask, pins):
+    """Build a receiver guard indexed by pins from most to least significant."""
+    size = 1 << len(pins)
+    if not 0 <= mask < (1 << size):
+        raise ValueError(mask)
+    terms = [f"1'b{(mask >> i) & 1}" for i in range(size)]
+    for pin in reversed(pins):
+        terms = [f"({pin} ? {hi} : {lo})" for lo, hi in zip(terms[::2], terms[1::2])]
+    return terms[0]
+
+
 def design(name):
-    if name == "birch_starve":
-        return reference.edit(reference.design("birch"), "take = allow &&", "take = allow && msg[0] &&")
     if name.startswith("birch_mask"):
-        mask = int(name.removeprefix("birch_mask"))
-        if not 0 <= mask < 16:
-            raise ValueError(name)
-        bits = [f"1'b{(mask >> i) & 1}" for i in range(4)]
-        guard = f"(payload[0] ? (msg[0] ? {bits[3]} : {bits[2]}) : (msg[0] ? {bits[1]} : {bits[0]}))"
-        return reference.edit(reference.design("birch"), "take = allow &&", f"take = allow && {guard} &&")
-    return reference.design(name)
+        guard = truth_table(int(name.removeprefix("birch_mask")), ("payload[0]", "msg[0]"))
+    elif name.startswith("birch_live"):
+        guard = truth_table(int(name.removeprefix("birch_live")), ("offer", "msg[1]", "msg[0]"))
+    elif name in RECOVERY_GUARDS:
+        guard = RECOVERY_GUARDS[name]
+    else:
+        return reference.design(name)
+    rtl = reference.design("birch")
+    if name == "birch_registered":
+        rtl = reference.edit(rtl, "    assign ready", """    logic grant_q;
+    always_ff @(posedge dst) grant_q <= rst_n ? msg[0] : 1'b0;
+    assign ready""")
+    elif name == "birch_order":
+        rtl = reference.edit(rtl, "    assign ready", """    logic phase_s, sample_d;
+    always_ff @(posedge src) phase_s <= rst_n ? ~phase_s : 1'b0;
+    always_ff @(posedge dst) sample_d <= rst_n ? phase_s : 1'b0;
+    assign ready""")
+    return reference.edit(rtl, "take = allow &&", f"take = allow && {guard} &&")
 
 
 def synthesize(name):
@@ -127,11 +157,17 @@ def fair_cycles(vertices, edges, reverse):
     return fair
 
 
-def analyze(name, model, initial, step):
+def schedule(model):
     # Merge one 130 ns cycle at half-nanosecond resolution. All rotations
     # are possible after common reset. Free clocks can pick either edge.
     times = [(t, "S") for t in range(0, 260, 20)] + [(t, "D") for t in range(1, 260, 26)]
-    choices = ["SD"] if model == "free" else [edge for _, edge in sorted(times)]
+    if model not in ("free", "periodic"):
+        raise ValueError(model)
+    return ["SD"] if model == "free" else [edge for _, edge in sorted(times)]
+
+
+def analyze(name, model, initial, step):
+    choices = schedule(model)
     starts, take = set(), set()
     edges, reverse = defaultdict(set), defaultdict(set)
 
@@ -166,8 +202,11 @@ def analyze(name, model, initial, step):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--recovery", action="store_true", help="label the six receiver variants")
+    args = parser.parse_args()
     cases = []
-    for name in DESIGNS:
+    for name in RECOVERY_DESIGNS if args.recovery else DESIGNS:
         initial, step = transitions(synthesize(name))
         for model in ("free", "periodic"):
             cases.append(analyze(name, model, initial, step))

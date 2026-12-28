@@ -223,7 +223,16 @@ bool SyncVerifier::sharesDestBits(const FFNode& dest, const FFNode& source, cons
         return false;
     auto overlaps = [&](int lo, int hi) { return route.dst_lo < hi && lo < route.dst_hi; };
     auto other = [&](const FFNode* from, const BitRoute& b) {
-        return overlaps(b.dst_lo, b.dst_hi) && (from != &source || route.src_lo - route.dst_lo != b.src_lo - b.dst_lo);
+        if (!overlaps(b.dst_lo, b.dst_hi))
+            return false;
+        if (from != &source)
+            return true;
+        // Compare the actual source at the common positions. An aligned
+        // slice advances, while every bit of a broadcast reads one source.
+        const int lo = std::max(route.dst_lo, b.dst_lo);
+        const auto sourceAt = [lo](const BitRoute& r) { return r.src_lo + (r.broadcast ? 0 : lo - r.dst_lo); };
+        return sourceAt(route) != sourceAt(b) ||
+               (route.broadcast != b.broadcast && std::min(route.dst_hi, b.dst_hi) - lo > 1);
     };
     if (std::ranges::any_of(dest.own_routes, [&](const BitRoute& b) { return other(&dest, b); }) ||
         std::ranges::any_of(dest.outside_data, [&](const auto& bits) { return overlaps(bits.first, bits.second); }))

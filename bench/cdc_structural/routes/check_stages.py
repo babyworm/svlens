@@ -21,7 +21,7 @@ def stages():
 def check():
     total = 0
     for name, rtl, expected, depth in stages():
-        wires, flops = read_pins(rtl)
+        wires, flops, _ = read_pins(rtl)
         source = wires["d"]
         for stage in ("launch_q", "first_q", "second_q", "q"):
             ff = flops[tuple(wires[stage])]

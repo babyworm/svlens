@@ -11,6 +11,7 @@ from pathlib import Path
 BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
+from check_readers import readers
 from check_stages import stages
 from check_wide import designs
 
@@ -54,6 +55,36 @@ class RouteEvidence(unittest.TestCase):
                     self.assertTrue(any("4096" in r["rationale"] for r in setup))
                     self.assertTrue(any("feedback" in r["rationale"] for r in setup))
                 self.assertEqual(len([r for r in rows if r["category"] == "VIOLATION"]), 4)
+
+    def test_mixed_readers_cannot_claim_a_second_stage(self):
+        for name, rtl, role in readers():
+            if role != "mixed":
+                continue
+            with self.subTest(name=name):
+                rows, _ = self.run_case(rtl)
+                row, = [r for r in rows if r["source"] == "top.s" and r["dest"] == "top.f"]
+                self.assertEqual((row["rule"], row["category"], row["sync_type"]),
+                                 ("Ac_cdc01", "VIOLATION", "none"))
+
+    def test_same_source_at_different_broadcast_offsets_is_not_a_mux(self):
+        for word, part in (("{{3{f[0]}},f[3]}", "{2{f[0]}}"),
+                           ("{f[0],f[0],f[0],f[3]}", "{f[0],f[0]}")):
+            rtl = f"""
+                module top(input logic a,b,en,d,x,output logic [3:0] q);
+                    logic s;
+                    logic [3:0] f;
+                    always_ff @(posedge a) s <= d;
+                    always_ff @(posedge b) begin
+                        f <= {{s,x,x,x}};
+                        q <= {word};
+                        if (en) q[3:2] <= {part};
+                    end
+                endmodule
+            """
+            with self.subTest(word=word):
+                rows, _ = self.run_case(rtl, "--extended-checks")
+                row, = [r for r in rows if r["source"] == "top.s" and r["dest"] == "top.f"]
+                self.assertEqual((row["category"], row["sync_type"]), ("INFO", "two_ff"))
 
     def test_extra_synchronizer_stages_must_copy_every_lane(self):
         for name, rtl, _, depth in stages():

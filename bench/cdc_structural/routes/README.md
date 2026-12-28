@@ -68,3 +68,21 @@ starting at bit 0. Run `python3 check_stages.py` with Yosys on PATH.
 Only an unchanged full copy extends the whole chain under
 `--sync-stages 3`. All 20 examples retain the separate multi-bit
 coherency caution or a higher severity.
+
+## Packed second-stage readers
+
+[readers.csv](readers.csv) enumerates which bit of a first-stage register
+reads the launched bit `s`, and which bit can be repeated onto upper lanes
+of `q`. [readers.sv](readers.sv) is the first configuration. Run
+`python3 check_readers.py` with Yosys on PATH. The checker independently
+follows D and Q pins, including the choices on every second-stage mux.
+
+The 12 lane pairs combine with five assignment forms, two filler values
+and two ways to spell a repeated bit. Each of the 240 designs has a
+single launch to score. These are correlated variants of one template.
+
+| Role | D connections at the second register |
+|---|---|
+| mixed | The launched lane only feeds a mux with a competing input. No second stage. |
+| tap | One D always copies the launched lane. At least one other D also uses the lane. |
+| copy | Only one D reads the launched lane, unconditionally. Other lanes may be mixed. |

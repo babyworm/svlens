@@ -31,11 +31,11 @@ def read_pins(rtl):
     wires = {name: sig["bits"] for name, sig in net["netnames"].items()}
     flops = {tuple(c["connections"]["Q"]): c["connections"] for c in net["cells"].values() if c["type"] == "$dff"}
 
-    return wires, flops
+    return wires, flops, net["cells"]
 
 
 def check(rtl, labels):
-    wires, flops = read_pins(rtl)
+    wires, flops, _ = read_pins(rtl)
 
     def d(name, clock):
         ff = flops[tuple(wires[name])]

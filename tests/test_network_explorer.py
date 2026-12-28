@@ -166,6 +166,52 @@ class NetworkExplorer(unittest.TestCase):
         self.page.locator("#trace-path button").click()
         expect(edges).to_have_count(8)
 
+    def test_acceptance_events_include_secondary_failures_and_their_order(self):
+        sys.path.insert(0, str(BENCH / "progress"))
+        self.addCleanup(sys.path.pop, 0)
+        import acceptance_modes
+
+        for mask, phrase in (("020", "requires prior acceptance failure"), ("084", "can occur first")):
+            rtl = acceptance_modes.design("birch_source_mask" + mask)
+            report = self.open_report("cdc", "birch", "--sgdc", BENCH / "receiver.sgdc",
+                                      "--extended-checks", "--data-delivery", BENCH / "source.yaml", rtl=rtl)
+            row, = [r for r in report["crossings"] if r["rule"] == "Data_accept"]
+            self.finding("Data_accept", row["id"])
+            self.page.locator("#nx-evidence-tabs button", has_text="Evidence").click()
+            self.assertIn("accept_without_ready · violated · " + phrase, self.inspector.inner_text())
+            self.page.locator("#nx-evidence-tabs button", has_text="accept_without_ready").click()
+            expect(self.inspector.locator("li")).to_have_count(2)
+            expect(self.inspector).to_contain_text("Source edge")
+
+    def test_evidence_separates_a_step_cost_from_the_retry_limit(self):
+        rtl = """module transfer(input logic a, b, rst_n, en, input logic [8191:0] data,
+                output logic sample, output logic [8191:0] pad);
+    logic q, held;
+    always_latch if (!b) held <= en;
+    wire gated = held & b;
+    always_ff @(posedge a or negedge rst_n)
+        if (!rst_n) q <= 0;
+        else q <= ^data;
+    always_ff @(posedge gated or negedge rst_n)
+        if (!rst_n) sample <= 0;
+        else sample <= q;
+    for (genvar i = 0; i < 8192; i++) begin : padding
+        logic src, dst;
+        always_ff @(posedge a) src <= data[0];
+        always_ff @(posedge b) dst <= src;
+        assign pad[i] = dst;
+    end
+endmodule"""
+        report = self.open_report("cdc", "transfer", rtl=rtl)
+        sample, = [r for r in report["crossings"] if r["dest"] == "transfer.sample"]
+        self.finding("transfer.sample", sample["id"])
+        self.page.locator("#nx-evidence-tabs button", has_text="Evidence").click()
+        self.assertIn("8158 steps with 8157 remaining", self.inspector.inner_text())
+        self.assertIn("variables limit of 8192", self.inspector.inner_text())
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator("#detail-hold")).to_contain_text("8158 steps with 8157 remaining")
+        expect(self.page.locator("#detail-hold")).to_contain_text("variables limit of 8192")
+
     def test_empty_reports_and_escaped_identifier(self):
         for mode in ("conn", "cdc"):
             self.open_report(mode, "empty", rtl="module empty(); endmodule")

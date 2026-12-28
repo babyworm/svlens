@@ -168,26 +168,40 @@ function inspect(state) {
       }
     });
     tab('Evidence',()=>{
-      const fields = [['Reason',f.rationale || f.detail],['Review',f.recommendation],['Relationship',f.relationship],
+      const fields = [['Search limits',cdc && window.holdLimits(hold).join(' ')],
+        ['Reason',f.rationale || f.detail],['Review',f.recommendation],['Relationship',f.relationship],
         ['Capture conditions',f.capture_conditions?.join(', ')],['Reported context',f.path?.join(' · ')],
         ['Timing review',f.timing_review?.join(' · ')],['Assumptions',check?.assumptions?.join(' ')],
         ['Waiver',f.waiver?.reason],['VCD',hold?.vcd]];
       for (const [label,value] of fields) if (value) {
         add(box,'strong',label); add(box,'p',value);
       }
-      for (const [key,mode] of Object.entries(check?.failure_modes || {}))
-        add(box,'p',key+' · '+mode.status+' · '+(mode.reason||''));
+      for (const [key,mode] of Object.entries(check?.failure_modes || {})) {
+        const order = mode.status !== 'violated' ? '' : mode.can_be_first === true ? 'can occur first' :
+          mode.can_be_first === false ? 'requires prior acceptance failure' : 'dependency unresolved';
+        add(box,'p',[key,mode.status,order,mode.reason].filter(Boolean).join(' · '));
+      }
     });
     function trace(label, data) {
       if (!data?.trace?.length) return;
       tab(label + ' · ' + data.trace.length,()=>{
         add(box,'p',data.reason || data.failure);
         const list = add(box,'ol','','nx-trace');
-        pages(list,data.trace,step=>add(list,'li',typeof step === 'string' ? step : JSON.stringify(step)));
+        pages(list,data.trace,step=>{
+          if (typeof step === 'string') { add(list,'li',step); return; }
+          const item = add(list,'li');
+          const clock = step.edge === 'S' ? check.source_clock : check.dest_clock;
+          const edge = ({S:'Source edge',D:'Destination edge'})[step.edge] || step.edge;
+          add(item,'strong',[edge,clock].filter(Boolean).join(' · '));
+          const values = Object.entries(step).filter(([k])=>k!=='inputs' && k!=='edge');
+          add(item,'div',values.map(([key,v])=>key+'='+String(v)).join('  '));
+          if (step.inputs) add(item,'div',Object.entries(step.inputs).map(([k,v])=>k+'='+v).join('  '),'nx-muted');
+        });
       });
     }
     trace('Events',check);
     trace('Periodic',hold?.periodic);
+    for (const [key,mode] of Object.entries(check?.failure_modes || {})) trace(key,mode);
     tab('JSON',()=> {
       const pre = add(box,'pre',JSON.stringify(f,null,2));
       pre.style.whiteSpace = 'pre-wrap';

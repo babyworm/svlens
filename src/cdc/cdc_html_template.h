@@ -132,6 +132,19 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
   }
   const report = JSON.parse(raw, /"offset_ps"\s*:\s*-?\d{16}/.test(raw) ? exactOffset : undefined);
   window.cdcReport = report;
+  window.holdLimits = hold => {
+    const result = [];
+    const step = hold?.step_limit, resource = hold?.resource_limit;
+    if (step)
+      result.push('Stopped during ' + step.phase + ' after ' + step.spent + ' of ' + step.budget +
+        ' steps. The next operation requested ' + step.requested + ' steps with ' +
+        (step.budget - step.spent) + ' remaining. Tracked register bits: ' + step.tracked_bits + '.');
+    if (resource)
+      result.push((step ? 'A retry' : 'Search') + ' stopped during ' + resource.phase + ' at the ' +
+        resource.kind + ' limit of ' + resource.limit + ' after ' + resource.spent + ' of ' +
+        resource.budget + ' steps.');
+    return result;
+  };
   window.openFullReport = function() {
   const crossings = report.crossings || [];
   const $ = id => document.getElementById(id);
@@ -225,7 +238,6 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     inspect.onclick = () => window.openNetwork(crossing);
     trace.append(inspect);
     const hold = crossing.hold_check;
-    const limit = hold?.step_limit;
     const fan = hold?.fanout_check;
     const reach = fan?.startup ?? hold?.initial_state_reachability;
     $('detail-hold').textContent = hold
@@ -233,9 +245,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
          ...(hold.vcd ? ['VCD ' + hold.vcd + ' · ' +
            (hold.vcd_change_step ? 'source change at step ' + hold.vcd_change_step + ', ' : '') +
            'capture at step ' + hold.vcd_capture_step + ' (10 ticks per step).'] : []),
-         ...(limit ? ['Stopped during ' + limit.phase + ' after ' + limit.spent + ' of ' + limit.budget +
-           ' steps. The next operation needed ' + limit.requested + ' more. Tracked register bits: ' +
-           limit.tracked_bits + '.'] : []),
+         ...window.holdLimits(hold),
          ...(fan ? ['Fanout Sensitivity · For the transition from ' + fan.source + ' through ' + fan.stage +
            ', assume ' + fan.delayed_sampler + '=' + Number(fan.delayed_value ?? fan.old_value) + ' and ' +
            fan.other_sampler + '=' + Number(fan.other_value ?? !fan.old_value) + ' at edge ' + fan.split_edge + '.',
@@ -326,7 +336,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
 <script id="network-data" type="application/json">{{NETWORK_DATA}}</script>
 )SVLENSHTML"
 #include "network_explorer.inc"
-R"SVLENSHTML(
+                                                 R"SVLENSHTML(
 </body>
 </html>)SVLENSHTML";
 

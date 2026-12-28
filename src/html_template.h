@@ -1756,7 +1756,7 @@ if (document.querySelector('.tab-btn.active').dataset.tab === 'graph') {
 <script id="network-data" type="application/json">{{NETWORK_DATA}}</script>
 )HTMLTPL"
 #include "network_explorer.inc"
-R"HTMLTPL(
+                                             R"HTMLTPL(
 </body>
 </html>
 )HTMLTPL";

@@ -90,7 +90,8 @@ body.nx-active > :not(#nx) { display: none !important; }
 #nx #nx-footer { justify-content: space-between; padding: 6px 16px 12px; font-size: 11px; color:#8da0b7; }
 #nx-empty { position:absolute; place-self:center; max-width:84%; color:var(--muted); }
 #nx-inspector { background:var(--base); border-top:1px solid #344358; display:flex; flex-direction:column; min-height:0; }
-#nx #nx-evidence-tabs { padding: 0 20px; }
+#nx #nx-evidence-tabs { padding: 0 20px; overflow-x:auto; }
+#nx #nx-evidence-tabs button { flex:none; }
 #nx-details { flex:1; overflow:auto; padding:16px 20px 20px; overflow-wrap:anywhere; }
 #nx .nx-columns { display:grid; grid-template-columns:minmax(0,1.45fr) repeat(2,minmax(0,1fr)); gap:22px; }
 #nx .nx-columns > div + div { border-left:1px solid var(--line); padding-left:19px; }
@@ -135,6 +136,6 @@ body.nx-active > :not(#nx) { display: none !important; }
   #nx #nx-current { margin-left:3px; font-size:11px; }
   #nx #nx-legend { padding:6px; gap:5px 10px; max-height:56px; }
   #nx #nx-details { padding:9px 12px; }
-  #nx #nx-evidence-tabs { padding:0 10px; gap:12px; overflow:auto; }
+  #nx #nx-evidence-tabs { padding:0 10px; gap:12px; }
   #nx .nx-header strong { font-size:17px; }
 }

@@ -1,6 +1,6 @@
 R"SVLENSVIEW(
 <style>
-@explorer_explorer@
+@explorer_style@
 </style>
 <section id="nx" hidden aria-label="Network explorer">
   <div class="nx-header">

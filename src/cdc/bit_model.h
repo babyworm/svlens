@@ -162,6 +162,9 @@ public:
     /// type has no fixed layout or it is too wide.
     Word value(const slang::ast::ValueSymbol& symbol);
 
+    /// Whether the full word resolves to inputs, constants and registers within the node budget.
+    bool resolved(const slang::ast::ValueSymbol& symbol, size_t budget);
+
     /// Resolve an expression through its RTL drivers. Unsupported expressions give no result.
     Word value(const slang::ast::Expression& expr);
 

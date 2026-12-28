@@ -133,3 +133,10 @@ Under `--extended-checks`, each of the 47 `multi` outputs requires one
 outputs are single-clock controls. These labels assume free selectors
 and describe structural coverage. They make no claim that an actual
 configuration changes after reset or that a pad violates timing.
+
+## Ordered updates and cycles
+
+[Accumulator and ECC cases](accum.md) cover blocking reads of earlier
+local values and five sensitizable feedback paths. Run
+`python3 -B check_accum.py` with Yosys to check the 31 destination bits
+against the reduced designs. The original OpenTitan comparison is optional.

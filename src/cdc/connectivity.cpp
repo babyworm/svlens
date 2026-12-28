@@ -1,3 +1,4 @@
+#include "bit_model.h"
 #include "instance_members.h"
 #include "logic_paths.h"
 #include "PackedOperands.h"
@@ -2356,6 +2357,32 @@ struct WalkEntry {
 };
 using WalkMemo = std::unordered_map<std::string, WalkEntry>;
 
+// A blocking update reads a previous value in the block. Re-entering
+// the same net in that case need not be a wire feeding itself.
+struct OrderedValues {
+    std::optional<BitModel> model;
+    std::unordered_map<const slang::ast::ValueSymbol*, bool> known;
+    bool exhausted = false;
+
+    bool resolved(const slang::ast::ValueSymbol& symbol) {
+        if (exhausted)
+            return false;
+        const auto [it, fresh] = known.try_emplace(&symbol, false);
+        if (!fresh)
+            return it->second;
+        try {
+            if (!model)
+                model.emplace(symbol.getParentScope()->getCompilation());
+            it->second = model->resolved(symbol, TraceGap::maxExpansions);
+            return it->second;
+        } catch (const BitGraph::TooLarge&) {
+            exhausted = true;
+            model.reset();
+            return false;
+        }
+    }
+};
+
 struct ExtendedWalk {
     std::vector<PortSummary>* summary;
     const ClockDatabase* clocks;
@@ -2368,6 +2395,7 @@ struct ExtendedWalk {
     std::map<std::string, TraceGap> incomplete;
     std::unordered_set<size_t> masked, unmapped;
     WalkMemo memo;
+    OrderedValues ordered;
     DriverInventory drivers;
     std::unordered_map<const slang::ast::ValueSymbol*, Boundary> ports;
 };
@@ -2776,6 +2804,7 @@ private:
         slang::SourceLocation site;
         std::string_view transfer;
         bool variable_target = false;
+        bool local_read = false;
     };
 
     // A signal being resolved: what it found so far and what is left.
@@ -2917,6 +2946,8 @@ private:
         if (const auto found = memo_.find(key); found != memo_.end()) {
             const auto& entry = found->second;
             if (!entry.done) {
+                if (tracing() && pending.local_read && g_extended->ordered.resolved(*pending.signal.symbol))
+                    return;
                 into.incomplete.merge({TraceGap::feedback, pending.site});
                 into.logic |= pending.logic && !tracing();
                 into_low = std::min(into_low, entry.index);
@@ -3172,8 +3203,9 @@ private:
                         const auto op = expression == value                 ? displayOperation(*expression, via)
                                         : expression == driver->target_expr ? "index"
                                                                             : "if";
+                        const bool local = driver->block && read.symbol == &symbol && &from == &frame;
                         task.pending.push_back({&from, std::move(read), logic, via, expression->sourceRange.start(), op,
-                                                driver->target_expr != nullptr});
+                                                driver->target_expr != nullptr, local});
                     };
                     const auto target = intersect(bits, driver->target);
                     const auto* selected = write_ && from.path == write_->root.path && !driver->block && !driver->logic

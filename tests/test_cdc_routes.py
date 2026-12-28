@@ -105,6 +105,26 @@ class RouteEvidence(unittest.TestCase):
             self.assertEqual(set(r["path"]), expected[r["dest"]])
         self.assertFalse([r for r in rows if r["rule"] == "Setup_trace"])
 
+    def test_ordered_updates_keep_their_inputs_and_external_cycles(self):
+        with (CASES / "accum.csv").open() as stream:
+            labels = list(csv.DictReader(stream))
+        for design in sorted({r["design"] for r in labels}):
+            group = [r for r in labels if r["design"] == design]
+            pairs = {("top." + bit.split("[")[0], "top." + r["destination"])
+                     for r in group for bit in r["source_bits"].split()}
+            cycles = {"top." + r["destination"] for r in group if r["feedback"] == "1"}
+            for flags in ((), ("--extended-checks",)):
+                with self.subTest(design=design, flags=flags):
+                    rows, net = self.run_case((CASES / f"{design}.sv").read_text(), *flags)
+                    nodes = net["nodes"]
+                    self.assertEqual({(nodes[e[0]]["name"], nodes[e[1]]["name"]) for e in net["edges"]}, pairs)
+                    self.assertEqual({n["name"] for n in nodes if n.get("trace_issues")}, cycles)
+                    self.assertEqual({nodes[e[1]]["name"] for e in net["edges"] if e[2] & 64}, cycles)
+                    setup = [r for r in rows if r["rule"] == "Setup_trace"]
+                    self.assertEqual({ff for r in setup for ff in r["path"]}, cycles if flags else set())
+                    for r in setup:
+                        self.assertEqual(r["trace_issues"], [{"kind": "feedback"}])
+
     def test_other_launches_and_duplicate_assignments_are_not_extra_readers(self):
         for expr in ("{f[4:2],f[2:0]}", "{f[4],f[3],f[2],f[2],f[1],f[0]}"):
             rtl = (CASES / "fanout.sv").read_text().replace("{f[4:2],f[2:0]}", expr)

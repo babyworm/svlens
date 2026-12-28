@@ -2035,11 +2035,7 @@ struct BitModel::Impl {
         // X and Z count as neither zero nor one. Do not substitute arbitrary
         // binary values for them, even through a wire or an unresolved driver.
         auto bits = eval(*args[0], env);
-        const auto binary = [&](Bit bit) {
-            const auto kind = g.node(bit).kind;
-            return kind == Kind::Input || kind == Kind::Register;
-        };
-        if (bits.empty() || !visitLeaves(bits, binary, MaxWidth))
+        if (!resolved(bits, MaxWidth))
             return {};
         if (zeros)
             bits = invert(std::move(bits));
@@ -2373,6 +2369,16 @@ struct BitModel::Impl {
                 todo.insert(todo.end(), {n.a, n.b, n.c});
         }
         return true;
+    }
+
+    bool resolved(Word bits, size_t budget) {
+        return !bits.empty() && visitLeaves(
+                                    std::move(bits),
+                                    [&](Bit bit) {
+                                        const auto kind = g.node(bit).kind;
+                                        return kind == Kind::Input || kind == Kind::Register;
+                                    },
+                                    budget);
     }
 
     std::unordered_set<Bit> leavesIn(Word todo) {
@@ -2712,6 +2718,10 @@ Word BitModel::value(const Expression& expr) {
     } catch (const Impl::Unsupported&) {
         return {};
     }
+}
+
+bool BitModel::resolved(const ValueSymbol& symbol, size_t budget) {
+    return impl_->resolved(value(symbol), budget);
 }
 
 Word BitModel::value(const ValueSymbol& symbol) {

@@ -194,14 +194,14 @@ bool ensureOutputDirectory(const std::string& outputDir) {
 }
 
 template <typename Generator>
-bool writeReportFile(const std::string& outputDir, const std::string& filename, const ReportData& data) {
+bool writeReportFile(const std::string& outputDir, const std::string& filename, const ReportData& data,
+                     Generator gen = {}) {
     const auto path = fs::path(outputDir) / filename;
     std::ofstream ofs(path);
     if (!ofs) {
         printConnError(fmt::format("cannot write report '{}'", path.string()));
         return false;
     }
-    Generator gen;
     gen.generate(data, ofs);
     ofs.close();
     if (!ofs) {
@@ -240,7 +240,7 @@ bool generateConnReports(const ConnCliOptions& opts, const ReportData& data) {
     if (opts.format == "dot" || all)
         ok &= writeReportFile<DotReportGenerator>(opts.outputDir, "connectivity.dot", data);
     if (opts.writesHtml())
-        ok &= writeReportFile<HtmlReportGenerator>(opts.outputDir, "connect_report.html", data);
+        ok &= writeReportFile(opts.outputDir, "connect_report.html", data, HtmlReportGenerator{opts.gui});
     return ok;
 }
 

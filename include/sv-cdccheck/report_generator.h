@@ -43,7 +43,8 @@ public:
     // Each generator returns false when the file cannot be opened or written.
     bool generateMarkdown(const std::filesystem::path& output_path) const;
     bool generateJSON(const std::filesystem::path& output_path) const;
-    bool generateHTML(const std::filesystem::path& output_path, const std::string& top_module = "") const;
+    bool generateHTML(const std::filesystem::path& output_path, const std::string& top_module = "",
+                      bool results_first = false) const;
     /// Unsynchronized crossings are drawn as red "CDC" edges; synchronized and
     /// waived crossings get their own styles (see the legend in the file).
     bool generateDOT(const std::filesystem::path& output_path) const;

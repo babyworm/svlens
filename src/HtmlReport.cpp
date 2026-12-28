@@ -204,6 +204,8 @@ void HtmlReportGenerator::generate(const ReportData& data, std::ostream& out) co
             writeNetwork(out, data);
         } else if (html.starts_with("{{JSON_DATA}}")) {
             JsonReportGenerator{}.generate(data, out);
+        } else if (html.starts_with("{{INITIAL_VIEW}}")) {
+            out << (resultsFirst_ ? "results" : "network");
         } else if (html.starts_with("{{TOP_MODULE}}")) {
             out << escapeHtml(data.topModule);
         } else {

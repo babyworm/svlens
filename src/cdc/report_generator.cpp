@@ -2323,7 +2323,8 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result) {
     out << "]}";
 }
 
-bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, const std::string& top_module) const {
+bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, const std::string& top_module,
+                                   bool results_first) const {
     std::string title;
     for (char c : top_module.empty() ? std::string("CDC analysis") : top_module) {
         switch (c) {
@@ -2364,7 +2365,9 @@ bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, con
             break;
         out << html.substr(0, begin);
         const auto marker = html.substr(begin, end + 2 - begin);
-        if (marker == "{{TOP_MODULE}}")
+        if (marker == "{{INITIAL_VIEW}}")
+            out << (results_first ? "results" : "network");
+        else if (marker == "{{TOP_MODULE}}")
             out << title;
         else if (marker == "{{JSON_DATA}}" || marker == "{{NETWORK_DATA}}") {
             ScriptJsonBuffer buffer(out);

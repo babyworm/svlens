@@ -1,17 +1,22 @@
 R"SVLENSVIEW(
-<style>
+<style id="nx-style">
 @explorer_style@
 </style>
-<section id="nx" hidden aria-label="Network explorer">
+<section id="nx" data-start="{{INITIAL_VIEW}}" hidden aria-label="Network explorer">
   <div class="nx-header">
     <svg class="nx-mark" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round">
       <path d="M2 9h7V3h9v6h8M2 19h7v6h9v-6h8M5 14h18"/>
     </svg>
     <strong>svlens</strong><span class="nx-sep">/</span><b id="nx-mode"></b>
     <code id="nx-top"></code><div class="nx-space"></div><div id="nx-totals"></div>
+    <button id="nx-results">Results</button>
     <button id="nx-report" title="Open the full report">Full report <span>↗</span></button>
   </div>
   <aside id="nx-nav">
+    <div id="nx-intro" hidden>
+      <h1>Analysis results</h1>
+      <span>Choose a finding to trace its signals in a separate window.</span>
+    </div>
     <div class="nx-tabs">
       <button id="nx-findings">Findings <span></span></button><button id="nx-signals">Signals <span></span></button>
     </div>
@@ -30,6 +35,10 @@ R"SVLENSVIEW(
         <button id="nx-swap-clocks" title="Swap clocks" aria-label="Swap clocks">⇄</button>
         <select id="nx-dest-clock" aria-label="Destination clock"></select>
       </div>
+    </div>
+    <div id="nx-labels" hidden>
+      <span>Severity</span><span>Check</span><span>Source</span><span>Destination</span>
+      <span id="nx-context-label"></span><span></span>
     </div>
     <div id="nx-list" aria-label="Matching findings or signals"></div>
     <div id="nx-page"><span></span><div class="nx-space"></div>
@@ -74,8 +83,18 @@ R"SVLENSVIEW(
 (() => {
 'use strict';
 @explorer_model@
+const design = document.querySelector(cdc?'header .top':'#header .top-name').textContent;
+const layout = document.getElementById('nx').cloneNode(true);
+const theme = document.getElementById('nx-style');
+// A detail window owns its navigation and SVG, but shares this exact report
+// snapshot. Reopening a large file on every click can also pick up a newer run.
+function mount(view, initial) {
+const document = view.document;
+const $ = id => document.getElementById('nx-' + id);
 @explorer_scene@
 @explorer_view@
+}
+mount(window);
 })();
 </script>
 )SVLENSVIEW"

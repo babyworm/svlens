@@ -4,6 +4,7 @@
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -43,7 +44,8 @@ class NetworkExplorer(unittest.TestCase):
         elif path is None:
             path = BENCH / "rtl" / (top + ".sv")
         cmd = [BIN, mode, path, "--top", top, "--format", "all", "-o", ".", *args]
-        run = subprocess.run(cmd, check=False, cwd=self.work, text=True, capture_output=True, timeout=30)
+        env = dict(os.environ, PATH=str(self.work), DISPLAY="", WAYLAND_DISPLAY="")
+        run = subprocess.run(cmd, check=False, cwd=self.work, env=env, text=True, capture_output=True, timeout=30)
         self.assertIn(run.returncode, range(255), run.stderr)
         report = self.work / ("connect_report" if mode == "conn" else "cdc_report")
         self.page.goto(report.with_suffix(".html").as_uri())
@@ -64,6 +66,62 @@ class NetworkExplorer(unittest.TestCase):
         expect(rows).to_have_count(1)
         rows.click()
         expect(self.page.locator("#nx-current")).to_have_text(name)
+
+    def test_gui_opens_selected_finding_without_losing_filtered_results(self):
+        self.open_report("cdc", "birch", "--gui", "--sgdc", BENCH / "receiver.sgdc",
+                         "--extended-checks", "--data-delivery", BENCH / "source.yaml")
+        expect(self.scene).to_be_hidden()
+        expect(self.page.locator("#nx-list button").first).to_contain_text("VIOLATION")
+        self.page.locator("#nx-source-clock").select_option("src")
+        self.page.locator("#nx-dest-clock").select_option("dst")
+        self.page.locator("#nx-level").select_option("VIOLATION")
+        self.page.locator("#nx-search").fill("VIOLATION-1")
+        result = self.page.locator("#nx-list button")
+        expect(result).to_have_count(1)
+        expect(result).to_contain_text("birch.result")
+        with self.page.expect_popup() as popup:
+            result.click()
+        detail = popup.value
+        detail.on("pageerror", lambda err: self.errors.append(str(err)))
+        expect(detail.locator("#nx-current")).to_contain_text("VIOLATION-1")
+        expect(detail.locator('[data-node="birch.result"]')).to_contain_text("dst")
+        detail.locator("#nx-evidence-tabs button", has_text="Events").click()
+        expect(detail.locator("#nx-details li")).to_have_count(5)
+        detail.locator('[data-node="birch.result"]').click()
+        detail.locator('[data-follow="birch.synced"]').click()
+        expect(detail.locator('[data-node="birch.meta"]')).to_be_visible()
+        detail.close()
+        expect(result).to_have_count(1)
+        expect(self.page.locator("#nx-level")).to_have_value("VIOLATION")
+        expect(self.page.locator("#nx-source-clock")).to_have_value("src")
+        expect(self.page.locator("#nx-dest-clock")).to_have_value("dst")
+        expect(self.page.locator("#nx-search")).to_have_value("VIOLATION-1")
+        expect(self.scene).to_be_hidden()
+
+    def test_gui_conn_error_and_popup_fallback(self):
+        self.open_report("conn", "atlas", "--gui")
+        result = self.page.locator('#nx-list [data-finding="0"]')
+        expect(result).to_contain_text("ERROR")
+        with self.page.expect_popup() as popup:
+            result.click()
+        detail = popup.value
+        expect(detail.locator("#nx-details")).to_contain_text("bits [7:3] lost")
+        expect(detail.locator('[data-node="atlas.u_route.tag"]')).to_be_visible()
+        detail.close()
+        self.page.evaluate("window.open = () => null")
+        result.click()
+        expect(self.scene).to_be_visible()
+        expect(self.inspector).to_contain_text("bits [7:3] lost")
+        self.page.locator("#nx-results").click()
+        expect(self.scene).to_be_hidden()
+
+    def test_gui_clean_run_can_explore_signals(self):
+        self.open_report("conn", "birch", "--gui")
+        expect(self.page.locator("#nx-list")).to_contain_text("No findings")
+        self.page.locator("#nx-results").click()
+        expect(self.scene).to_be_visible()
+        expect(self.page.locator("#nx-signals")).to_have_attribute("aria-pressed", "true")
+        expect(self.page.locator("#nx-list [data-signal]").first).to_be_visible()
 
     def test_conn_edge_receives_a_real_pointer_click(self):
         report = self.open_report("conn", "atlas")

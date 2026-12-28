@@ -214,6 +214,8 @@ function inspect(state) {
 }
 
 const root = document.getElementById('nx');
+const child = initial !== undefined;
+let overview = !child && root.dataset.start === 'results';
 const history = [];
 let cursor = -1, signals = !findings.length, page = 0, matches = [];
 const pageSize = 60;
@@ -285,14 +287,63 @@ if (groups.size > 1000) $('clock').title = 'First 1,000 groups listed. Search by
 function clearPair() {
   sourceClock.selectedIndex = destClock.selectedIndex = 0;
 }
+function switchView(results) {
+  overview = results;
+  root.classList.toggle('nx-overview',results);
+  root.classList.remove('nx-expanded');
+  $('expand').setAttribute('aria-pressed','false');
+  $('intro').hidden = $('labels').hidden = !results;
+  $('results').textContent = results ? 'Network explorer' : 'Results';
+  listMode(!results && (signals || !findings.length),true);
+  if (!results) show();
+}
+function openDetail(i, item) {
+  const detail = view.open('', '_blank', 'popup,width=1400,height=900,resizable=yes,scrollbars=yes');
+  if (!detail) {
+    switchView(false);
+    visit({index:i});
+    return;
+  }
+  const doc = detail.document;
+  doc.title = (findings[i].id || rule(findings[i])) + ' · ' + design + ' · svlens';
+  doc.head.append(doc.importNode(theme,true));
+  doc.body.append(doc.importNode(layout,true));
+  mount(detail,i);
+  for (const row of $('list').children) row.setAttribute('aria-current',String(row===item));
+}
+function resultRow(item,i,f) {
+  item.dataset.finding = f.id || i;
+  const tint = color(f);
+  const severity = add(item,'strong',level(f),'nx-level');
+  severity.style.color = tint;
+  const check = add(item,'div');
+  add(check,'strong',rule(f));
+  if (f.id) add(check,'small',f.id);
+  for (const [side,name] of [['source',sourceName(f)],['dest',destName(f)]]) {
+    const cell = add(item,'div');
+    add(cell,'code',name || '–');
+    const domain = domainsOf(f,side);
+    if (cdc && name) add(cell,'small',clockLabel(domain)).style.color = domainColor(domain);
+    else if (!cdc && name && fmtSite(site(f,side))) add(cell,'small',fmtSite(site(f,side)));
+  }
+  const reason = f.hold_check ? 'Data-hold · ' + f.hold_check.status :
+    f.detail || f.rationale || f.recommendation || f.relationship;
+  add(item,'div',reason || '–','nx-reason');
+  add(item,'span','↗','nx-launch');
+  item.title = [f.id,rule(f),sourceName(f),destName(f),reason].filter(Boolean).join('\n');
+}
 function renderList() {
   const list = $('list');
   list.replaceChildren();
   const offset = page*pageSize;
   for (const i of matches.slice(offset,offset+pageSize)) {
     const n = signals && nodes[i], f = !signals && findings[i];
-    const item = button(list,'',()=>visit(n?{node:n}:{index:i}));
+    const item = button(list,'',()=>overview ? openDetail(i,item) : visit(n?{node:n}:{index:i}));
     item.dataset.row = i;
+    if (overview) {
+      resultRow(item,i,f);
+      continue;
+    }
     item.setAttribute('aria-current',String((signals ? current().node?.id : current().index) === i));
     const line = add(item,'div',null,'nx-line');
     const tint = n ? domainColor(groupKey(n)) : color(f);
@@ -317,7 +368,8 @@ function renderList() {
       add(item,'div',detail+(f.hold_check?' · '+f.hold_check.status:''),'nx-sub nx-elide');
     }
   }
-  if (!matches.length) add(list,'p','No matches','nx-message');
+  if (!matches.length) add(list,'p',overview && !findings.length ?
+    'No findings. Open Network explorer to inspect signals.' : 'No matches','nx-message');
   list.scrollTop = 0;
   $('page').firstElementChild.textContent = matches.length ?
     number(offset+1)+'–'+number(Math.min(offset+pageSize,matches.length))+' of '+number(matches.length) : '0 results';
@@ -335,6 +387,7 @@ function search() {
     destClock.title = 'Destination clock · ' + (to === null ? 'Any' : to || 'Unknown');
   }
   matches = [];
+  const warnings = [], remaining = [];
   const items = signals?nodes:findings;
   for (let i=0;i<items.length;i++) {
     const v = items[i];
@@ -349,8 +402,11 @@ function search() {
         [sourceName(v),destName(v),v.id,rule(v),domainsOf(v,'source'),domainsOf(v,'dest'),v.hold_check?.status,v.detail];
       if (!values.some(x=>x && x.toLowerCase().includes(q))) continue;
     }
-    matches.push(i);
+    if (!overview || level(v)==='ERROR' || level(v)==='VIOLATION') matches.push(i);
+    else if (level(v)==='WARN' || level(v)==='CAUTION' || warning(v)) warnings.push(i);
+    else remaining.push(i);
   }
+  if (overview) matches = matches.concat(warnings,remaining);
   page = 0;
   renderList();
 }
@@ -373,7 +429,7 @@ $('clear-clocks').onclick = () => {
 };
 $('prev').onclick = () => { page--; renderList(); };
 $('next').onclick = () => { page++; renderList(); };
-function listMode(mode) {
+function listMode(mode, keepSearch = false) {
   // Preserve the directed pair when switching back from a signal search.
   if (!mode && signals && (sourceClock.selectedIndex > 0 || destClock.selectedIndex > 0))
     $('clock').value = '';
@@ -381,7 +437,7 @@ function listMode(mode) {
   $('clock-pair').hidden = $('clear-clocks').hidden = !cdc || signals;
   if (cdc && groups.size <= 1000) $('clock').title = signals ? 'Filter by clock' : 'Filter by either clock';
   $('level').hidden = signals;
-  $('search').value = '';
+  if (!keepSearch || !findings.length) $('search').value = '';
   $('search').placeholder = signals?'Signal or clock':'Signal, rule or ID';
   $('findings').setAttribute('aria-pressed',String(!mode));
   $('signals').setAttribute('aria-pressed',String(mode));
@@ -391,7 +447,8 @@ $('signals').onclick = () => listMode(true);
 $('findings').onclick = () => listMode(false);
 
 $('mode').textContent = cdc?'CDC':'Connectivity';
-$('top').textContent = $('top').title = document.querySelector(cdc?'header .top':'#header .top-name').textContent;
+$('top').textContent = $('top').title = design;
+$('context-label').textContent = cdc ? 'Assessment' : 'Diagnostic';
 $('findings').querySelector('span').textContent = number(findings.length);
 $('signals').querySelector('span').textContent = number(nodes.length);
 for (const [key,tint] of (cdc?[['violations','red'],['cautions','amber']]:[['errors','red'],['warnings','amber']])) {
@@ -405,10 +462,11 @@ if (reviews) {
   info.style.color = 'var(--amber)';
 }
 let loaded = false;
-window.openNetwork = crossing => {
+view.openNetwork = crossing => {
   root.hidden = false;
   document.body.classList.add('nx-active');
   if (crossing) {
+    if (overview) switchView(false);
     const i = findings.indexOf(crossing);
     clearPair();
     $('level').value = $('clock').value = '';
@@ -420,20 +478,34 @@ window.openNetwork = crossing => {
   }
   fit();
 };
-$('report').onclick = () => {
-  root.hidden = true;
-  document.body.classList.remove('nx-active');
-  if (!loaded) { window.openFullReport(); loaded = true; }
-};
-const opener = button(document.querySelector(cdc?'header':'#header'),'Network explorer',()=>window.openNetwork());
-opener.id = 'nx-open';
-window.openNetwork();
-listMode(signals);
+if (child) {
+  $('report').hidden = true;
+  $('results').textContent = 'Close window';
+  $('results').onclick = () => view.close();
+} else {
+  $('results').onclick = () => switchView(!overview);
+  $('report').onclick = () => {
+    root.hidden = true;
+    document.body.classList.remove('nx-active');
+    if (!loaded) { window.openFullReport(); loaded = true; }
+  };
+  const opener = button(document.querySelector(cdc?'header':'#header'),'Network explorer',()=> {
+    view.openNetwork();
+    if (overview) switchView(false);
+  });
+  opener.id = 'nx-open';
+}
+view.openNetwork();
 const first = findings.findIndex(f=>['ERROR','VIOLATION'].includes(level(f)) || warning(f));
-if (signals) visit(nodes.length ? {node:nodes.find(n=>n.outputs.length) || nodes[0]} : {});
-else {
-  const index = Math.max(0, first);
-  visit({index});
+const index = initial ?? Math.max(0, first);
+const start = signals ? (nodes.length ? {node:nodes.find(n=>n.outputs.length) || nodes[0]} : {}) : {index};
+if (overview) {
+  history.push(start);
+  cursor = 0;
+  switchView(true);
+} else {
+  listMode(signals);
+  visit(start);
   page = Math.floor(index/pageSize);
   renderList();
   $('list').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});

@@ -1,6 +1,5 @@
 // The register graph and the report describe different relations. In particular,
 // c.path can contain parallel receivers, control terms, or an unordered summary.
-const $ = id => document.getElementById('nx-' + id);
 const cdc = !!document.getElementById('report-data');
 const report = cdc ? window.cdcReport : window.DATA;
 const findings = cdc ? report.crossings : report.issues;
@@ -144,9 +143,9 @@ function findingLinks(i) {
 
 // Expand a bounded number of rings. Keep every unseen neighbour reachable in
 // the inspector, including those in a high-fanout design and feedback loops.
-function neighbourhood(state) {
+function neighbourhood(state, rings) {
   const selected = state.edge ? [state.edge] : state.index != null ? findingLinks(state.index) : [];
-  const maxRows = $('depth').value === '1' && selected.length <= 3 ? 3 : 10;
+  const maxRows = rings === 1 && selected.length <= 3 ? 3 : 10;
   const focus = state.node || selected[0]?.a || endpoints[state.index]?.a || endpoints[state.index]?.b;
   const layers = new Map(), placement = new Map(), links = new Set(), primary = new Set();
   let clipped = false;
@@ -172,7 +171,7 @@ function neighbourhood(state) {
   }
   const roots = new Set(placement.keys());
   const onlyRelations = selected.length && selected.every(isReview) && !state.edge;
-  const depth = Number($('depth').value) - (onlyRelations ? 1 : 0);
+  const depth = rings - (onlyRelations ? 1 : 0);
   let frontier = [...roots];
   for (let step = 0; step < depth; step++) {
     const next = [];

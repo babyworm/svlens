@@ -60,7 +60,7 @@ scene.addEventListener('keydown', e => {
 $('in').onclick = () => zoomAt(1.2);
 $('out').onclick = () => zoomAt(1/1.2);
 $('fit').onclick = fit;
-new ResizeObserver(fit).observe(scene);
+new view.ResizeObserver(fit).observe(scene);
 
 function drawNode(n, point, active, focus, compact) {
   const {x,y} = point;
@@ -107,7 +107,7 @@ const clockLabels = new Map([
 ]);
 
 function drawGraph(state) {
-  const graph = neighbourhood(state);
+  const graph = neighbourhood(state, Number($('depth').value));
   const {layers,placement,links,primary,roots,focus} = graph;
   const f = state.index == null ? null : findings[state.index];
   world.replaceChildren();

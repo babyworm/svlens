@@ -787,6 +787,29 @@ const slang::ast::Symbol* namedBaseSymbol(const slang::ast::Expression& expr) {
     }
 }
 
+bool isReduction(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    const auto* op = expr.as_if<UnaryExpression>();
+    return op && (op->op == UnaryOperator::BitwiseXor || op->op == UnaryOperator::BitwiseXnor ||
+                  op->op == UnaryOperator::BitwiseAnd || op->op == UnaryOperator::BitwiseNand ||
+                  op->op == UnaryOperator::BitwiseOr || op->op == UnaryOperator::BitwiseNor);
+}
+
+bool reductionInput(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    if (expr.kind != ExpressionKind::BinaryOp || expr.type->getBitWidth() != 1)
+        return isReduction(expr);
+    // An outer XOR with a parity mode bit still consumes the byte.
+    bool found = false;
+    auto visitor = makeVisitor([&](auto& self, const UnaryExpression& op) {
+        found |= isReduction(op);
+        if (!found)
+            self.visitDefault(op);
+    });
+    expr.visit(visitor);
+    return found;
+}
+
 std::vector<const slang::ast::Expression*> runtimeSelectors(const slang::ast::Expression& expr) {
     using namespace slang::ast;
     std::vector<const Expression*> selectors;
@@ -1571,6 +1594,17 @@ const slang::ast::Expression* ConnectionExtractor::binaryRanges(const slang::ast
     return data;
 }
 
+std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::sourceLane(const Influence& dep,
+                                                                              const std::string& scopePath) {
+    auto wire = resolveWireRange(*dep.source, scopePath, dep.source->type->getBitWidth());
+    if (wire) {
+        const int64_t step = wire->left >= wire->right ? 1 : -1;
+        wire->right += step * dep.inputBit;
+        wire->left = wire->right;
+    }
+    return wire;
+}
+
 bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                                         const std::string& scopePath, bool approximate, bool forceInteresting) {
     constexpr uint32_t kMaxMappedWidth = 4096;
@@ -1712,12 +1746,9 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                 surrounding = expressionReads(rhs);
             if (const auto dependencies = bitSupport(expr, nullptr, surrounding ? &*surrounding : nullptr)) {
                 for (const auto& dep : *dependencies) {
-                    auto wire = resolveWireRange(*dep.source, scopePath, dep.source->type->getBitWidth());
+                    auto wire = sourceLane(dep, scopePath);
                     if (!wire)
                         return false;
-                    const int64_t step = wire->left >= wire->right ? 1 : -1;
-                    wire->right += step * dep.inputBit;
-                    wire->left = wire->right;
                     parts.push_back({*wire, dep.source, offset + dep.outputBit, 1, true, dynamic && !dep.control, false,
                                      true, dep.control});
                 }
@@ -2698,6 +2729,23 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         bindings.push_back({port, driver, wire, port.fullPath(), right, kind, &value});
     };
     const bool inputBinding = &bindings == &rangeBindings_ && port.direction == ArgumentDirection::In;
+    if (inputBinding && reductionInput(value)) {
+        // Reuse the assignment model so a temporary wire does not change
+        // support. These are possible influences, never exact driver copies.
+        const auto deps = bitSupport(value);
+        if (!deps)
+            return false;
+        const auto before = bindings.size();
+        for (const auto& dep : *deps) {
+            auto wire = sourceLane(dep, scopePath);
+            if (!wire || dep.control) {
+                bindings.resize(before);
+                return false;
+            }
+            add(*wire, offset, ConnectionKind::Approximate);
+        }
+        return true;
+    }
     if (inputBinding && value.kind == ExpressionKind::BinaryOp) {
         std::vector<Candidate> lanes;
         const auto* data = binaryRanges(value, scopePath, lanes);
@@ -3205,10 +3253,10 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         if (canBridge || inputChoice) {
             const auto begin = rangeBindings_.size();
             const bool repeated = actual.kind == slang::ast::ExpressionKind::Replication;
-            const bool binaryInput = actual.kind == slang::ast::ExpressionKind::BinaryOp &&
-                                     pinfo.direction == slang::ast::ArgumentDirection::In;
+            const bool logicInput = (actual.kind == slang::ast::ExpressionKind::BinaryOp || isReduction(actual)) &&
+                                    pinfo.direction == slang::ast::ArgumentDirection::In;
             const bool truncateMux = inputChoice && actual.type->getBitWidth() > pinfo.width;
-            if ((repeated || binaryInput || mux || !packedParts(actual).empty() || !selectors.empty()) &&
+            if ((repeated || logicInput || mux || !packedParts(actual).empty() || !selectors.empty()) &&
                 (actual.type->getBitWidth() == pinfo.width || truncateMux) &&
                 bindParts(actual, scopePath, pinfo, 0, rangeBindings_)) {
                 if (checkPartialInputs_ && pinfo.direction == slang::ast::ArgumentDirection::In &&
@@ -3459,9 +3507,7 @@ void ConnectionExtractor::recordLocalRead(const slang::ast::Expression& value) {
     const auto* read = &value.unwrapImplicitConversions();
     if (read->kind == ExpressionKind::UnaryOp) {
         const auto& op = read->as<UnaryExpression>();
-        if (op.op != UnaryOperator::BitwiseXor && op.op != UnaryOperator::BitwiseAnd &&
-            op.op != UnaryOperator::BitwiseOr && op.op != UnaryOperator::BitwiseXnor &&
-            op.op != UnaryOperator::BitwiseNand && op.op != UnaryOperator::BitwiseNor)
+        if (!isReduction(op))
             return;
         read = &op.operand().unwrapImplicitConversions();
     }

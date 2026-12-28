@@ -136,6 +136,7 @@ private:
         uint32_t inputBit, outputBit;
         bool control;
     };
+    static std::optional<WireRange> sourceLane(const Influence& dep, const std::string& scopePath);
     static Reads expressionReads(const slang::ast::Expression& expr);
     size_t supportWork_ = 0;
     struct BlockInputs {

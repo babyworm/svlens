@@ -62,6 +62,34 @@ wire [3:0] y;
                 with self.subTest(direction=direction):
                     self.assertSetEqual(pairs, expected)
 
+    def test_reductions_at_receiving_pins(self):
+        bench = Path(__file__).resolve().parents[1] / "bench/conn_reduction"
+        labels = json.loads((bench / "labels.json").read_text())
+        expected = {(f"parity_pins.{driver}.q[{bit}:{bit}]", f"parity_pins.u_{name}.i")
+                    for name, pins in labels.items() for driver, bits in pins.items() for bit in bits}
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [BINARY, "conn", bench / "parity.sv", "--top", "parity_pins", "--format", "json", "-o", "out"]
+            subprocess.run(cmd, check=True, cwd=tmp, capture_output=True, text=True, timeout=10)
+            report = json.loads(Path(tmp, "out/connect_report.json").read_text())
+            self.assertEqual(report["issues"], [])
+            actual = []
+            for row in report["connections"]:
+                self.assertEqual(row["kind"], "approximate", row)
+                self.assertEqual(row["dest_bits"], {"low": 0, "high": 0}, row)
+                src = row["source_bits"]
+                actual.append((row["source"].split("[")[0] + f"[{src['high']}:{src['low']}]", row["dest"]))
+            self.assertCountEqual(actual, expected)
+            for reverse in (False, True):
+                nodes = [f"u_{name}.i" for name in labels] if reverse else ["tx.q", "cfg.q"]
+                actual = []
+                for node in nodes:
+                    p = subprocess.run([*cmd, "--trace", "parity_pins." + node], check=True, cwd=tmp,
+                                       capture_output=True, text=True, timeout=10)
+                    for lhs, op, rhs in re.findall(r"(\S+) \[1b\] (->|<-) (\S+) \[1b\]", p.stdout):
+                        self.assertEqual(op, "<-" if reverse else "->")
+                        actual.append((rhs, lhs) if reverse else (lhs, rhs))
+                self.assertCountEqual(actual, expected)
+
     def test_composed_bit_support(self):
         for body, expected in (
             ("assign o=i^(i>>1);", "01 12 23 3"),

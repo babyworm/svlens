@@ -1088,14 +1088,15 @@ or a waiver handled it.
   A system task that slang does not know, such as `$fsdbDumpvars`, counts as
   one for simulation only: what it names is not looked at.
   Each proof has a limit of steps, and so have all those of a run together.
-  A separate proof can cover early wrap for a 2 to 8 bit registered
-  encoder of one same-width slot counter. Both must share a clock and
-  an asynchronous startup reset to zero. The encoder must load a function
-  of the previous slot alone outside reset. For each slot starting at zero,
-  svlens checks all input values for a hold or a single advance until a
-  required return to zero. It checks the reset code, distinct codes and
-  single-bit changes including the last-to-first step. The unused binary
-  tail is excluded only after proving this cycle is closed.
+  A separate proof covers cyclic codes between 2 and 8 bits wide.
+  The code can be the state register itself, or it can load a function
+  of a single same-width slot counter on the same clock. All involved
+  registers must share an asynchronous startup reset to zero. Starting
+  at zero, svlens checks that each state can only hold or move to one
+  fixed successor under all inputs. A separate counter must advance in
+  binary order until wrap. The cycle needs at least four distinct codes,
+  with a one-bit change per advance including the last-to-first step.
+  States outside this cycle are excluded only after proving it is closed.
   `gray_ring=N` in the rationale records the number of slots. This covers
   `Ac_cdc04` and equal-depth reconvergence of different lanes of this
   bus. It cannot qualify FIFO pointers, clear duplicate synchronizers or

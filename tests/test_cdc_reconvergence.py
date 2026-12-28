@@ -1318,8 +1318,17 @@ assign q = |last;
     def test_structural_review_pairs(self):
         root = Path(__file__).resolve().parents[1] / "bench/cdc_structural"
         rules = json.loads((root / "mapping.json").read_text())
+        self.check_structural_pairs(root, root / "clocks.sdc", rules, 12)
+
+    def test_cyclic_bus_pairs(self):
+        root = Path(__file__).resolve().parents[1] / "bench/cdc_structural"
+        rule = json.loads((root / "mapping.json").read_text())["bus"]
+        self.check_structural_pairs(root / "rings", root / "clocks.sdc",
+                                    dict.fromkeys(("folded", "twisted", "fsm"), rule), 8)
+
+    def check_structural_pairs(self, root, clocks, rules, count):
         cases = [json.loads(line) for line in (root / "labels.jsonl").read_text().splitlines()]
-        self.assertEqual(len({case["id"] for case in cases}), 24)
+        self.assertEqual(len({case["id"] for case in cases}), 2 * count)
         pairs = {}
         for case in cases:
             name = case["id"]
@@ -1328,7 +1337,7 @@ assign q = |last;
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), case["sha256"])
                 pairs.setdefault(case["pair"], []).append(case["positive"])
                 with tempfile.TemporaryDirectory() as tmp:
-                    cmd = [BINARY, "cdc", "--top", "dut", "--sdc", root / "clocks.sdc", "--extended-checks",
+                    cmd = [BINARY, "cdc", "--top", "dut", "--sdc", clocks, "--extended-checks",
                            "--sync-stages", "2", "--strict", "--format", "json", "-o", tmp, "-q", path]
                     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
                     self.assertIn(proc.returncode, range(255), proc.stderr)
@@ -1339,9 +1348,38 @@ assign q = |last;
                 self.assertEqual(report["summary"]["waived"], 0)
                 alerts = {r["rule"] for r in target if r["category"] in ("VIOLATION", "CAUTION")}
                 self.assertEqual(bool(alerts.intersection(rules[case["family"]]["svlens"])), bool(case["positive"]))
-        self.assertEqual(len(pairs), 12)
+        self.assertEqual(len(pairs), count)
         for labels in pairs.values():
             self.assertCountEqual(labels, [0, 1])
+
+    def test_gray_state_machine_checks_every_enabled_successor(self):
+        # 0 -> 2 -> 3 -> 7 -> 6 -> 4 -> 0. States 1 and 5 are unreachable.
+        case = """
+logic [2:0] tx, meta, settled, nxt;
+always_comb case (tx)
+    0: nxt = 2;
+    2: nxt = 3;
+    3: nxt = 7;
+    7: nxt = 6;
+    6: nxt = 4;
+    4: nxt = 0;
+    default: nxt = 7;
+endcase
+always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) tx <= 0; else if (d) tx <= nxt;
+always_ff @(posedge clk_b) begin meta <= tx; settled <= meta; end
+assign q = ^settled;
+"""
+        for was, now in (("4: nxt = 0", "4: nxt = 0"), ("4: nxt = 0", "4: nxt = 3"),
+                         ("2: nxt = 3", "2: nxt = sel ? 7 : 3"), ("tx <= 0", "tx <= 1"),
+                         ("tx <= nxt", "tx <= sel ? 0 : nxt"), ("6: nxt = 4", "6: nxt = 7")):
+            with self.subTest(now=now):
+                row, = self.run_cdc(case.replace(was, now))
+                if was == now:
+                    self.assertEqual(row["category"], "INFO")
+                    self.assertIn("gray_ring=6", row["rationale"])
+                else:
+                    self.assertEqual(row["rule"], "Ac_cdc04")
 
     def test_short_gray_ring_requires_a_closed_one_bit_cycle(self):
         # A six-entry table with an unreachable tail. Only reachable codes

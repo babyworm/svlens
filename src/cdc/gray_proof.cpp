@@ -861,11 +861,15 @@ size_t grayRingSlots(BitModel& model, const Word& code, const ResetPins& is_rese
         return 0;
 
     const Word encoded = nextOf(model, code);
-    Word count;
-    for (Bit x : leavesOf(g, encoded, effort)) {
+    const Word reads = leavesOf(g, encoded, effort);
+    const bool self = std::ranges::any_of(reads, [&](Bit x) { return std::ranges::find(code, x) != code.end(); });
+    Word count = self ? code : Word{};
+    for (Bit x : reads) {
         if (x == (reset & ~Bit(1)))
             continue;
-        if (!aligned(x) || std::ranges::find(code, x) != code.end())
+        if (self && g.node(x).kind == Kind::Input)
+            continue;
+        if (!aligned(x))
             return 0;
         if (count.empty())
             count = model.value(*g.leafOf(x).symbol);
@@ -896,31 +900,42 @@ size_t grayRingSlots(BitModel& model, const Word& code, const ResetPins& is_rese
             match = bdd.both(match, bits[i] ^ ((value >> i) & 1 ? 0 : 1));
         return match;
     };
-    const Fn wraps = equals(loaded, 0);
+    // The OR of possible words is a candidate only. Require all assignments
+    // under the guard to give that same value, including rare alternate edges.
+    auto unique = [&](Fn guard, const Fns& bits) -> std::optional<size_t> {
+        if (guard == False)
+            return std::nullopt;
+        size_t value = 0;
+        for (size_t i = 0; i < bits.size(); ++i)
+            if (bdd.both(guard, bits[i]) != False)
+                value |= size_t(1) << i;
+        if (bdd.both(guard, equals(bits, value) ^ 1) != False)
+            return std::nullopt;
+        return value;
+    };
+    const Fns output = self ? logic.bits[0] : logic.of(encoded);
     const size_t limit = size_t(1) << count.size();
     std::vector<bool> seen(limit);
-    size_t previous = 0;
+    size_t previous = 0, slot = 0;
     for (size_t i = 0; i < limit; ++i) {
         effort.spend(count.size());
-        const Fn here = bdd.both(active ^ 1, equals(logic.bits[0], i));
-        size_t value = 0;
-        for (size_t j = 0; j < encoded.size(); ++j)
-            if (bdd.both(here, logic.of(encoded[j])) != False)
-                value |= size_t(1) << j;
-        if (seen[value] || (i == 0 ? value != 0 : !std::has_single_bit(value ^ previous)))
+        const Fn here = bdd.both(active ^ 1, equals(logic.bits[0], slot));
+        const auto value = unique(here, output);
+        if (!value || seen[*value] || (i == 0 ? *value != 0 : !std::has_single_bit(*value ^ previous)))
             return 0;
-        seen[value] = true;
-        previous = value;
+        seen[*value] = true;
+        previous = *value;
 
-        // Only count zero is reachable at release. Inductively close each
-        // successor set before excluding the unused tail of the binary range.
-        const Fn moving = bdd.both(here, equals(loaded, i) ^ 1);
-        if (moving == False)
+        // A state machine stores the code itself. A separate index must
+        // count in order. Neither may escape the cycle reached from reset.
+        const auto successor = unique(bdd.both(here, equals(loaded, slot) ^ 1), loaded);
+        if (!successor)
             return 0;
-        if (bdd.both(moving, wraps ^ 1) == False)
-            return i >= 3 && std::has_single_bit(value) ? i + 1 : 0;
-        if (i + 1 == limit || bdd.both(moving, equals(loaded, i + 1) ^ 1) != False)
+        if (*successor == 0)
+            return i >= 3 && std::has_single_bit(*value) ? i + 1 : 0;
+        if (!self && *successor != slot + 1)
             return 0;
+        slot = *successor;
     }
     return 0;
 }

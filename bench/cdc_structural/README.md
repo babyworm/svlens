@@ -1,12 +1,12 @@
 # CDC structural review cases
 
-These 12 pairs of flat SystemVerilog modules exercise three policies for
+These 20 pairs of flat SystemVerilog modules exercise three policies for
 asynchronous 10 ns and 13 ns clocks. The circuits are original examples.
 Each file defines its own `dut`. Compile one at a time. Use a common
 startup reset, release it away from active edges, and let local mode and
 clear signals vary during operation. There are no waivers.
 
-[labels.jsonl](labels.jsonl) gives the file ID, SHA256, family, pair,
+[labels.jsonl](labels.jsonl) gives the first 12 pairs' file ID, SHA256, family, pair,
 expected alert (`positive` = 1) and ring length where applicable.
 Each pair includes a control and a violation of the specified policy.
 
@@ -22,6 +22,14 @@ Each pair includes a control and a violation of the specified policy.
   initial code makes slot zero encode as zero. The binary alternatives
   have a multi-bit change. Assume inter-bit skew below a source period.
   The label makes no claim about reset release, FIFO behavior or timing.
+
+The [second set](rings/labels.jsonl) adds eight pairs under the **bus**
+policy and its rule mapping. Compile the [RTL](rings/rtl) with the same
+constraints. The `twisted` cases compare one shift with multiple shifts.
+The `folded` cases reverse the Gray sequence in the second half of a
+cycle and test a mutation at the boundary. The `fsm` cases use explicit
+next-state tables and swap two states in the mutation. `delay` counts
+the source ticks between slot selection and publication of the code.
 
 For example, from this directory run the following on the six-slot control.
 
@@ -39,6 +47,7 @@ clock constraints and stage requirement. [open2.yaml](open2.yaml) supplies
 the OpenCDC settings. A quiet control is evidence for the selected rule only.
 
 The scalar labels were checked against elaborated register connections.
-For each bus, independent simulation covered a full cycle with pauses and
-a separate state traversal followed both update values from reset. These
-public examples are regression inputs and were used in tool development.
+For each bus, independent simulation covered a full cycle with pauses.
+For the first set a separate state traversal also followed both update
+values from reset. These public examples are regression inputs and were
+used in tool development.

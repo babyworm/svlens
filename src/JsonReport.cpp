@@ -44,6 +44,15 @@ struct IssueLocation {
     uint32_t column = 0;
 };
 
+IssueLocation locate(slang::SourceLocation location, const ReportData& data) {
+    if (!data.sourceManager || !location.valid())
+        return {};
+    const auto& manager = *data.sourceManager;
+    const std::string file(manager.getFileName(location));
+    return {file.empty() ? "" : commoncli::reportPath(file), static_cast<uint32_t>(manager.getLineNumber(location)),
+            static_cast<uint32_t>(manager.getColumnNumber(location))};
+}
+
 // File/line/column for an issue. A file is paired with a line only when
 // the line belongs to that file: text-anchored findings carry their own
 // file; otherwise the port location supplies the file, and an explicit
@@ -55,19 +64,13 @@ IssueLocation locate(const Issue& issue, const ReportData& data) {
         loc.file = commoncli::reportPath(issue.file);
         return loc;
     }
-    if (!data.sourceManager || !issue.port.location.valid())
+    const auto port = locate(issue.port.location, data);
+    if (issue.lineNumber != 0 && issue.lineNumber != port.line)
         return loc;
-    const auto& manager = *data.sourceManager;
-    const auto portLine = static_cast<uint32_t>(manager.getLineNumber(issue.port.location));
-    if (issue.lineNumber != 0 && issue.lineNumber != portLine)
-        return loc;
-    const std::string filename(manager.getFileName(issue.port.location));
-    if (!filename.empty())
-        loc.file = commoncli::reportPath(filename);
-    if (loc.line == 0)
-        loc.line = portLine;
+    loc.file = port.file;
+    loc.line = port.line;
     if (loc.column == 0)
-        loc.column = static_cast<uint32_t>(manager.getColumnNumber(issue.port.location));
+        loc.column = port.column;
     return loc;
 }
 
@@ -141,6 +144,21 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     if (!issue.ruleId.empty())
         out << fmt::format("      \"rule_id\": \"{}\",\n", escapeJson(issue.ruleId));
     out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.subject()));
+    auto binding = [&](const char* key, const PortInfo& port) {
+        const auto loc = locate(port.binding, data);
+        if (!loc.file.empty() && loc.line)
+            out << fmt::format("      \"{}\": {{\"file\": \"{}\", \"line\": {}, \"column\": {}}},\n", key,
+                               escapeJson(loc.file), loc.line, loc.column);
+    };
+    if (issue.connection) {
+        binding("source_binding", issue.connection->source);
+        binding("dest_binding", issue.connection->dest);
+    } else if (issue.port.binding.valid()) {
+        if (issue.port.direction == slang::ast::ArgumentDirection::In)
+            binding("dest_binding", issue.port);
+        else if (issue.port.direction == slang::ast::ArgumentDirection::Out)
+            binding("source_binding", issue.port);
+    }
     if (!issue.sgdcTarget.empty())
         out << fmt::format("      \"sgdc_to\": \"{}\",\n", escapeJson(issue.sgdcTarget));
     if (!issue.relatedPaths.empty()) {
@@ -290,6 +308,26 @@ void writeDiff(std::ostream& out, const ReportData::Diff& diff) {
 }
 
 } // anonymous namespace
+
+std::string issueContext(const Issue& issue, const ReportData& data) {
+    auto at = [](const IssueLocation& loc) {
+        return loc.file.empty() || !loc.line ? std::string() : fmt::format("{}:{}:{}", loc.file, loc.line, loc.column);
+    };
+    auto endpoint = [&](const PortInfo& port) {
+        const auto location = at(locate(port.binding, data));
+        return port.fullPath() + (location.empty() ? "" : " at " + location);
+    };
+    std::string context;
+    if (issue.connection)
+        context = endpoint(issue.connection->source) + " -> " + endpoint(issue.connection->dest);
+    else if (auto binding = at(locate(issue.port.binding, data)); !binding.empty())
+        context = "Binding at " + binding;
+    for (const auto& path : issue.relatedPaths)
+        context += " / " + path.source + " -> " + path.dest;
+    if (auto location = at(locate(issue, data)); !location.empty() && issue.file.empty())
+        context += (context.empty() ? "Declaration at " : " / declaration at ") + location;
+    return context;
+}
 
 std::unordered_map<std::string, std::string> connectionStatusMap(const std::vector<Issue>& active) {
     std::unordered_map<std::string, std::string> statusMap;

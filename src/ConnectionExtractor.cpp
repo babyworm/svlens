@@ -2805,6 +2805,14 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             pinfo.isSigned = false;
         }
 
+        const auto* expr = conn->getExpression();
+        const slang::ast::Expression* binding = nullptr;
+        if (expr && expr->kind != slang::ast::ExpressionKind::EmptyArgument) {
+            binding = expr->kind == slang::ast::ExpressionKind::Assignment
+                          ? &expr->as<slang::ast::AssignmentExpression>().left()
+                          : &expr->unwrapImplicitConversions();
+            pinfo.binding = binding->sourceRange.start();
+        }
         // Always add the bundle-level port to allPorts
         graph_.allPorts.push_back(pinfo);
 
@@ -2973,10 +2981,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             }
         }
 
-        // Get the connection expression
-        const slang::ast::Expression* expr = conn->getExpression();
-
-        if (!expr || expr->kind == slang::ast::ExpressionKind::EmptyArgument) {
+        if (!binding) {
             // Port is unconnected -- already in allPorts, skip net mapping
             continue;
         }
@@ -3054,9 +3059,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                     add(bit, 1);
             }
         };
-        const auto& actual = expr->kind == slang::ast::ExpressionKind::Assignment
-                                 ? expr->as<slang::ast::AssignmentExpression>().left()
-                                 : expr->unwrapImplicitConversions();
+        const auto& actual = *binding;
         if (recordPathBindings_ && canBridge && actual.type->isSimpleBitVector() &&
             actual.type->getBitWidth() == pinfo.width) {
             if (const auto* symbol = wholeSignal(actual))

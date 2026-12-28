@@ -22,6 +22,7 @@ struct PortInfo {
     uint32_t width = 0;
     bool isSigned = false;
     slang::SourceLocation location;
+    slang::SourceLocation binding{}; // actual expression in the parent, separate from declaration
 
     std::string fullPath() const {
         return instancePath + "." + portName;

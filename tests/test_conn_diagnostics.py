@@ -67,6 +67,38 @@ class ConnectionDiagnostics(unittest.TestCase):
         self.assertEqual(self.statuses, ["OK", "OK"])
         self.assertEqual([c["status"] for c in waived["connections"]], self.statuses)
 
+    def test_width_reports_distinguish_binding_sites_from_declarations(self):
+        rtl = "bench/agent_review/rtl/atlas.sv"
+        issue, = self.report("atlas", rtl)["issues"]
+        self.assertEqual((issue["file"], issue["line"]), (rtl, 1))
+        for name, line in (("source_binding", 11), ("dest_binding", 12)):
+            binding = issue[name]
+            self.assertEqual((binding["file"], binding["line"]), (rtl, line))
+            text = (ROOT / rtl).read_text().splitlines()[line - 1]
+            self.assertTrue(text[binding["column"] - 1:].startswith("record)"))
+        for output in (self.console, self.markdown):
+            self.assertIn("atlas.u_rx.record", output)
+            self.assertIn("atlas.u_route.tag", output)
+            self.assertIn(f"{rtl}:11:", output)
+            self.assertIn(f"{rtl}:12:", output)
+
+    def test_width_binding_without_a_peer_uses_the_port_direction(self):
+        doc = self.report("width_boundary_top")
+        by_port = {issue["port"]: issue for issue in doc["issues"]}
+        sink = by_port["width_boundary_top.u_in.i_data"]
+        driver = by_port["width_boundary_top.u_out.o_data"]
+        self.assertEqual(sink["dest_binding"]["line"], 122)
+        self.assertNotIn("source_binding", sink)
+        self.assertEqual(driver["source_binding"]["line"], 125)
+        self.assertNotIn("dest_binding", driver)
+
+    def test_shared_loss_names_all_consumers_in_human_reports(self):
+        top = "narrow_net_two_sinks_top"
+        self.report(top)
+        for output in (self.console, self.markdown):
+            self.assertIn(f"{top}.u_j.i_data", output)
+            self.assertIn(f"{top}.u_k.i_data", output)
+
 
 if __name__ == "__main__":
     unittest.main()

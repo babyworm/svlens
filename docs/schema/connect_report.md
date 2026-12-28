@@ -115,6 +115,13 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   emitted only when a trusted location is available)
 - optional `line` (since v0.3.3, integer; emitted when known and non-zero)
 - optional `column` (since v0.3.3, integer; emitted when known and non-zero)
+- optional `source_binding`, `dest_binding` give the locations of the
+  connected expressions as `{file, line, column}` with one-based positions.
+  Use these fields to inspect instance wiring. The existing issue location
+  still identifies the declaration for port findings. A local conversion
+  without a peer can supply just the output or input binding. The console
+  and Markdown views show the paths and available locations separately
+  from the original message.
 
 ## `issues[*].source`
 - `instance` -- hierarchical instance path

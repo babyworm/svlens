@@ -46,6 +46,9 @@ struct ReportData {
     }
 };
 
+// Keep the text views aligned with the structured issue evidence.
+std::string issueContext(const Issue& issue, const ReportData& data);
+
 class IReportGenerator {
 public:
     virtual ~IReportGenerator() = default;

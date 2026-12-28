@@ -163,6 +163,9 @@ add_test(NAME cdc_diagnostics
 add_test(NAME conn_diagnostics
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_diagnostics.py $<TARGET_FILE:svlens>)
 
+add_test(NAME gui_launch
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_gui.py $<TARGET_FILE:svlens>)
+
 add_test(NAME agent_connections
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_agent_connections.py $<TARGET_FILE:svlens>)
 

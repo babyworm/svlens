@@ -332,6 +332,11 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
             out.showVersion = true;
             continue;
         }
+        if (name == "--gui") {
+            noValue(name);
+            out.gui = true;
+            continue;
+        }
         if (name == "-q" || name == "--quiet") {
             noValue(name);
             quiet = {"-q"};

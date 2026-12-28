@@ -182,6 +182,7 @@ endif()
 # Shared/common frontend library
 add_library(svlens-common-lib STATIC
     src/CommonCli.cpp
+    src/Gui.cpp
     src/CompilationSession.cpp
     src/cdc/filelist_parser.cpp
     src/cdc/sdc_parser.cpp

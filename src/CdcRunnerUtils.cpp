@@ -1188,7 +1188,7 @@ bool emitCdcReports(const CdcCliOptions& opts, const sv_cdccheck::AnalysisResult
         return writeFailed(dir / "cdc_report.md");
     if ((opts.format == "json" || all) && !report.generateJSON(dir / "cdc_report.json"))
         return writeFailed(dir / "cdc_report.json");
-    if ((opts.format == "html" || all) && !report.generateHTML(dir / "cdc_report.html", opts.topModule))
+    if ((opts.gui || opts.format == "html" || all) && !report.generateHTML(dir / "cdc_report.html", opts.topModule))
         return writeFailed(dir / "cdc_report.html");
     if ((opts.format == "sdc" || all) && !report.generateSDC(dir / "cdc_constraints.sdc"))
         return writeFailed(dir / "cdc_constraints.sdc");

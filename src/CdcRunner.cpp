@@ -1,6 +1,7 @@
 #include "CdcRunner.h"
 
 #include "CommonCli.h"
+#include "Gui.h"
 #include "CdcRunnerUtils.h"
 
 #include <iostream>
@@ -124,6 +125,7 @@ void cdccli::printCdcUsage() {
         "                          (covers for eligible unsynchronized violations;\n"
         "                          stage-transfer asserts for verified flop chains)\n"
         "  --verbose               Detailed progress output\n"
+        "  --gui                   Also open findings in the desktop browser\n"
         "  -q, --quiet             Print only one line per VIOLATION (and per CAUTION with\n"
         "                          --strict) plus a one-line summary\n\n"
         "  Inputs to --sdc, --sgdc, --clock-yaml, --waiver, --declare, or --cdc-config\n"
@@ -281,6 +283,8 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             flag(opts.checkClockMux, false);
         else if (arg == "--check-clock-mux")
             flag(opts.checkClockMux, true);
+        else if (arg == "--gui")
+            flag(opts.gui, true);
         else if (arg == "-q" || arg == "--quiet")
             flag(opts.quiet, true);
         else if (arg == "--verbose")
@@ -380,5 +384,8 @@ int runCdcMain(int argc, char** argv) {
         return commoncli::kToolErrorExit;
     }
 
-    return cdccli::runCdcWithInputs(session.compilation(), opts, inputs);
+    const int status = cdccli::runCdcWithInputs(session.compilation(), opts, inputs);
+    if (opts.gui && status != commoncli::kToolErrorExit)
+        svlens::openGuiReport(opts.outputDir, "cdc_report.html");
+    return status;
 }

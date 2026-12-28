@@ -2,6 +2,7 @@
 #include "CdcRunner.h"
 #include "CdcRunnerUtils.h"
 #include "CommonCli.h"
+#include "Gui.h"
 #include "ConnRunner.h"
 #include "ConnRunnerUtils.h"
 #include "JsonUtils.h"
@@ -201,6 +202,7 @@ void printAllUsage(std::FILE* out) {
         "  <SV_FILES...> / -f / -F        SystemVerilog sources or filelists\n\n"
         "Common:\n"
         "  -o, --output <dir>             Output root (default: ./svlens_reports)\n"
+        "  --gui                          Open both result lists, or use --conn-gui or --cdc-gui\n"
         "  -q, --quiet                    Short console output from every analysis\n"
         "  -h, --help                     Show this help\n"
         "  --version                      Show version\n"
@@ -585,6 +587,8 @@ int runAllMode(const std::vector<std::string>& args) {
     }
 
     const fs::path root(route.outputRoot);
+    if (route.gui)
+        connOpts.gui = cdcOpts.gui = true;
     connOpts.outputDir = (root / "conn").string();
     cdcOpts.outputDir = (root / "cdc").string();
     metricsOpts.outputDir = (root / "metrics").string();
@@ -679,7 +683,14 @@ int runAllMode(const std::vector<std::string>& args) {
         return kToolErrorExit;
     }
     fmt::print("{}Summary written to: {}\n", connOpts.quiet ? "" : "\n", summaryPath.string());
-    return std::max({run.connExit, run.cdcExit, run.metricsExit});
+    const int status = std::max({run.connExit, run.cdcExit, run.metricsExit});
+    if (status != kToolErrorExit) {
+        if (connOpts.gui)
+            svlens::openGuiReport(connOpts.outputDir, "connect_report.html");
+        if (cdcOpts.gui)
+            svlens::openGuiReport(cdcOpts.outputDir, "cdc_report.html");
+    }
+    return status;
 }
 
 // ---------------------------------------------------------------------------

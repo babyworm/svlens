@@ -139,7 +139,7 @@ OptionInfo probeOption(const ModeParser& parse, const std::string& option);
 // ---------------------------------------------------------------------------
 // `svlens all`: one compile, three analyses.
 //
-// Unprefixed: --top, -o/--output, -q/--quiet, -h/--help, --version, sources,
+// Unprefixed: --gui (conn and cdc), --top, -o/--output, -q/--quiet, -h/--help, --version, sources,
 // -f/-F filelists and slang options. Everything an analysis owns is given as
 // --<mode>-<option> (cdc's own --cdc-config may be written as is). An
 // unprefixed analysis option is an error that names the prefixed form.
@@ -160,6 +160,7 @@ struct AllModeArgs {
     std::string top;
     std::string outputRoot = "./svlens_reports";
     bool explicitOutput = false;
+    bool gui = false;
     bool showHelp = false;
     bool showVersion = false;
     std::string error; // first usage error, worded for 'svlens all'

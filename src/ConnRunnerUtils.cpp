@@ -92,7 +92,7 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
                           ConnectionGraph& graph) {
     ConnectionExtractor extractor(compilation, opts.topModule, opts.depth, !opts.userRulesFile.empty());
     // Keep explicit SGDC checks on their normal extraction settings.
-    const bool explore = (opts.format == "html" || opts.format == "all") && opts.sgdcFile.empty();
+    const bool explore = opts.writesHtml() && opts.sgdcFile.empty();
     extractor.setRecordPortDependencies(!opts.traceSignal.empty() || explore, !opts.sgdcFile.empty() || explore);
     extractor.setRecordUnreadOutputs(opts.checkUnread);
     extractor.setRecordUnreadInputs(opts.checkUnreadInputs);
@@ -224,7 +224,7 @@ bool generateConnReports(const ConnCliOptions& opts, const ReportData& data) {
         TableReportGenerator tableGen;
         tableGen.generate(data, std::cout);
     }
-    if (opts.format == "table")
+    if (!opts.writesFiles())
         return true;
     if (!ensureOutputDirectory(opts.outputDir))
         return false;
@@ -239,7 +239,7 @@ bool generateConnReports(const ConnCliOptions& opts, const ReportData& data) {
         ok &= writeReportFile<CsvReportGenerator>(opts.outputDir, "connection_matrix.csv", data);
     if (opts.format == "dot" || all)
         ok &= writeReportFile<DotReportGenerator>(opts.outputDir, "connectivity.dot", data);
-    if (opts.format == "html" || all)
+    if (opts.writesHtml())
         ok &= writeReportFile<HtmlReportGenerator>(opts.outputDir, "connect_report.html", data);
     return ok;
 }

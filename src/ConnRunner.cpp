@@ -3,6 +3,7 @@
 #include "CompilationSession.h"
 #include "ConnectionFilters.h"
 #include "CommonCli.h"
+#include "Gui.h"
 #include "ConnRunnerUtils.h"
 #include "JsonReport.h"
 #include "SourceTextScanner.h"
@@ -30,6 +31,7 @@ void connect::printConnUsage() {
         "Common:\n"
         "  -o, --output <dir>             Output directory (default: ./connect_reports/)\n"
         "  --format <fmt>                 json|md|csv|table|dot|html|all (default: all)\n"
+        "  --gui                          Also open findings in the desktop browser\n"
         "  -q, --quiet                    Write the reports but print only a one-line summary\n"
         "  -h, --help                     Show this help\n"
         "  --version                      Show version\n"
@@ -256,6 +258,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             flag(opts.showHelp, true);
         } else if (arg == "--version") {
             flag(opts.showVersion, true);
+        } else if (arg == "--gui") {
+            flag(opts.gui, true);
         } else if (arg == "-q" || arg == "--quiet") {
             flag(opts.quiet, true);
         } else if (arg == "--no-check-drivers") {
@@ -349,7 +353,7 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
 
     // Catch an -o that names an existing file before spending time on the
     // analysis; later write failures are still reported per report.
-    if (opts.format != "table") {
+    if (opts.writesFiles()) {
         if (const auto conflict = commoncli::outputDirectoryConflict(opts.outputDir); !conflict.empty()) {
             printConnError(conflict);
             return false;
@@ -434,7 +438,7 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
 
     // -o before anything is printed: a run that cannot write its reports exits
     // 255 without first showing the table and "No issues found." as if it passed.
-    if (opts.format != "table") {
+    if (opts.writesFiles()) {
         if (const auto error = commoncli::createOutputDirectory(opts.outputDir); !error.empty()) {
             printConnError(error);
             return commoncli::kToolErrorExit;
@@ -451,7 +455,7 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
         if (opts.checkClockReset)
             printConnClockResetTopology(reportData);
         runConnSignalTrace(opts, reportData);
-        if (opts.format != "table")
+        if (opts.writesFiles())
             fmt::print("\nReports written to: {}\n", opts.outputDir);
     }
 
@@ -501,5 +505,8 @@ int runConnMain(int argc, char* argv[]) {
         return commoncli::kToolErrorExit;
     }
 
-    return runConnAnalysis(session.compilation(), opts, inputs);
+    const int status = runConnAnalysis(session.compilation(), opts, inputs);
+    if (opts.gui && status != commoncli::kToolErrorExit)
+        svlens::openGuiReport(opts.outputDir, "connect_report.html");
+    return status;
 }

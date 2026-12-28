@@ -1,0 +1,110 @@
+"""Test --gui with a recording desktop opener, without launching a browser."""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BIN = Path(sys.argv.pop(1)).resolve()
+RTL = Path(__file__).resolve().parents[1] / "bench/agent_review/rtl"
+CONN = "connect_report.html"
+CDC = "cdc_report.html"
+
+
+@unittest.skipUnless(sys.platform in ("linux", "darwin"), "desktop opener is platform-specific")
+class GuiLaunch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name).resolve()
+        # A relative path with shell metacharacters must reach the opener as one absolute argument.
+        self.folder = self.work / "reports & plots $(echo expanded) #1"
+        self.log = self.work / "opened"
+        self.opener = self.work / ("open" if sys.platform == "darwin" else "xdg-open")
+        self.opener.write_text("""#!/bin/sh
+if [ "$#" -eq 1 ] && [ -s "$1" ]; then
+    printf '%s\\n' "$1" >> "$GUI_LOG"
+else
+    printf 'invalid invocation: %s\\n' "$*" >> "$GUI_LOG"
+fi
+exit "${GUI_EXIT:-0}"
+""")
+        self.opener.chmod(0o755)
+        self.env = dict(os.environ, PATH=str(self.work), GUI_LOG=str(self.log), DISPLAY=":99", GUI_EXIT="0")
+        self.env.pop("WAYLAND_DISPLAY", None)
+
+    def check_run(self, mode, *args, top="birch", code=1, opened=()):
+        cmd = [BIN, mode, RTL / (top + ".sv"), "--top", top, "-o", self.folder.name, *args]
+        run = subprocess.run(cmd, cwd=self.work, env=self.env, capture_output=True, text=True, check=False, timeout=30)
+        self.assertEqual(run.returncode, code, run.stderr)
+        calls = self.log.read_text().splitlines() if self.log.exists() else []
+        self.assertCountEqual(calls, [str(self.folder / path) for path in opened], run.stderr)
+        for path in opened:
+            self.assertIn('id="nx"', (self.folder / path).read_text())
+        return run
+
+    def test_html_alone_never_launches(self):
+        self.check_run("cdc", "--format", "html")
+        self.assertTrue((self.folder / CDC).is_file())
+
+    def test_default_formats_open_once_even_when_clean(self):
+        self.check_run("conn", "--gui", code=0, opened=[CONN])
+        self.assertTrue((self.folder / "connect_report.json").is_file())
+
+    def test_conn_table_and_gui_coexist(self):
+        run = self.check_run("conn", "--format", "table", "--gui", top="atlas", opened=[CONN])
+        self.assertIn("WIDTH_MISMATCH", run.stdout)
+        self.assertFalse((self.folder / "connect_report.json").exists())
+
+    def test_cdc_gui_preserves_json_and_violation_status(self):
+        self.env.pop("DISPLAY")
+        self.env["WAYLAND_DISPLAY"] = "wayland-0"
+        self.check_run("cdc", "--gui", "--format", "json", opened=[CDC])
+        self.assertTrue((self.folder / "cdc_report.json").is_file())
+
+    def test_all_opens_only_requested_modes(self):
+        conn, cdc = "conn/" + CONN, "cdc/" + CDC
+        output = self.folder
+        for option, opened in (("--gui", [conn, cdc]), ("--conn-gui", [conn]), ("--cdc-gui", [cdc])):
+            with self.subTest(option=option):
+                self.folder = output.with_name(output.name + option)
+                self.log.unlink(missing_ok=True)
+                self.check_run("all", option, "--conn-format", "json", "--cdc-format", "json", opened=opened)
+                self.assertCountEqual([f for f in (conn, cdc) if (self.folder / f).exists()], opened)
+                for report in ("svlens_summary.json", "conn/connect_report.json", "cdc/cdc_report.json"):
+                    self.assertTrue((self.folder / report).is_file())
+
+    @unittest.skipUnless(sys.platform == "linux", "macOS has a native desktop opener")
+    def test_headless_reports_where_to_open(self):
+        self.env.pop("DISPLAY")
+        run = self.check_run("cdc", "--gui", "--format", "json", "-q")
+        self.assertTrue((self.folder / CDC).is_file())
+        self.assertIn(str(self.folder / CDC), run.stderr)
+
+    def test_missing_opener_preserves_analysis_result(self):
+        self.opener.unlink()
+        run = self.check_run("conn", "--gui", top="atlas")
+        self.assertTrue((self.folder / CONN).is_file())
+        self.assertIn(str(self.folder / CONN), run.stderr)
+
+    def test_opener_failure_does_not_turn_clean_run_into_error(self):
+        self.env["GUI_EXIT"] = "23"
+        run = self.check_run("conn", "--gui", code=0, opened=[CONN])
+        self.assertIn(str(self.folder / CONN), run.stderr)
+
+    def test_failed_analysis_never_opens_previous_report(self):
+        self.check_run("cdc", "--format", "html")
+        self.assertTrue((self.folder / CDC).is_file())
+        run = self.check_run("cdc", "--gui", top="missing", code=255)
+        self.assertIn("missing.sv", run.stderr)
+
+    def test_all_waits_for_summary_before_launch(self):
+        (self.folder / "svlens_summary.json").mkdir(parents=True)
+        run = self.check_run("all", "--gui", code=255)
+        self.assertIn("svlens_summary.json", run.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

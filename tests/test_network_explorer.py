@@ -4,14 +4,13 @@
 """
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
-
 
 BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
@@ -44,7 +43,7 @@ class NetworkExplorer(unittest.TestCase):
         elif path is None:
             path = BENCH / "rtl" / (top + ".sv")
         cmd = [BIN, mode, path, "--top", top, "--format", "all", "-o", ".", *args]
-        run = subprocess.run(cmd, cwd=self.work, text=True, capture_output=True, timeout=30)
+        run = subprocess.run(cmd, check=False, cwd=self.work, text=True, capture_output=True, timeout=30)
         self.assertIn(run.returncode, range(255), run.stderr)
         report = self.work / ("connect_report" if mode == "conn" else "cdc_report")
         self.page.goto(report.with_suffix(".html").as_uri())
@@ -139,6 +138,27 @@ class NetworkExplorer(unittest.TestCase):
         expect(receipt).to_have_count(0)
         self.page.locator("#nx-depth").select_option("2")
         expect(receipt).to_be_visible()
+
+    def test_wide_register_keeps_instance_and_width_separate(self):
+        self.open_report("cdc", "wide", rtl="""
+            module fifo(input logic src, dst, input logic [419:0] data, output logic [419:0] q);
+                logic [419:0] storage;
+                always_ff @(posedge src) storage <= data;
+                always_ff @(posedge dst) q <= storage;
+            endmodule
+            module wide(input logic src, dst, input logic [419:0] data, output logic [419:0] q);
+                fifo g_storage_mux(.*);
+            endmodule
+        """)
+        name = "wide.g_storage_mux.storage"
+        self.signal(name)
+        header = self.scene.locator(f'[data-node="{name}"] text[y="23"]')
+        expect(header).to_have_count(3)
+        gap = header.evaluate_all("""labels => {
+            const [,instance,width] = labels.map(label => label.getBBox());
+            return width.x - instance.x - instance.width;
+        }""")
+        self.assertGreaterEqual(gap, 6)
 
     def test_cdc_parallel_receivers_and_contract_are_not_register_chains(self):
         report = self.open_report("cdc", "birch", "--sgdc", BENCH / "receiver.sgdc",

@@ -87,10 +87,12 @@ function drawNode(n, point, active, focus, compact) {
     : 'M12 14h11l6 5-6 5H12z M29 19h5';
   draw(g,'path',{d:icon,stroke:tint,'stroke-width':1.5,'stroke-linejoin':'round',fill:'none'});
   label(badge,41,23,{fill:tint,'font-size':10.8,'letter-spacing':1,'font-weight':700});
-  const instance = parent(n.name);
-  if (badge==='FF' && instance.includes('.'))
-    label(shorten(leaf(instance),11),64,23,{'font-family':'var(--mono)','font-size':11});
-  label(nodeWidth(n),W-13,23,{'text-anchor':'end','font-family':'var(--mono)'});
+  const instance = parent(n.name), width = nodeWidth(n);
+  // The instance and bit count share one line. Keep the full width visible.
+  const room = Math.min(11, 16 - width.length);
+  if (badge==='FF' && instance.includes('.') && room >= 3)
+    label(shorten(leaf(instance),room),64,23,{'font-family':'var(--mono)','font-size':11});
+  label(width,W-13,23,{'text-anchor':'end','font-family':'var(--mono)'});
   label(shorten(leaf(n.name),19),13,49,{'font-family':'var(--mono)','font-size':15.5,'font-weight':650,fill:'#f0f5fc'});
   draw(g,'path',{d:'M1 60H201',stroke:'#304052'});
   if (cdc) draw(g,'path',{d:'M13 79h5v-8h8v8h5v-8h4',fill:'none',stroke:tint,'stroke-width':1.6});

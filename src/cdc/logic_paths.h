@@ -11,7 +11,7 @@
 
 namespace sv_cdccheck {
 
-// A projected origin carries one structural witness. Shared inputs can
+// A projected origin carries one structural witness and an optional fork. Shared inputs can
 // append an alias to a whole cone without copying every origin in it.
 // Zero is the empty path. A dropped fragment invalidates the whole path.
 struct LogicPaths {
@@ -25,10 +25,56 @@ struct LogicPaths {
         slang::SourceLocation location;
         bool control;
     };
+    struct Fork {
+        Id prefix = 0;
+        Id replacement = 0;
+    };
+    struct Routes {
+        Id primary = 0;
+        Fork fork;
+        bool control = false;
+        bool mixed = false;
+    };
     std::vector<Step> steps;
     std::vector<std::pair<Id, Id>> joins;
     std::set<std::string> incomplete;
     bool limited = false;
+
+    // After a merge every subsequent projection appends the same suffix.
+    // Remember the two prefixes once instead of duplicating that suffix.
+    Id fork(Id a, Id b) {
+        if (!a || !b || a == b || a == missing || b == missing)
+            return 0;
+        if (forks.size() >= (1u << 22)) {
+            limited = true;
+            return 0;
+        }
+        forks.push_back({a, b});
+        return Id(forks.size());
+    }
+
+    // A primary path may be shared by unrelated FF pairs. Keep each
+    // selection on its own edge, including across masked-edge removal.
+    void record(Id& handle, Id path, Id split, bool control) {
+        if (!path || path == missing)
+            return;
+        if (!handle) {
+            edges.push_back({path, split ? forks[split - 1] : Fork{}, control});
+            handle = Id(edges.size());
+            return;
+        }
+        auto& saved = edges[handle - 1];
+        if (saved.mixed)
+            return;
+        // Prefer one data and one control witness over two data arms.
+        if (path != saved.primary && (!saved.fork.replacement || control != saved.control)) {
+            saved.fork = {saved.primary, path};
+            saved.mixed = control != saved.control;
+        } else if (split && !saved.fork.replacement)
+            saved.fork = forks[split - 1];
+    }
+
+    const Routes& routes(Id handle) const { return edges.at(handle - 1); }
 
     Id step(std::string_view name, std::string_view op, slang::SourceLocation site, bool control) {
         // Different lanes of the same assignment share one displayed hop.
@@ -73,6 +119,8 @@ struct LogicPaths {
     }
 
 private:
+    std::vector<Fork> forks;
+    std::vector<Routes> edges;
     size_t remaining = 32 * 1024 * 1024;
     std::unordered_multimap<size_t, Id> sites;
     std::vector<Id> cache;

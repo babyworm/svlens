@@ -1318,6 +1318,7 @@ struct Origin {
     bool logic = false, guard = false; // as in Projection
     std::string_view operation;
     LogicPaths::Id path = 0;
+    LogicPaths::Id fork = 0;
 };
 
 // Keep the regular graph intact while resolving bit routes. Removing a
@@ -2157,7 +2158,7 @@ struct Feed {
 
 // Merge duplicate dependencies once per net. A linear search per path
 // makes every large mux tree quadratic, even through transparent aliases.
-void coalesce(Feed& feed) {
+void coalesce(Feed& feed, LogicPaths* evidence) {
     feed.undriven = merged(std::move(feed.undriven));
     auto& paths = feed.origins;
     if (paths.size() < 2)
@@ -2185,8 +2186,12 @@ void coalesce(Feed& feed) {
             auto& prior = paths[count - 1];
             prior.repeated = true;
             prior.logic |= origin.logic;
-            if (prior.path == LogicPaths::missing)
+            if (prior.path == LogicPaths::missing) {
                 prior.path = origin.path;
+                prior.fork = origin.fork;
+            } else if (evidence && !prior.fork && !origin.inactive && origin.ff) {
+                prior.fork = prior.path == origin.path ? origin.fork : evidence->fork(prior.path, origin.path);
+            }
             // Equal routes can reach both a guard and an index. Preserve
             // mux evidence and choose a stable witness across sort orders.
             auto rank = [](std::string_view op) { return std::tuple{op != "if" && op != "?:", op.empty(), op}; };
@@ -2799,7 +2804,7 @@ private:
             if (tracing()) {
                 done.feed.incomplete |= looped;
                 if (done.pending.size() > 1)
-                    coalesce(done.feed);
+                    coalesce(done.feed, g_extended->paths);
                 // Projection can reserve a full cone for just one surviving lane.
                 // Completed entries never append routes again.
                 done.feed.origins.shrink_to_fit();
@@ -3342,7 +3347,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     }
     if (feed.incomplete)
         g_extended->incomplete.insert(dest->hier_path);
-    coalesce(feed);
+    coalesce(feed, g_extended->paths);
     for (const auto& range : feed.undriven)
         if (const auto bits = intersect(range, slice); !bits.empty())
             dest->outside_data.emplace_back(int(bits.lo), int(bits.hi));
@@ -3385,8 +3390,8 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             g_extended->unmapped.insert(it->second);
             continue;
         }
-        if (!edge.display_path && origin.path != LogicPaths::missing)
-            edge.display_path = origin.path;
+        if (auto* paths = g_extended->paths)
+            paths->record(edge.display_path, origin.path, origin.fork, origin.control);
         if (known.emplace(origin.ff, dest, route).second)
             edge.bit_routes.push_back(route);
     }

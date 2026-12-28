@@ -16,8 +16,8 @@ RTL_DATA = '<script id="rtl-data" type="application/json">'
 
 
 class RegisterPaths(unittest.TestCase):
-    def test_live_routes_are_html_only_and_keep_mux_roles_separate(self):
-        top = "cdc_path_logic"
+    def network(self, case, violations):
+        top = "cdc_path_" + case
         rtl = Path(__file__).resolve().parent / "sv" / (top + ".sv")
         with tempfile.TemporaryDirectory() as tmp:
             cmd = [BIN, "cdc", rtl, "--top", top, "-o", ".", "--format"]
@@ -25,7 +25,7 @@ class RegisterPaths(unittest.TestCase):
             baseline = None
             for fmt in ("json", "all"):
                 run = subprocess.run([*cmd, fmt], check=False, cwd=tmp, capture_output=True, timeout=30)
-                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertEqual(run.returncode, violations, run.stderr)
                 if fmt == "json":
                     baseline = report.read_bytes()
             self.assertEqual(report.read_bytes(), baseline)
@@ -34,20 +34,47 @@ class RegisterPaths(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         self.assertFalse(net["path_limited"])
+        return net
 
-        def route(ref):
-            if ref > 0:
-                step = net["steps"][ref - 1]
-                return [(step["name"].split(".")[-1], step["op"], step.get("control", False))]
-            self.assertLess(ref, 0)
-            offset = (-ref - 1) * 2
-            return route(net["joins"][offset]) + route(net["joins"][offset + 1])
+    def route(self, net, ref, prefix=None, replacement=None):
+        if ref == prefix:
+            return self.route(net, replacement)
+        if ref > 0:
+            step = net["steps"][ref - 1]
+            return [(step["name"].split(".")[-1], step["op"], step.get("control", False))]
+        self.assertLess(ref, 0)
+        offset = (-ref - 1) * 2
+        return (self.route(net, net["joins"][offset], prefix, replacement)
+                + self.route(net, net["joins"][offset + 1]))
 
-        paths = {net["nodes"][a]["name"]: route(root) for a, _, _, root in net["edges"]}
+    def test_branch_belongs_to_one_ff_pair_even_when_the_primary_path_is_shared(self):
+        net = self.network("shared", 2)
+        edges = {net["nodes"][a]["name"]: path for a, _, _, *path in net["edges"]}
+        shared = edges["cdc_path_shared.second_q"]
+        self.assertEqual(len(shared), 1)
+        primary, prefix, replacement = edges["cdc_path_shared.first_q"]
+        self.assertEqual(primary, shared[0])
+        suffix = ["combined", "forwarded", "capture_q"]
+        self.assertEqual([s[0] for s in self.route(net, primary)], ["shared_input", *suffix])
+        alternate = self.route(net, primary, prefix, replacement)
+        self.assertEqual([s[0] for s in alternate], ["extra", *suffix])
+
+    def test_control_route_takes_priority_over_a_second_data_branch(self):
+        net = self.network("priority", 1)
+        (_, _, flags, primary, prefix, replacement), = net["edges"]
+        self.assertTrue(flags & 32)
+        self.assertEqual(self.route(net, primary)[0][0], "first_data")
+        self.assertEqual(self.route(net, primary, prefix, replacement), [
+            ("guard", "", False), ("chosen", "?:", True), ("capture_q", "", False),
+        ])
+
+    def test_live_routes_are_html_only_and_keep_mux_roles_separate(self):
+        net = self.network("logic", 2)
+        paths = {net["nodes"][a]["name"]: self.route(net, root) for a, _, _, root in net["edges"]}
         self.assertEqual(paths, {
-            top + ".payload_q": [("forwarded", "", False), ("masked", "&", False),
-                                 ("chosen", "?:", False), ("capture_q", "", False)],
-            top + ".select_q": [("chosen", "?:", True), ("capture_q", "", False)],
+            "cdc_path_logic.payload_q": [("forwarded", "", False), ("masked", "&", False),
+                                         ("chosen", "?:", False), ("capture_q", "", False)],
+            "cdc_path_logic.select_q": [("chosen", "?:", True), ("capture_q", "", False)],
         })
 
 

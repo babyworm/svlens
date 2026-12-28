@@ -2298,7 +2298,10 @@ static void addDiagnosticPaths(RtlContext& rtl, const AnalysisResult& result, Vi
         if (!edge.display_path || !edge.source || !edge.dest ||
             !pairs.contains({edge.source->hier_path, edge.dest->hier_path}))
             continue;
-        todo.push_back(edge.display_path);
+        const auto& routes = paths.routes(edge.display_path);
+        if (routes.fork.replacement)
+            todo.push_back(routes.fork.replacement);
+        todo.push_back(routes.primary);
         while (!todo.empty()) {
             const auto id = todo.back();
             todo.pop_back();
@@ -2411,8 +2414,12 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
         if (paths && paths->incomplete.contains(edge.dest->hier_path))
             flags |= 64;
         out << '[' << src->second << ',' << dst->second << ',' << flags;
-        if (paths && edge.display_path)
-            out << ',' << reference(edge.display_path);
+        if (paths && edge.display_path) {
+            const auto& routes = paths->routes(edge.display_path);
+            out << ',' << reference(routes.primary);
+            if (routes.fork.replacement)
+                out << ',' << reference(routes.fork.prefix) << ',' << reference(routes.fork.replacement);
+        }
         out << ']';
     }
     out << ']';

@@ -48,3 +48,20 @@ clock edges. These schedules assume free clocks.
 The first two violate data-hold. The last has an unsettled mode input
 despite the stable payload. The paired runs demonstrate these specific
 dependencies. They do not exhaust every possible clock schedule.
+
+The counterexample for `open_kind` identifies a copy. For
+`open_nested_count` it identifies the next value of `u_rx.data_b[0]`
+as dependent on `u_tx.data_a[0]`. The synchronized request already
+matches the acknowledgement. The normal data load is disabled and the
+late change affects only whether the receiver clears its previous value.
+
+[witness_lanes.sv](witness_lanes.sv) checks which reader the diagnostic
+names. Lane 0 always copies. Lane 2 cannot read until the second receiver
+edge. Only lane 1 has a conditional read on the first edge. With `send`
+and `aux` high, the replay sends a 1 followed by a 0, each sampled once.
+
+| MODE | Lane 1 behavior | First and second values | Expected first-edge trace |
+| --- | --- | --- | --- |
+| 0 | Invert | 0, 1 | Next value of `data_b[1]` depends on `data_a` |
+| 1 | Copy | 1, 0 | `data_b captures data_a` |
+| 2 | Set or retain | 1, 1 | Next value of `data_b[1]` depends on `data_a` |

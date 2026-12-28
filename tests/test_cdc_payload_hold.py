@@ -609,9 +609,11 @@ endmodule
                           # The latch of the clock gate and the flop behind it read different values.
                           ("run_own_gate", ("clk_b edge: u_on.held still reads data_a=0, data_b captures data_a, "
                                            "which changed since the previous clk_b edge")),
-                          ("run_own_opening", ("clk_b edge: data_b still reads data_a=0, data_b captures data_a, "
+                          ("run_own_opening", ("clk_b edge: data_b still reads data_a=0, "
+                                              "the next value of data_b depends on data_a, "
                                               "which changed since the previous clk_b edge")),
-                          ("run_opposite_gate", ("clk_b edge: u_on.held still reads data_a=0, data_b captures data_a, "
+                          ("run_opposite_gate", ("clk_b edge: u_on.held still reads data_a=0, "
+                                                "the next value of data_b depends on data_a, "
                                                 "which changed since the previous clk_b edge"))):
             with self.subTest(top=top):
                 _, (row,) = self.payload(top)
@@ -1061,6 +1063,25 @@ endmodule
             self.assertEqual(hold["status"], "violated", hold)
             self.assertIn("aux=1", hold["trace"][-1])
 
+    def test_counterexample_names_the_active_conditional_reader(self):
+        # The late 1 sets lane 1 in both modes 1 and 2. Only mode 1 copies
+        # both possible source values independently of the previous FF state.
+        rtl = HOLD.parents[2] / "bench/cdc_structural/counts/witness_lanes.sv"
+        for mode in range(3):
+            with self.subTest(mode=mode):
+                _, (row,) = self.payload("witness_lanes", "-G", f"MODE={mode}", rtl=[rtl])
+                check = row["hold_check"]
+                self.assertEqual(check["status"], "violated")
+                self.assertEqual(len(check["trace"]), 2)
+                self.assertIn("aux=1", check["trace"][-1])
+                if mode == 1:
+                    self.assertIn("data_b captures data_a", check["trace"][-1])
+                    self.assertIn("data_b captures it", check["reason"])
+                else:
+                    for line in (check["trace"][-1], check["reason"]):
+                        self.assertIn("next value of data_b[1] depends on data_a", line)
+                        self.assertNotIn("captures", line)
+
     def test_conditional_proof_does_not_clear_a_direct_lane(self):
         text = (HOLD / "mixed_fanout.sv").read_text().replace("r2, r1, r1, req_a", "r2, r1, r2, req_a")
         text = text.replace("if (r2 && !seen) data_b[0]", "data_b[0]").replace("if (aux && a2) data_a[1] <= d;", "")
@@ -1196,6 +1217,13 @@ endmodule
                 self.assertIn("data_a[0]", trace[-2])
                 self.assertIn("data_a[0]", trace[-1])
                 self.assertIn("u_rx.data_b", trace[-1])
+                if top == "open_nested_count":
+                    for line in (trace[-1], hold["reason"]):
+                        self.assertIn("next value of u_rx.data_b[0] depends on u_tx.data_a[0]", line)
+                        self.assertNotIn("captures", line)
+                else:
+                    self.assertIn("u_rx.data_b captures data_a[0]", trace[-1])
+                    self.assertIn("u_rx.data_b captures it", hold["reason"])
         code, (row,) = self.payload("open_start", "--strict")
         self.assertGreater(code, 0)
         hold = row["hold_check"]
@@ -1316,6 +1344,7 @@ endmodule
                 self.assertIn(f"depends on {signal}, which no synchronizer has settled", row["hold_check"]["reason"])
                 if top == "raw_function":
                     self.assertEqual(row["hold_check"]["unsettled_inputs"], ["raw_function.d"])
+                    self.assertEqual(row["hold_check"]["trace"], [])
 
     def test_request_of_a_third_clock_needs_every_stage(self):
         for stages, required, opaque, status in ((1, 2, 0, "unproven"), (2, 2, 0, "proven"), (2, 3, 0, "unproven"),

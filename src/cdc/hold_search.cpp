@@ -1647,8 +1647,12 @@ private:
                 if (!doubt_.empty())
                     throw GiveUp{doubt_};
                 out.check.status = HoldCheck::Status::Violated;
-                out.check.reason = nameOf(transfer.payload) + " can change after the last " + clock + " edge before " +
-                                   nameOf(transfer.capture) + " captures it.";
+                if (late_dependency_.empty())
+                    out.check.reason = nameOf(transfer.payload) + " can change after the last " + clock +
+                                       " edge before " + nameOf(transfer.capture) + " captures it.";
+                else
+                    out.check.reason = "The next value of " + late_dependency_ +
+                                       ", which can change after the previous " + clock + " edge.";
                 out.check.trace = trace_;
                 out.edge_order = edge_order_;
                 out.check.waveform = std::move(waveform_);
@@ -6285,6 +6289,50 @@ private:
 
     // ── Trace ──
 
+    // The final search predicate is a union of readers. Observe the one
+    // enabled by this witness without allocating BDD nodes or spending effort.
+    std::pair<Bit, bool> witnessReader(const std::vector<Fn>& values) const {
+        const Bit source = payload_[0];
+        auto evaluate = [&](Fn fn, Bit reader = 0, Fn data = None, Fn prior = None) -> Fn {
+            while (fn > True) {
+                const auto level = bdd_->level(fn);
+                const auto& v = variables_[level];
+                Fn value = values[level];
+                if (v.kind == Kind::Probe) {
+                    if (v.leaf != source)
+                        return None;
+                    value = data;
+                    if (v.by) {
+                        // A gate latch may still see the old value while
+                        // the D input sees the changed one.
+                        const auto old = std::ranges::find_if(missed_, [&](const auto& read) {
+                            return std::get<0>(read) == v.by && std::get<1>(read) == source;
+                        });
+                        if (old == missed_.end())
+                            return None;
+                        value = Fn(std::get<2>(*old));
+                    }
+                } else if (reader && v.leaf == reader && (v.kind == Kind::State || v.kind == Kind::Register)) {
+                    value = prior;
+                }
+                if (value > True)
+                    return None;
+                fn = value == True ? bdd_->high(fn) : bdd_->low(fn);
+            }
+            return fn;
+        };
+        const auto active = std::ranges::find_if(captures_, [&](const Capture& c) { return evaluate(c.when) == True; });
+        if (active == captures_.end())
+            return {0, false};
+        // A conditional clear or set can look like a copy for one previous
+        // receiver value. Require identity for both values of its feedback.
+        for (const Fn prior : {False, True})
+            for (const Fn data : {False, True})
+                if (evaluate(active->load, active->reader, data, prior) != data)
+                    return {active->reader, false};
+        return {active->reader, true};
+    }
+
     // Follows the registers that the search left out as well, so that the RTL can repeat the
     // trace from its start values: in each step an input is 0 unless the step lists it.
     void writeTrace(const std::vector<Fn>& rings, Fn from, const std::vector<Delay>& delays,
@@ -6441,13 +6489,17 @@ private:
             throw GiveUp{NoTrace};
         findMissed({withoutLate(must_, true)}, others, state, picked);
         checkReads(others, state, 1, picked);
-        needed_.merge(startsBehind(withoutLate(must_, true), valuesOf(state, picked, unlisted(state, others, others)),
-                                   picked, owed_));
+        const auto finalValues = valuesOf(state, picked, unlisted(state, others, others));
+        needed_.merge(startsBehind(withoutLate(must_, true), finalValues, picked, owed_));
         if (readsApart())
             findSplit(others, state, picked);
         auto out = Parts(*this, to_, state, picked).text();
-        addPart(out, nameOf(captured_) + " captures " + bitName(payload_[0]) + ", which changed since the previous " +
-                         clockName(to_) + " edge");
+        const auto [reader, copy] = witnessReader(finalValues);
+        late_dependency_ =
+            copy ? "" : (reader ? bitName(reader) : nameOf(capture_)) + " depends on " + bitName(payload_[0]);
+        const auto event =
+            copy ? nameOf(reader) + " captures " + bitName(payload_[0]) : "the next value of " + late_dependency_;
+        addPart(out, event + ", which changed since the previous " + clockName(to_) + " edge");
         if (waveform_)
             record(to_, false, {});
         if (query_.collect_order)
@@ -7159,7 +7211,7 @@ private:
     bool no_condition_ = false, initial_values_ = false;
     std::vector<std::string> resets_off_, named_resets_, unnamed_resets_, opposite_resets_, settling_, kept_,
         start_names_, trace_;
-    std::string edge_order_;
+    std::string edge_order_, late_dependency_;
     std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there
     std::map<std::string, Word> unsettled_;          // bits by their variable, or other logic
     std::set<std::string> local_inputs_;

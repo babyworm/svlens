@@ -59,6 +59,7 @@ add_executable(svlens-tests
     test_integration_advanced.cpp
     test_dot_report.cpp
     test_html_report.cpp
+    test_rtl_context.cpp
     test_graph_diff.cpp
     test_expect_checker.cpp
     test_clock_reset.cpp

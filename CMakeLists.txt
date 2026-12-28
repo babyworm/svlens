@@ -183,12 +183,13 @@ endif()
 add_library(svlens-common-lib STATIC
     src/CommonCli.cpp
     src/Gui.cpp
+    src/RtlContext.cpp
     src/CompilationSession.cpp
     src/cdc/filelist_parser.cpp
     src/cdc/sdc_parser.cpp
 )
 target_include_directories(svlens-common-lib PUBLIC src include)
-target_link_libraries(svlens-common-lib PUBLIC slang::slang)
+target_link_libraries(svlens-common-lib PUBLIC slang::slang PRIVATE ${FMT_TARGET})
 
 # Inline the same offline network explorer in both standalone reports.
 foreach(_part IN ITEMS style.css model.js scene.js view.js launcher.py)

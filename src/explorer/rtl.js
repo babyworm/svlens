@@ -12,6 +12,24 @@ function reference(parent, label, loc, side = 'source') {
   link.title = 'Inspect RTL at ' + fmtSite(loc);
 }
 
+function renderExcerpt(code, loc) {
+  code.replaceChildren();
+  const lines = rtl.files.get(loc.file);
+  if (!lines?.has(loc.line)) {
+    add(code,'p',rtl.truncated ? 'Excerpt unavailable in this partial snapshot.' :
+      'No excerpt recorded at this location.','nx-muted');
+    return;
+  }
+  for (let i=loc.line-3; i<=loc.line+3; i++) {
+    if (!lines.has(i)) continue;
+    const row = add(code,'div');
+    if (i===loc.line) row.setAttribute('aria-current','true');
+    add(row,'span',i);
+    add(row,'code',lines.get(i));
+  }
+  code.scrollLeft = 0;
+}
+
 function rtlTab(state, tab, box) {
   if (!rtl) return;
   const f = findings[state.index];
@@ -62,21 +80,7 @@ function rtlTab(state, tab, box) {
       function render() {
         const {loc} = sites[picker.selectedIndex] || sites[0];
         path.title = path.textContent = fmtSite(loc);
-        code.replaceChildren();
-        const lines = rtl.files.get(loc.file);
-        if (!lines?.has(loc.line)) {
-          add(code,'p',rtl.truncated ? 'Excerpt unavailable in this partial snapshot.' :
-            'No excerpt recorded at this location.','nx-muted');
-          return;
-        }
-        for (let i=loc.line-3; i<=loc.line+3; i++) {
-          if (!lines.has(i)) continue;
-          const row = add(code,'div');
-          if (i===loc.line) row.setAttribute('aria-current','true');
-          add(row,'span',i);
-          add(row,'code',lines.get(i));
-        }
-        code.scrollLeft = 0;
+        renderExcerpt(code,loc);
       }
       picker.onchange = ()=>{
         (state.sites ||= {})[side] = picker.value;

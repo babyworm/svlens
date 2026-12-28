@@ -66,10 +66,13 @@ R"SVLENSVIEW(
         </svg>
       </button>
     </div>
-    <nav id="nx-trail" aria-label="Followed connections">
-      <button id="nx-origin" hidden></button>
-      <div id="nx-steps"></div>
-    </nav>
+    <div>
+      <nav id="nx-trail" aria-label="Followed connections">
+        <button id="nx-origin" hidden></button>
+        <div id="nx-steps"></div>
+      </nav>
+      <div id="nx-path" role="navigation" aria-label="Register path" hidden></div>
+    </div>
     <div id="nx-canvas">
       <div id="nx-legend"></div>
       <svg id="nx-scene" role="group" aria-label="Signal network" tabindex="0">
@@ -98,6 +101,7 @@ const document = view.document;
 const $ = id => document.getElementById('nx-' + id);
 @explorer_scene@
 @explorer_rtl@
+@explorer_path@
 @explorer_view@
 }
 mount(window);

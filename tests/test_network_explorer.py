@@ -550,6 +550,122 @@ clock -name aclk -domain D -period 10
         self.page.locator("#nx-depth").select_option("2")
         expect(receipt).to_be_visible()
 
+    def open_path(self, case, *args):
+        top = "cdc_path_" + case
+        return self.open_report("cdc", top, *args, path=Path(__file__).parent / "sv" / (top + ".sv"))
+
+    def test_path_separates_mux_inputs_and_explains_the_selected_crossing(self):
+        report = self.open_path("logic", "--gui", "--rtl-context")
+        for source, role, names in [
+            ("payload_q", "data", ["payload_q", "forwarded", "masked", "chosen", "capture_q"]),
+            ("select_q", "control", ["select_q", "chosen", "capture_q"]),
+        ]:
+            row, = [r for r in report["crossings"] if r["source"].endswith("." + source)]
+            with self.page.expect_popup() as opened:
+                self.page.locator(f'#nx-list [data-finding="{row["id"]}"]').click()
+            win = opened.value
+            win.set_default_timeout(3000)
+            win.on("pageerror", lambda err: self.errors.append(str(err)))
+            path = win.locator("#nx-path")
+            self.assertEqual(path.locator("[data-hop-name]").evaluate_all("a=>a.map(b=>b.dataset.hopName)"),
+                             ["cdc_path_logic." + name for name in names])
+            expect(path).to_contain_text(row["source_domain"])
+            expect(path).to_contain_text(row["dest_domain"])
+            expect(path).to_contain_text("MUX select" if role == "control" else "MUX data")
+            expect(win.locator(f'[data-edge][data-from="{row["source"]}"]')).to_have_attribute("data-kind", role)
+            details = win.locator("#nx-details")
+            expect(details).to_contain_text(row["rationale"])
+            expect(details).to_contain_text(row["hold_check"]["reason"])
+            path.locator('[data-hop-name="cdc_path_logic.chosen"]').click()
+            expect(details.locator(".nx-lines [aria-current=true]")).to_contain_text("assign chosen = select_q ?")
+            if role == "data":
+                path.locator('[data-hop-name$=".payload_q"]').click()
+                expect(details.locator(".nx-lines [aria-current=true]")).to_contain_text("payload_q <= data_i")
+                step = path.locator('[data-hop-name="cdc_path_logic.masked"]')
+                expect(step).to_contain_text("AND")
+                step.click()
+                win.locator('[data-node="cdc_path_logic.capture_q"]').click()
+                expect(path).to_be_hidden()
+                win.locator("#nx-back").click()
+                expect(details.locator(".nx-lines [aria-current=true]")).to_contain_text("forwarded & mask_i")
+            win.close()
+
+    def test_path_recovers_child_ports_and_the_child_logic_site(self):
+        self.open_path("hierarchy", "--rtl-context")
+        path = self.page.locator("#nx-path")
+        steps = path.locator("[data-hop-name]")
+        self.assertEqual(steps.evaluate_all("a=>a.map(b=>b.dataset.hopName)"),
+                         ["cdc_path_hierarchy." + n for n in
+                          ("payload_q", "u_filter.din", "u_filter.gated", "u_filter.dout", "filtered", "capture_q")])
+        steps.nth(2).click()
+        expect(self.inspector).to_contain_text("cdc_path_hierarchy.sv:3:")
+        expect(self.inspector.locator(".nx-lines [aria-current=true]")).to_contain_text("assign gated = din & enable")
+        self.scene.locator("[data-edge]").first.press("Enter")
+        expect(steps).to_have_count(6)
+
+    def test_path_keeps_the_selected_reset_rule_when_following_the_link(self):
+        report = self.open_report("cdc", "reset_pair", "--extended-checks", rtl="""
+            module reset_pair(input logic clk, ra, rb, d, output logic q);
+                logic payload;
+                always_ff @(posedge clk or negedge ra) if (!ra) payload <= 0; else payload <= d;
+                always_ff @(posedge clk or negedge rb) if (!rb) q <= 0; else q <= payload;
+            endmodule
+        """)
+        rdc, = [r for r in report["crossings"] if r["rule"] == "Rdc_crossing"]
+        self.finding("Rdc_crossing", rdc["id"])
+        self.scene.locator('[data-edge][data-from="reset_pair.payload"]').click()
+        self.page.locator('[data-hop-name="reset_pair.q"]').click()
+        expect(self.inspector).to_contain_text("Rdc_crossing")
+        expect(self.inspector).to_contain_text(rdc["rationale"])
+
+    def test_path_marks_incomplete_fanin_without_losing_the_live_branch(self):
+        report = self.open_path("partial", "--extended-checks")
+        trace, = [r for r in report["crossings"] if r["rule"] == "Setup_trace"]
+        self.assertIn("cdc_path_partial.capture_q", trace["path"])
+        self.finding("Ac_cdc01", "VIOLATION-1")
+        path = self.page.locator("#nx-path")
+        expect(path).to_contain_text("Partial trace")
+        expect(path).not_to_contain_text("feedback")
+        path.locator('[data-hop-name$=".forwarded"]').click()
+        expect(self.inspector).to_contain_text("incomplete")
+        expect(self.inspector).to_contain_text("No synchronizer identified")
+
+    def test_path_points_to_the_condition_that_reads_the_control(self):
+        self.open_path("guard", "--rtl-context")
+        path = self.page.locator("#nx-path")
+        expect(path).to_contain_text("Invert")
+        path.locator('[data-hop-name$=".capture_q"]').click()
+        expect(self.inspector).to_contain_text("Condition")
+        expect(self.inspector.locator(".nx-lines [aria-current=true]")).to_contain_text("if (blocked)")
+
+    def test_path_labels_case_control_without_inventing_an_if(self):
+        self.open_report("cdc", "decoder", "--rtl-context", rtl="""
+            module decoder(input logic src, dst, d, enable_i, output logic q);
+                logic enable_q, decoded;
+                always_ff @(posedge src) enable_q <= enable_i;
+                always_comb unique case (enable_q)
+                    1'b1: decoded = d;
+                    default: decoded = 0;
+                endcase
+                always_ff @(posedge dst) q <= decoded;
+            endmodule
+        """)
+        step = self.page.locator('[data-hop-name="decoder.decoded"]')
+        step.click()
+        expect(step.locator("small")).to_have_text("Condition")
+        expect(self.inspector.locator(".nx-lines [aria-current=true]")).to_contain_text("unique case")
+
+    def test_path_does_not_serialize_parallel_or_disabled_branches(self):
+        self.open_path("parallel")
+        path = self.page.locator("#nx-path")
+        expect(path).to_contain_text("Example path")
+        names = path.locator("[data-hop-name]").evaluate_all("a=>a.map(b=>b.dataset.hopName.split('.').pop())")
+        self.assertIn(names, [["payload_q", branch, "combined", "capture_q"]
+                              for branch in ("left_branch", "right_branch")])
+        path.locator('[data-hop-name$=".combined"]').click()
+        expect(self.inspector).to_contain_text("--rtl-context")
+        expect(self.inspector.locator(".nx-lines")).to_have_count(0)
+
     def test_wide_register_keeps_instance_and_width_separate(self):
         self.open_report("cdc", "wide", rtl="""
             module fifo(input logic src, dst, input logic [419:0] data, output logic [419:0] q);
@@ -577,6 +693,7 @@ clock -name aclk -domain D -period 10
         self.assertEqual(json.loads(self.page.locator("#report-data").text_content() or "{}"), report)
         port, = [row for row in report["crossings"] if row["rule"] == "Port_input"]
         self.finding("Port_input", port["id"])
+        expect(self.page.locator("#nx-path")).to_be_hidden()
         edges = self.scene.locator('[data-edge][data-kind="receiver"]')
         self.assertEqual(len(port["path"]), 8)
         self.assertCountEqual(edges.evaluate_all("es => es.map(e => [e.dataset.from, e.dataset.to])"),
@@ -588,6 +705,7 @@ clock -name aclk -domain D -period 10
         self.finding("Data_delivery", contract["id"])
         edge = self.scene.locator('[data-from="birch.msg"][data-to="birch.result"]')
         expect(edge).to_have_attribute("data-kind", "finding")
+        expect(self.page.locator("#nx-path")).to_be_hidden()
         self.page.set_viewport_size({"width": 414, "height": 896})
         for panel in (self.scene, self.inspector):
             self.assertLessEqual(panel.evaluate("el => el.getBoundingClientRect().right"), 414)

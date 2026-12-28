@@ -41,7 +41,7 @@ const fmtSite = loc => loc?.file ? [loc.file, loc.line, loc.column].filter(Boole
 const bits = range => range ? '[' + range.high + ':' + range.low + ']' : '';
 const isReview = e => ['finding','receiver','origin','driver'].includes(e.kind);
 const approximate = e => e.raw?.kind === 'approximate';
-const edgeKind = e => approximate(e) ? 'Approximate mapping' : ({finding:'Report relation', receiver:'First receiver', dependency:'Dependency',
+const edgeKind = e => e.mixed ? 'FF data + control' : approximate(e) ? 'Approximate mapping' : ({finding:'Report relation', receiver:'First receiver', dependency:'Dependency',
   origin:'Undriven origin', driver:'Driver', data:'FF data', control:'FF control', peer:'Port connection',
   binding:'Port binding', assignment:'Assignment', copy:'Copy'})[e.kind] || e.kind;
 
@@ -84,15 +84,18 @@ function resolve(name, extra = {}) {
   names.set(name, n);
   return n;
 }
-function link(a, b, kind, raw, flags) {
+function link(a, b, kind, raw, flags, route) {
   if (!a || !b) return;
-  const edge = {a, b, kind, raw, flags};
+  const edge = {a, b, kind, raw, flags, route, mixed:!!(flags & 32)};
   a.outputs.push(edge);
   b.inputs.push(edge);
 }
 if (cdc) {
-  for (const [a, b, flags] of network.edges)
-    link(nodes[a], nodes[b], flags & 1 ? 'control' : 'data', null, flags);
+  for (const [a, b, flags, route] of network.edges) {
+    // Bit routes can reveal control behind an ordinary-looking read of a mux output.
+    const control = (flags & 17) && !(flags & 32);
+    link(nodes[a], nodes[b], control ? 'control' : 'data', null, flags, route);
+  }
 } else {
   for (const e of report.connections)
     link(resolve(e.source), resolve(e.dest), 'peer', e);

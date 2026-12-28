@@ -159,13 +159,15 @@ function inspect(state) {
       const title = add(info,'div',null,'nx-line');
       badge(title,level(f),color(f));
       add(title,'strong',rule(f));
+      if (f.rationale) add(info,'p',f.rationale);
       if (warning(f)) add(info,'p',hold.status==='unproven'?'Review required · data-hold is unresolved':
         'Review required · counterexample retained');
       if (check) {
         const checkTitle = hold ? 'Data-hold' : check.name || rule(f);
         add(info,'p',checkTitle + ' · ' + check.status + (hold?.periodic ? '  /  periodic ' + hold.periodic.status : ''));
       }
-      add(info,'p',check?.reason || f.detail || f.rationale || f.recommendation);
+      const detail = check?.reason || f.detail || (!f.rationale && f.recommendation);
+      if (detail && detail!==f.rationale) add(info,'p',detail);
       if (f.declaration) add(info,'p','Declared by '+f.declaration.id+' · '+f.declaration.reason);
       if (f.sync_type) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
       if (!cdc && f.file) reference(info,'Reported at',f);
@@ -234,6 +236,7 @@ function inspect(state) {
     box.replaceChildren();
     add(box,'p','No finding selected. Search Signals to follow an available connection.');
   }
+  pathTab(state,tab,box);
   rtlTab(state,tab,box);
   (tabs.children[state.tab] || tabs.firstChild)?.click();
   box.scrollTop = state.scroll || 0;

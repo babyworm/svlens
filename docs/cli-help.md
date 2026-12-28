@@ -513,6 +513,36 @@ means the report lacks a domain for that endpoint. Dotted report relations
 can connect endpoints of a check without a direct FF dependency. First
 receivers of an input appear as separate branches.
 
+Select a CDC finding or a physical FF link to see the recorded **FF path**
+above the graph. Select a step to open **Path**. It shows the rule, the
+clock relationship, the synchronization result and any data-hold evidence
+alongside the RTL location. Add `--rtl-context` to include the source lines.
+
+For example, run this from the repository root. It reports two intentional
+violations and exits with status 2.
+
+```sh
+svlens cdc tests/sv/cdc_path_logic.sv --top cdc_path_logic --gui --rtl-context -o out
+```
+
+Follow `payload_q` on `src_clk` through `forwarded`, `masked` (AND) and
+`chosen` (MUX data) to `capture_q` on `dst_clk`. The other finding starts
+at `select_q` on `sel_clk` and reaches the MUX select. Neither crossing
+has a recognized synchronizer. Select **Events** to inspect the sequence
+that violates data-hold. A **proven** data-hold result applies to the
+modeled bits and assumptions. The structural check can still report an
+asynchronous crossing without a recognized synchronizer.
+
+The strip shows one structural route through named RTL signals, ports and
+assignments. An expression can contain more operations than the displayed
+label. **Example path** marks reconvergence or mixed data and control.
+**Partial trace** means some inputs of the capture FF could not be resolved.
+A recorded branch does not prove that a counterexample used that branch.
+An unresolved link can lack a path. Report-only relations have no FF strip.
+The viewer expands up to 2,048 steps per selection. The HTML collector
+retains up to 250,000 distinct steps, 32 MiB of signal names and 16,777,216
+fragment pairs. These display limits leave the analysis and JSON unchanged.
+
 In connectivity, **Open output** refers to the parent connection. The signal
 can still have readers inside the instance. **Bit gaps** marks a partially
 undriven input. **Disjoint bits** means the selected ranges do not overlap

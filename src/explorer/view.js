@@ -42,13 +42,15 @@ function describe(parent, n, title, loc, writes) {
     for (const s of writes) add(parent,'div',fmtSite(s),'nx-muted');
   }
 }
-function pages(container, values, render) {
+function pages(container, values, render, first = 40, remember) {
   let shown = 0;
   const more = button(container,'',() => append());
   function append() {
     more.remove();
-    for (const item of values.slice(shown,shown+40)) render(item);
-    shown += 40;
+    const end = shown ? shown+40 : first;
+    for (const item of values.slice(shown,end)) render(item);
+    shown = end;
+    remember?.(shown);
     if (shown < values.length) {
       more.textContent = 'More (' + number(values.length - shown) + ')';
       container.append(more);
@@ -65,7 +67,9 @@ function inspect(state) {
   const box = $('details'), tabs = $('evidence-tabs');
   tabs.replaceChildren();
   function tab(name,fn) {
+    const ordinal = tabs.childElementCount;
     const b = button(tabs,name,() => {
+      state.tab = ordinal;
       for (const t of tabs.children) t.setAttribute('aria-pressed',String(b===t));
       box.replaceChildren();
       fn();
@@ -87,6 +91,7 @@ function inspect(state) {
         if (!edges.length) continue;
         const other = e => panel === ins ? e.a : e.b;
         const rows = document.createElement('div');
+        const saved = (state[side] ||= {query:'', limit:40});
         function neighbours(edges) {
           rows.replaceChildren();
           pages(rows,edges,e=>{
@@ -94,21 +99,29 @@ function inspect(state) {
             const item = jump(rows,target);
             const offsets = [bits(e.raw?.source_bits),bits(e.raw?.dest_bits)].filter(Boolean).join(' → ');
             add(item,'div',[edgeKind(e), offsets, target.domain].filter(Boolean).join(' · '),'nx-muted');
-          });
+          },saved.limit,count=>saved.limit=count);
         }
         if (edges.length > 10) {
           const filter = add(panel,'input');
           filter.type = 'search';
+          filter.value = saved.query;
           filter.placeholder = 'Filter ' + side.toLowerCase();
           filter.setAttribute('aria-label',filter.placeholder);
-          filter.oninput = () => {
+          function apply() {
             const q = filter.value.trim().toLowerCase();
             neighbours(edges.filter(e => other(e).name.toLowerCase().includes(q)));
             if (!rows.children.length) add(rows,'p','No matches','nx-muted');
+          }
+          filter.oninput = () => {
+            saved.query = filter.value;
+            saved.limit = 40;
+            apply();
           };
+          apply();
+        } else {
+          neighbours(edges);
         }
         panel.append(rows);
-        neighbours(edges);
       }
     });
     if (n.rows?.length) tab('Findings · '+n.rows.length,()=>pages(box,n.rows,i=>findingButton(box,i)));
@@ -210,7 +223,8 @@ function inspect(state) {
     box.replaceChildren();
     add(box,'p','No finding selected. Search Signals to follow an available connection.');
   }
-  tabs.firstChild?.click();
+  (tabs.children[state.tab] || tabs.firstChild)?.click();
+  box.scrollTop = state.scroll || 0;
 }
 
 const root = document.getElementById('nx');
@@ -220,7 +234,25 @@ const history = [];
 let cursor = -1, signals = !findings.length, page = 0, matches = [];
 const pageSize = 60;
 function current() { return history[cursor] || {}; }
+function saveView() {
+  if (cursor < 0 || overview) return;
+  const state = current();
+  state.depth = $('depth').value;
+  state.scroll = $('details').scrollTop;
+  state.camera = {tx,ty,zoom,w:scene.clientWidth,h:scene.clientHeight};
+}
+function goTo(index) {
+  if (index < 0 || index >= history.length) return;
+  saveView();
+  cursor = index;
+  const state = current();
+  if (state.nav) restoreList(state.nav);
+  if (state.depth) $('depth').value = state.depth;
+  show();
+}
 function visit(state) {
+  saveView();
+  state.nav = saveList();
   history.splice(cursor+1);
   history.push(state);
   if (history.length > 120) history.shift();
@@ -240,9 +272,9 @@ function show() {
   for (const el of $('list').children)
     el.setAttribute('aria-current',String(el.dataset.row === String(signals ? state.node?.id : state.index)));
 }
-$('back').onclick = () => { if (cursor>0) { cursor--; show(); } };
-$('forward').onclick = () => { if (cursor+1<history.length) { cursor++; show(); } };
-$('depth').onchange = () => drawGraph(current());
+$('back').onclick = () => goTo(cursor-1);
+$('forward').onclick = () => goTo(cursor+1);
+$('depth').onchange = () => { delete current().camera; drawGraph(current()); };
 $('expand').onclick = () => {
   const expanded = root.classList.toggle('nx-expanded');
   $('expand').setAttribute('aria-pressed',String(expanded));
@@ -253,7 +285,7 @@ document.addEventListener('keydown',e=>{
   if (e.key==='Escape' && root.classList.contains('nx-expanded')) $('expand').click();
   if (e.target.matches('input,select')) return;
   if (e.key==='/') { e.preventDefault(); $('search').focus(); }
-  if (e.altKey && ['ArrowLeft','ArrowRight'].includes(e.key)) {
+  if (!overview && e.altKey && ['ArrowLeft','ArrowRight'].includes(e.key)) {
     e.preventDefault();
     $(e.key==='ArrowLeft'?'back':'forward').click();
   }
@@ -287,14 +319,43 @@ if (groups.size > 1000) $('clock').title = 'First 1,000 groups listed. Search by
 function clearPair() {
   sourceClock.selectedIndex = destClock.selectedIndex = 0;
 }
+// Keep filter values, never the potentially enormous result set or DOM.
+function saveList() {
+  return {signals, page, top:$('list').scrollTop, query:$('search').value,
+    level:$('level').value, clock:$('clock').value,
+    source:sourceClock.selectedIndex, dest:destClock.selectedIndex};
+}
+function restoreList(nav) {
+  $('search').value = nav.query;
+  $('level').value = nav.level;
+  $('clock').value = nav.clock;
+  sourceClock.selectedIndex = nav.source;
+  destClock.selectedIndex = nav.dest;
+  listMode(nav.signals,true);
+  page = Math.min(nav.page,Math.max(0,Math.ceil(matches.length/pageSize)-1));
+  if (page) renderList();
+  $('list').scrollTop = nav.top;
+}
+function reveal(i) {
+  const rank = matches.indexOf(i);
+  if (rank < 0) return;
+  page = Math.floor(rank/pageSize);
+  renderList();
+  $('list').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});
+  current().nav = saveList();
+}
+let resultList;
 function switchView(results) {
+  if (overview && !results) resultList = saveList();
+  if (!overview) saveView();
   overview = results;
   root.classList.toggle('nx-overview',results);
   root.classList.remove('nx-expanded');
   $('expand').setAttribute('aria-pressed','false');
   $('intro').hidden = $('labels').hidden = !results;
   $('results').textContent = results ? 'Network explorer' : 'Results';
-  listMode(!results && (signals || !findings.length),true);
+  if (results && resultList) restoreList(resultList);
+  else listMode(!results && (signals || !findings.length),findings.length>0);
   if (!results) show();
 }
 function openDetail(i, item) {
@@ -302,6 +363,7 @@ function openDetail(i, item) {
   if (!detail) {
     switchView(false);
     visit({index:i});
+    reveal(i);
     return;
   }
   const doc = detail.document;
@@ -377,6 +439,7 @@ function renderList() {
   $('next').disabled = offset+pageSize >= matches.length;
 }
 function search() {
+  clearTimeout(timer);
   const q = $('search').value.trim().toLowerCase(), severity = $('level').value, key = $('clock').value;
   const from = !signals && sourceClock.selectedIndex > 0 ? sourceClock.value : null;
   const to = !signals && destClock.selectedIndex > 0 ? destClock.value : null;
@@ -437,7 +500,7 @@ function listMode(mode, keepSearch = false) {
   $('clock-pair').hidden = $('clear-clocks').hidden = !cdc || signals;
   if (cdc && groups.size <= 1000) $('clock').title = signals ? 'Filter by clock' : 'Filter by either clock';
   $('level').hidden = signals;
-  if (!keepSearch || !findings.length) $('search').value = '';
+  if (!keepSearch) $('search').value = '';
   $('search').placeholder = signals?'Signal or clock':'Signal, rule or ID';
   $('findings').setAttribute('aria-pressed',String(!mode));
   $('signals').setAttribute('aria-pressed',String(mode));
@@ -471,10 +534,8 @@ view.openNetwork = crossing => {
     clearPair();
     $('level').value = $('clock').value = '';
     listMode(false);
-    page = Math.floor(i/pageSize);
-    renderList();
     visit({index:i});
-    $('list').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});
+    reveal(i);
   }
   fit();
 };
@@ -506,7 +567,5 @@ if (overview) {
 } else {
   listMode(signals);
   visit(start);
-  page = Math.floor(index/pageSize);
-  renderList();
-  $('list').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});
+  reveal(signals ? start.node?.id : index);
 }

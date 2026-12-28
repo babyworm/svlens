@@ -123,6 +123,75 @@ class NetworkExplorer(unittest.TestCase):
         expect(self.page.locator("#nx-signals")).to_have_attribute("aria-pressed", "true")
         expect(self.page.locator("#nx-list [data-signal]").first).to_be_visible()
 
+    def test_back_restores_evidence_clock_filters_and_graph(self):
+        self.open_report("cdc", "birch", "--sgdc", BENCH / "receiver.sgdc",
+                         "--extended-checks", "--data-delivery", BENCH / "source.yaml")
+        self.page.locator("#nx-source-clock").select_option("src")
+        self.finding("VIOLATION-1", "VIOLATION-1")
+        self.page.locator("#nx-depth").select_option("2")
+        self.page.locator("#nx-in").click()
+        zoom = self.page.locator("#nx-fit").inner_text()
+        self.inspector.locator("button", has_text="Events").click()
+        self.signal("birch.meta")
+        self.page.locator("#nx-depth").select_option("1")
+        self.page.locator("#nx-back").click()
+        expect(self.inspector.locator("li")).to_have_count(5)
+        expect(self.page.locator("#nx-findings")).to_have_attribute("aria-pressed", "true")
+        expect(self.page.locator("#nx-list [aria-current=true]")).to_have_attribute("data-finding", "VIOLATION-1")
+        expect(self.page.locator("#nx-search")).to_have_value("VIOLATION-1")
+        expect(self.page.locator("#nx-source-clock")).to_have_value("src")
+        expect(self.page.locator("#nx-depth")).to_have_value("2")
+        expect(self.page.locator("#nx-fit")).to_have_text(zoom)
+        self.page.locator("#nx-forward").click()
+        expect(self.page.locator("#nx-search")).to_have_value("birch.meta")
+        expect(self.page.locator("#nx-depth")).to_have_value("1")
+        expect(self.page.locator("#nx-list [aria-current=true]")).to_have_attribute("data-signal", "birch.meta")
+
+    def test_blocked_popup_restores_warning_page_and_scroll(self):
+        self.open_report("conn", "many", "--gui", rtl="""
+            module leaf(output logic result); assign result = 1'b0; endmodule
+            module many();
+                for (genvar i=0; i<103; i++) begin : blocks
+                    leaf u(.result());
+                end
+            endmodule
+        """)
+        self.page.evaluate("window.open = () => null")
+        self.page.locator("#nx-level").select_option("WARN")
+        self.page.locator("#nx-next").click()
+        row = self.page.locator("#nx-list button").nth(24)
+        row.scroll_into_view_if_needed()
+        source = row.locator("code").first.inner_text()
+        scroll = self.page.locator("#nx-list").evaluate("el => el.scrollTop")
+        self.assertGreater(scroll, 0)
+        row.click()
+        expect(self.inspector).to_contain_text(source)
+        expect(self.page.locator("#nx-list [aria-current=true]")).to_have_attribute("data-row", "84")
+        self.page.locator("#nx-results").click()
+        expect(self.page.locator("#nx-page")).to_contain_text("61–103")
+        self.assertEqual(self.page.locator("#nx-list").evaluate("el => el.scrollTop"), scroll)
+
+    def test_back_restores_neighbour_filter(self):
+        self.open_report("cdc", "fan", rtl="""
+            module fan(input logic a, b, d, output logic [63:0] q);
+                logic launch;
+                always_ff @(posedge a) launch <= d;
+                for (genvar i=0; i<64; i++) begin : cells
+                    logic capture;
+                    always_ff @(posedge b) capture <= launch;
+                    assign q[i] = capture;
+                end
+            endmodule
+        """)
+        self.signal("fan.launch")
+        query = self.page.get_by_placeholder("Filter fan-out")
+        query.fill("cells[58]")
+        target = self.inspector.locator('[data-follow="fan.cells[58].capture"]')
+        target.click()
+        self.page.locator("#nx-back").click()
+        expect(query).to_have_value("cells[58]")
+        expect(target).to_be_visible()
+
     def test_conn_edge_receives_a_real_pointer_click(self):
         report = self.open_report("conn", "atlas")
         self.finding("WIDTH_MISMATCH", "0")

@@ -226,5 +226,9 @@ function drawGraph(state) {
   if ([...links].some(e => e.kind === 'dependency')) hint.push('Dotted dependency');
   if ([...links].some(e => approximate(e))) hint.push('Approximate mapping');
   $('hint').textContent = hint.join('  ·  ');
-  fit();
+  const camera = state.camera;
+  if (camera && camera.w===scene.clientWidth && camera.h===scene.clientHeight) {
+    ({tx,ty,zoom} = camera);
+    transform();
+  } else fit();
 }

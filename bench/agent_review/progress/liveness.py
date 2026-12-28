@@ -71,7 +71,7 @@ def synthesize(name, rtl=None):
         return json.loads((path / "netlist.json").read_text())["modules"][top]
 
 
-def transitions(netlist, *, source_event="accept"):
+def transitions(netlist, *, source_event: str | tuple[str, ...] = "accept"):
     ports = {name: port["bits"] for name, port in netlist["ports"].items()}
     src, dst = ports["src"][0], ports["dst"][0]
     gates, flops = {}, []
@@ -112,12 +112,14 @@ def transitions(netlist, *, source_event="accept"):
     @cache
     def step(state, edge):
         clock = src if edge == "S" else dst
-        event = ports[source_event if edge == "S" else "take"][0]
+        event = source_event if edge == "S" else "take"
         options = []
         for stimulus in STIMULI:
             bit = evaluate(state, stimulus)
             after = tuple(bit(d) if c == clock else bit(q) for c, d, q in flops)
-            options.append((after, stimulus[-1], bit(event)))
+            # Sample related handshake outputs with the same state and inputs.
+            sample = tuple(bit(ports[k][0]) for k in event) if isinstance(event, tuple) else bit(ports[event][0])
+            options.append((after, stimulus[-1], sample))
         return tuple(options)
     return initial, step
 

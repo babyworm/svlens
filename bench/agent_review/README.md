@@ -103,6 +103,11 @@ samples ready after each take. A lost acknowledgment can leave the sender
 blocked even with correct data and an on-time take. See the [return
 examples and independent labels](progress/RETURN_READY.md).
 
+The [single-slot contract](source.yaml) adds two source checks. `Data_ready`
+detects an early ready indication while a word remains outstanding.
+`Data_accept` compares acceptance with ready AND offer at every source
+edge. See the [source examples and shortest witnesses](progress/SOURCE_HANDSHAKE.md).
+
 Run `SVLENS_BINARY=/path/to/svlens python3 -B test_drop_zero.py -v` with
 Verilator on PATH. This optional regression builds two temporary variants
 of the same mailbox. Both pass data-hold and the single-outstanding-word

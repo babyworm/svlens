@@ -1,0 +1,262 @@
+{
+  "source_offer": "offer",
+  "return_ready": "ready",
+  "periods_ns": {
+    "src": 10,
+    "dst": 13
+  },
+  "cases": [
+    {
+      "design": "birch",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "edges": null,
+          "clean_edges": null
+        },
+        "accept_without_offer": {
+          "edges": null,
+          "clean_edges": null
+        },
+        "accept_without_ready": {
+          "edges": null,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "edges": null,
+          "clean_edges": null
+        },
+        "accept_without_offer": {
+          "edges": null,
+          "clean_edges": null
+        },
+        "accept_without_ready": {
+          "edges": null,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch_source_second",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "edges": 7,
+          "clean_edges": 7
+        },
+        "accept_without_offer": {
+          "edges": null,
+          "clean_edges": null
+        },
+        "accept_without_ready": {
+          "edges": null,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch_source_second",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "edges": 10,
+          "clean_edges": 10
+        },
+        "accept_without_offer": {
+          "edges": null,
+          "clean_edges": null
+        },
+        "accept_without_ready": {
+          "edges": null,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch_source_mask016",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": null,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch_source_mask016",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": null,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch_source_mask020",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": 2,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch_source_mask020",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": 2,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch_source_mask084",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": 2,
+          "clean_edges": 2
+        }
+      }
+    },
+    {
+      "design": "birch_source_mask084",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": 2,
+          "clean_edges": 2
+        }
+      }
+    },
+    {
+      "design": "birch_modes_late",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "edges": 7,
+          "clean_edges": 7
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": null,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch_modes_late",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "edges": 10,
+          "clean_edges": 10
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": null,
+          "clean_edges": null
+        }
+      }
+    },
+    {
+      "design": "birch_modes_shortcut",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": 2,
+          "clean_edges": 8
+        }
+      }
+    },
+    {
+      "design": "birch_modes_shortcut",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_offer": {
+          "edges": 1,
+          "clean_edges": 1
+        },
+        "accept_without_ready": {
+          "edges": 2,
+          "clean_edges": 12
+        }
+      }
+    }
+  ]
+}

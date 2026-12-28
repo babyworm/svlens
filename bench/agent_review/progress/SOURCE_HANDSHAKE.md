@@ -78,6 +78,10 @@ types in `accept_ties`. Compare a candidate against that set and the
 minimum length. The single `accept` value depends on enumeration order.
 The named labels above have no such ambiguity.
 
+The [per-mode labels](ACCEPTANCE_MODES.md) also cover failures that
+appear later. They distinguish errors that can occur first from errors
+that require an earlier acceptance failure.
+
 Run the [CLI sweep](../../../tests/test_cdc_mailbox_controls.py) from
 the repository root with a built svlens. These generated conditions share
 the same underlying design and overlap the named examples.

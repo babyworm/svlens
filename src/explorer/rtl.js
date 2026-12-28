@@ -30,6 +30,11 @@ function renderExcerpt(code, loc) {
   code.scrollLeft = 0;
 }
 
+function openPortLabel(pin) {
+  return ({explicit_open:'Explicitly open port',empty_positional:'Empty positional slot',
+    omitted:'Port omitted from instance'})[pin.kind] || 'Open port';
+}
+
 function rtlTab(state, tab, box) {
   if (!rtl) return;
   const f = findings[state.index];
@@ -46,13 +51,16 @@ function rtlTab(state, tab, box) {
     }
     drivers.forEach((driver,i)=>include(driver.port || 'Driver '+(i+1),driver));
     const endpoint = f && site(f,side);
+    const pin = !cdc && side==='source' && f?.open_port;
+    if (pin) include(openPortLabel(pin),pin);
     if (!cdc) {
       include('Binding',endpoint);
       include('Binding',n?.binding);
-      include('Instance',n?.instance_site);
+      if (!pin) include('Instance',n?.instance_site);
     }
     if (cdc) include('Declaration',endpoint);
     include('Declaration',n);
+    if (pin) include('Instance',n?.instance_site);
     for (const loc of f?.[side + '_writes'] || n?.writes || []) include('Possible write',loc);
     if (cdc) include('Trace stopped at',n?.trace_site);
     if (!cdc && f && side==='source') include('Reported at',f);

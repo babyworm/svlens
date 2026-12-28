@@ -70,6 +70,10 @@ void writeNetwork(std::ostream& out, const ReportData& data, RtlContext* rtl) {
         }
         // Capture diagnostic sites before other nodes consume the excerpt budget.
         for (const auto& issue : data.active) {
+            if (issue.type == Issue::Type::DANGLING_OUTPUT) {
+                if (auto pin = graph.openPorts.find(issue.subject()); pin != graph.openPorts.end())
+                    rtl->add(pin->second.location);
+            }
             if (!issue.port.binding.valid()) {
                 if (auto it = instances.find(issue.port.instancePath); it != instances.end())
                     rtl->add(it->second);

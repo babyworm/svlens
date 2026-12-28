@@ -348,6 +348,25 @@ class NetworkExplorer(unittest.TestCase):
         self.inspector.locator('[data-site="18"]', has_text="Binding").click()
         expect(panel.locator('[aria-current=true]')).to_contain_text(".data(partial)")
 
+    def test_open_pin_syntax_jumps_to_the_parent_connection(self):
+        path = BENCH.parent / "conn_open/pins.sv"
+        report = self.open_report("conn", "open_pins", "--rtl-context", path=path)
+        for pin, title, source in (
+            ("u_named.ready", "Explicitly open port", ".ready()"),
+            ("u_named.payload", "Explicitly open port", ".payload( )"),
+            ("u_missed.ready", "Port omitted from instance", "producer u_missed("),
+            ("u_slot.payload", "Empty positional slot", "u_slot(d,,slot)"),
+        ):
+            with self.subTest(pin=pin):
+                port = "open_pins." + pin
+                index, = [i for i, f in enumerate(report["issues"]) if f["port"] == port]
+                self.finding(port, str(index))
+                self.inspector.get_by_role("button", name=title).click()
+                panel = self.inspector.locator(".nx-code")
+                expect(panel.locator("[aria-current=true]")).to_contain_text(source)
+                expect(panel.locator("select")).not_to_contain_text("Binding")
+                expect(panel.locator("select")).to_contain_text("Declaration")
+
     def test_rtl_context_prioritizes_the_unbound_instance_over_unrelated_ports(self):
         # Earlgrey has thousands of open outputs. Exhaust the excerpt budget
         # with unrelated input bindings that sort before the affected instance.

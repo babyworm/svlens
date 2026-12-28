@@ -218,7 +218,8 @@ function inspect(state) {
         add(source,'p','Undriven offsets ' + f.undriven_bits.map(bits).join(', '));
       if (f.type==='DANGLING_OUTPUT' && a) {
         add(dest,'h3','Parent connection');
-        add(dest,'p','The parent has no recorded binding for this port.');
+        if (f.open_port) reference(dest,openPortLabel(f.open_port),f.open_port);
+        else add(dest,'p','The parent has no recorded binding for this port.');
         add(dest,'p','Check the instance port list. Internal consumers can still read the signal.','nx-muted');
       } else if (f.rule==='Setup_trace' && f.path?.length) {
         describe(source,b,'Destination');

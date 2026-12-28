@@ -45,3 +45,21 @@ module edge_slots(output wire last, first);
     flags u_right(first, );
     flags u_empty();
 endmodule
+
+`define OPEN_BUSY .busy()
+`define OPEN_ARG(PIN) .PIN()
+`define FLAGS_PAIR(NAME) flags NAME(.ack(), .busy())
+`define OMIT_PINS(NAME) flags NAME()
+`define EMPTY_PIN(NAME, DATA) flags NAME(, DATA)
+`define OMIT_BUSY flags u_inside(.ack())
+`define JOIN_PIN(PREFIX) .PREFIX``sy()
+
+module macro_pins(output wire slot);
+    flags u_body(.ack(), `OPEN_BUSY);
+    flags u_arg(`OPEN_ARG(ack), .busy());
+    `FLAGS_PAIR(u_pair);
+    `OMIT_PINS(u_omit);
+    `EMPTY_PIN(u_slot, slot);
+    `OMIT_BUSY;
+    flags u_pasted(.ack(), `JOIN_PIN(bu));
+endmodule

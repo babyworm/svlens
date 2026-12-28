@@ -392,16 +392,34 @@ struct OpenPortSyntax {
         }
     }
 
-    std::optional<ConnectionGraph::OpenPort> site(std::string_view name, size_t index) const {
+    std::optional<ConnectionGraph::OpenPort> site(std::string_view name, size_t index,
+                                                  const slang::SourceManager* sources) const {
         using namespace slang::syntax;
         using OpenPort = ConnectionGraph::OpenPort;
         if (!instance)
             return std::nullopt;
+        auto spelled = [&](OpenPort::Kind kind, slang::parsing::Token token) -> std::optional<OpenPort> {
+            auto location = token.location();
+            if (token.isMissing() || !location.valid() || location == slang::SourceLocation::NoLocation)
+                return std::nullopt;
+            if (sources && sources->isMacroLoc(location)) {
+                // A pasted identifier can span several tokens. Only publish
+                // a macro site when the complete spelling exists there.
+                location = sources->getFullyOriginalLoc(location);
+                if (!location.valid() || !sources->isFileLoc(location))
+                    return std::nullopt;
+                const auto text = sources->getSourceText(location.buffer());
+                const auto raw = token.rawText();
+                if (raw.empty() || location.offset() >= text.size() || !text.substr(location.offset()).starts_with(raw))
+                    return std::nullopt;
+            }
+            return OpenPort{kind, location};
+        };
         if (auto it = named.find(name); it != named.end()) {
             const auto& pin = *it->second;
             if (!pin.openParen || !pin.closeParen || pin.expr)
                 return std::nullopt;
-            return OpenPort{OpenPort::Kind::ExplicitOpen, pin.name.location()};
+            return spelled(OpenPort::Kind::ExplicitOpen, pin.name);
         }
         if (wildcard)
             return std::nullopt;
@@ -412,12 +430,12 @@ struct OpenPortSyntax {
             if (slots.size() > 1) {
                 // Point at the delimiter ending the slot, even if it contains a comment.
                 auto end = index + 1 == slots.size() ? instance->closeParen : slots.elems()[2 * index + 1].token();
-                return OpenPort{OpenPort::Kind::EmptyPositional, end.location()};
+                return spelled(OpenPort::Kind::EmptyPositional, end);
             }
         }
         if (!instance->decl)
             return std::nullopt;
-        return OpenPort{OpenPort::Kind::Omitted, instance->decl->name.location()};
+        return spelled(OpenPort::Kind::Omitted, instance->decl->name);
     }
 };
 
@@ -3179,7 +3197,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                 pinfo.direction == slang::ast::ArgumentDirection::InOut) {
                 if (!openSyntax)
                     openSyntax.emplace(childInst);
-                if (auto site = openSyntax->site(portSym.name, connectionIndex))
+                if (auto site = openSyntax->site(portSym.name, connectionIndex, compilation_.getSourceManager()))
                     graph_.openPorts.emplace(pinfo.fullPath(), *site);
             }
             continue;

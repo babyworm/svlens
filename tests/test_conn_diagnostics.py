@@ -111,6 +111,9 @@ class ConnectionDiagnostics(unittest.TestCase):
                     self.assertEqual((row["file"], row["line"], row["column"]), (OPEN_PINS, line, column))
                     self.assertNotIn("source_binding", row)
                     self.assertNotIn("dest_binding", row)
+                    if expected is None:
+                        self.assertNotIn("open_port", row)
+                        continue
                     self.assertEqual(row.get("open_port"), {"file": OPEN_PINS, **expected})
                     site = f'{OPEN_PINS}:{expected["line"]}:{expected["column"]}'
                     for output in (self.console, self.markdown):

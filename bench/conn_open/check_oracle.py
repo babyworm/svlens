@@ -29,12 +29,18 @@ def verify(binary):
         assert {p for p in pins if not pins[p]} == case["open"].keys()
         for pin, site in case["open"].items():
             instance, name = pin.split(".")
+            if site is None:
+                # Token pasting has no single source spelling for "busy".
+                assert pin == "u_pasted.busy" and "`JOIN_PIN(bu)" in lines[63]
+                continue
             line = lines[site["line"] - 1]
             offset = site["column"] - 1
             if site["kind"] == "explicit_open":
-                assert line[offset - 1:].replace(" ", "").startswith(f".{name}()")
+                assert (line[offset - 1:].replace(" ", "").startswith(f".{name}()")
+                        or (line[:offset].endswith("`OPEN_ARG(") and line[offset:].startswith(name + ")")))
             elif site["kind"] == "omitted":
-                assert line[offset:].startswith(instance + "(")
+                assert (line[offset:].startswith(instance + "(")
+                        or (line[:offset].endswith("`OMIT_PINS(") and line[offset:].startswith(instance + ")")))
             else:
                 assert site["kind"] == "empty_positional"
                 assert line[offset] in ",)" and line[:offset].rstrip().endswith(("(", ","))

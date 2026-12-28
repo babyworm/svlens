@@ -135,7 +135,10 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   port identifier in `.name()` for `explicit_open`, the comma or closing
   parenthesis ending an empty slot for `empty_positional`, or the instance
   name for `omitted`. An empty argument list omits all ports. The field
-  requires both syntax evidence and a source location. The main issue
+  requires both syntax evidence and a source location. For macro expansions,
+  the position identifies the token as written in the definition or in
+  an argument. A pasted name with no single source spelling has no
+  `open_port` field. Its warning still appears. The main issue
   location still identifies the declaration. An explicit open can be
   intentional or unfinished, so all three kinds retain the warning.
   The field also appears on waived findings and does not affect diff matching.

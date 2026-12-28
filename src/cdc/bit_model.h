@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace slang::ast {
@@ -86,6 +87,10 @@ public:
     explicit BitModel(slang::ast::Compilation& compilation);
     using ScalarLevels = std::unordered_map<const slang::ast::ValueSymbol*, bool>;
     BitModel(slang::ast::Compilation& compilation, const ScalarLevels& levels);
+    // Record case matches before priority masks the later items. The caller
+    // owns the set and keeps it alive for the lifetime of this model.
+    using CaseMatches = std::unordered_set<Bit>;
+    BitModel(slang::ast::Compilation& compilation, CaseMatches& matches);
     // Bind selected primary input bits before any dependent logic is built.
     void bindInputBits(const std::map<std::string, bool>& cases, std::vector<std::string>& names);
     ~BitModel();

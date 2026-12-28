@@ -1,13 +1,14 @@
 """Check post-synchronizer bit paths and pre-synchronizer logic via the CDC CLI."""
+import csv
 import hashlib
 import itertools
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 
@@ -918,6 +919,76 @@ assign q=b2|c2|x2;
         self.assertEqual([c["category"] for c in self.run_cdc(case)], ["INFO", "INFO"])
         self.assertEqual([c["rule"] for c in self.run_cdc(case, extended=False)],
                          ["Ac_cdc01", "Ac_cdc01"])
+
+    def test_csr_read_lanes_have_independent_address_labels(self):
+        root = Path(__file__).resolve().parents[1] / "bench/cdc_structural/reconvergence"
+        with (root / "csr_pair.csv").open() as labels:
+            cases = list(csv.DictReader(labels))
+        self.assertEqual([(int(x["pair"]), int(x["merge"])) for x in cases],
+                         list(itertools.product(range(4), range(2))))
+        for label in cases:
+            joined = bool(int(label["expected_join"]))
+            for extra in ([], ["--extended-checks"]):
+                with self.subTest(label=label, flags=extra), tempfile.TemporaryDirectory() as out:
+                    cmd = [BINARY, "cdc", "--top", "dut", root / "csr_pair.sv",
+                           "-G", "PAIR=" + label["pair"], "-G", "MERGE=" + label["merge"],
+                           "--strict", "--format", "json", "-q", "-o", out, *extra]
+                    proc = subprocess.run(cmd, capture_output=True, check=False, text=True, timeout=30)
+                    self.assertIn(proc.returncode, range(255), proc.stderr)
+                    rows = json.loads(Path(out, "cdc_report.json").read_text())["crossings"]
+                    self.assertCountEqual([(r["source"], r["dest"]) for r in rows],
+                                          [("dut.tx_a", "dut.meta_a"), ("dut.tx_b", "dut.meta_b")])
+                    for row in rows:
+                        expected = ("Ac_cdc03", "CAUTION") if joined else ("Ac_cdc01", "INFO")
+                        self.assertEqual((row["rule"], row["category"]), expected)
+                        self.assertEqual(row["sync_type"], "two_ff")
+                        self.assertEqual("join=dut.rdata[0]" in row["rationale"], joined)
+                    self.assertEqual(proc.returncode, 2 if joined else 0)
+
+    def test_csr_exclusion_requires_independent_exact_decode_and_no_later_join(self):
+        base = """
+wire [2:0] addr = {d,e,sel};
+wire hit0 = addr == 3'b001;
+wire hit1 = addr == 3'b110;
+logic data, word;
+always_comb begin
+    data = '0;
+    unique case (1'b1)
+        hit0: data = a2;
+        hit1: data = b2;
+        default: data = '1;
+    endcase
+end
+always_ff @(posedge clk_b) begin
+    word <= data;
+    q <= word;
+end
+"""
+        for before, after, expected in (
+            ("", "", None),
+            ("q <= word", "q <= word ^ a2", "q"),
+            ("q <= word", "if (b2) q <= word", "q"),
+            ("data = a2", "data = a2 ^ b2", "word"),
+            ("data = b2", "data = b2 ^ delay", "word"),
+            ("{d,e,sel}", "{d,e,a2}", "word"),
+            ("{d,e,sel}", "{d,b2,sel}", "word"),
+            ("{d,e,sel}", "{d,e,delay}", "word"),
+            ("{d,e,sel}", "{d,1'bx,sel}", "word"),
+            ("{d,e,sel}", "{d,e,1'bz}", "word"),
+            ("addr == 3'b110", "addr == 3'b001", "word"),
+            ("addr == 3'b110", "addr[2:1] == 2'b00", "word"),
+            ("word <= data", "if (a2) word <= data", "word"),
+            ("word <= data", "word <= data ^ a2", "word"),
+        ):
+            with self.subTest(after=after):
+                body = base.replace(before, after)
+                if "delay" in after:
+                    body += "always_ff @(posedge clk_b) delay <= a2;"
+                rows = self.run_cdc(self.pair(body))
+                self.assertEqual([r["rule"] for r in rows], ["Ac_cdc03" if expected else "Ac_cdc01"] * 2)
+                if expected:
+                    for row in rows:
+                        self.assertIn(f"join=top.{expected}[0]", row["rationale"])
 
     def test_actual_join(self):
         for clock in ("clk_a", "clk_c"):

@@ -1,5 +1,6 @@
 #include "bit_model.h"
 #include "sv-cdccheck/sync_verifier.h"
+#include "slang/ast/Scope.h"
 #include "slang/ast/symbols/ValueSymbol.h"
 #include "slang/ast/types/Type.h"
 
@@ -9,6 +10,7 @@
 #include <set>
 #include <span>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 
 namespace sv_cdccheck {
@@ -64,6 +66,163 @@ struct Arrival {
     std::string_view op;
     bool control;
     Capture capture;
+    const FFNode* from = nullptr;
+    Capture previous{};
+};
+
+// Each path from either register to this D input must pass through a
+// positive case match. Priority alone cannot separate overlapping decodes.
+struct CaseRead {
+    const BitGraph& graph;
+    const BitModel::CaseMatches& matches;
+    const slang::ast::ValueSymbol* left;
+    const slang::ast::ValueSymbol* right;
+
+    struct Reads {
+        unsigned sources = 0;
+        unsigned unguarded = 0;
+    };
+    std::unordered_map<Bit, Reads> seen{};
+    std::set<Bit> a{}, b{};
+    bool unknown = false;
+
+    void guard(Bit when, Reads& data, const Reads& control) {
+        if (!matches.contains(when))
+            return;
+        if (control.sources)
+            unknown = true;
+        if (data.unguarded & 1)
+            a.insert(when);
+        if (data.unguarded & 2)
+            b.insert(when);
+        data.unguarded = 0;
+    }
+
+    Reads read(Bit value, size_t depth = 0) {
+        using Kind = BitGraph::Kind;
+        if (unknown || BitGraph::isConstant(value))
+            return {};
+        if (depth > 1536 || seen.size() >= 65536) {
+            unknown = true;
+            return {};
+        }
+        const auto [it, fresh] = seen.try_emplace(value >> 1);
+        auto& result = it->second;
+        if (!fresh)
+            return result;
+        const auto& node = graph.node(value);
+        if (BitGraph::isLeaf(node)) {
+            if (node.kind == Kind::Register) {
+                const auto* symbol = graph.leafOf(value).symbol;
+                result.sources = result.unguarded = symbol == left ? 1u : symbol == right ? 2u : 0u;
+            } else if (node.kind != Kind::Input) {
+                unknown = true;
+            }
+            return result;
+        }
+        const bool mux = node.kind == Kind::Mux;
+        auto yes = read(mux ? node.b : node.a, depth + 1);
+        auto no = read(mux ? node.c : node.b, depth + 1);
+        if (mux) {
+            const auto control = read(node.a, depth + 1);
+            if (control.sources)
+                unknown = true;
+            guard(node.a, yes, control);
+            guard(BitGraph::invert(node.a), no, control);
+        } else if (node.kind == Kind::And) {
+            // A mux with a constant arm folds to an AND, possibly inverted.
+            guard(node.a, no, yes);
+            guard(node.b, yes, no);
+        }
+        result = {yes.sources | no.sources, yes.unguarded | no.unguarded};
+        return result;
+    }
+
+    // An asserted conjunction implies each component. Even on a wide bus,
+    // one opposite literal proves that two addresses cannot match together.
+    std::set<Bit> terms(Bit root) const {
+        Word work{root};
+        std::set<Bit> found;
+        for (size_t i = 0; i < work.size() && i < 256; ++i) {
+            const auto bit = work[i];
+            const auto& node = graph.node(bit);
+            if (!found.insert(bit).second || (bit & 1) || node.kind != BitGraph::Kind::And)
+                continue;
+            work.push_back(node.a);
+            work.push_back(node.b);
+        }
+        return found;
+    }
+
+    bool exclusive(Bit root) {
+        const auto data = read(root);
+        if (unknown || data.sources != 3 || data.unguarded || a.empty() || b.empty() || a.size() * b.size() > 64)
+            return false;
+        for (Bit x : a) {
+            const auto required = terms(x);
+            for (Bit y : b)
+                if (std::ranges::none_of(terms(y), [&](Bit bit) { return required.contains(BitGraph::invert(bit)); }))
+                    return false;
+        }
+        return true;
+    }
+};
+
+struct ReadSelections {
+    BitModel::CaseMatches matches;
+    std::optional<BitModel> model;
+    size_t remaining = 1024;
+    std::map<std::tuple<const FFNode*, size_t, size_t>, uint64_t> proven;
+
+    static uint64_t mask(Bits bits) {
+        if (bits.lo < 0 || bits.hi > 64 || bits.hi <= bits.lo)
+            return 0;
+        return (~uint64_t{0} >> (64 - (bits.hi - bits.lo))) << bits.lo;
+    }
+
+    bool excludes(const Arrival& a, const Arrival& b, const FFNode* sink, Bits bits) {
+        if (a.index == b.index || !a.from || !b.from || a.control || b.control || !mask(bits))
+            return false;
+        const auto [i, j] = std::minmax(a.index, b.index);
+        if (a.from == b.from) {
+            // Both walks continued through the very same captured bit. A
+            // later independent path or another lane must still be compared.
+            if (!a.previous.sameLanes(b.previous, bits))
+                return false;
+            const auto lane = a.previous.offset;
+            const auto carried =
+                mask(a.previous.positional ? Bits{bits.lo + lane, bits.hi + lane} : Bits{lane, lane + 1});
+            const auto it = proven.find({a.from, i, j});
+            if (!carried || it == proven.end() || (it->second & carried) != carried)
+                return false;
+        } else {
+            if (!sink || !sink->variable || !sink->parts.empty() || sink->width > 64 || !a.from->variable ||
+                !b.from->variable || a.from->variable == b.from->variable || !remaining ||
+                (!a.op.empty() && a.op != "?:") || (!b.op.empty() && b.op != "?:"))
+                return false;
+            try {
+                if (!model)
+                    model.emplace(sink->variable->getParentScope()->getCompilation(), matches);
+                const auto word = model->value(*sink->variable);
+                if (bits.hi > int(word.size()) || word.size() != size_t(sink->width))
+                    return false;
+                for (int k = bits.lo; k < bits.hi; ++k) {
+                    if (!remaining || model->graph.node(word[k]).kind != BitGraph::Kind::Register)
+                        return false;
+                    --remaining;
+                    CaseRead proof{model->graph, matches, a.from->variable, b.from->variable};
+                    if (!proof.exclusive(model->next(word[k])))
+                        return false;
+                }
+            } catch (const BitGraph::TooLarge&) {
+                remaining = 0;
+                return false;
+            }
+        }
+        if (sink)
+            proven[{sink, i, j}] |= mask(bits);
+        return true;
+    }
 };
 
 struct Stage {
@@ -147,9 +306,17 @@ void visitBits(Arrivals& seen, Bits bits, Arrival arrival, auto&& fresh, auto&& 
             if (end < it->second.hi)
                 seen.emplace_hint(std::next(it), end, Segment{it->second.hi, it->second.paths});
             it->second.hi = end;
-            for (const auto& path : it->second.paths) {
+            for (auto& path : it->second.paths) {
                 if (path.index != arrival.index || path.depth != arrival.depth)
                     join(path, arrival, Bits{bits.lo, end});
+                // A later comparison must not use one witness as proof for
+                // a second route of this arrival.
+                if (path.index == arrival.index) {
+                    if (path.from != arrival.from || arrival.control)
+                        path.from = nullptr;
+                    else if (!path.previous.sameLanes(arrival.previous, {bits.lo, end}))
+                        path.previous = {-1, false};
+                }
             }
             if (std::ranges::none_of(it->second.paths,
                                      [&](const Arrival& path) { return path.index == arrival.index; })) {
@@ -405,7 +572,8 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
         }
     }
 
-    auto reportJoin = [&](Arrival a, Arrival b, const std::string& sink, Bits bits) {
+    ReadSelections selections;
+    auto reportJoin = [&](Arrival a, Arrival b, const std::string& sink, Bits bits, const FFNode* next = nullptr) {
         if (joined[a.index] && joined[b.index])
             return;
         if (crossings_[a.index].dest_signal > crossings_[b.index].dest_signal)
@@ -455,6 +623,8 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
             if (source.twisted_ring || isGrayCounter(source) || grayRingSize(source))
                 return;
         }
+        if (left.source_signal != right.source_signal && selections.excludes(a, b, next, bits))
+            return;
         std::string op(a.op.empty() ? b.op : a.op);
         if (op.empty())
             op = a.control || b.control ? "control" : "data";
@@ -542,12 +712,12 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
             }
             const auto lanes = capture.through(bits, route);
             visitBits(
-                prior, reached, {index, depth, op, route.control, lanes},
+                prior, reached, {index, depth, op, route.control, lanes, ff, Capture{}.through(bits, route)},
                 [&](Bits fresh) {
                     if (next)
                         enter(*next, fresh, index, depth + 1, lanes);
                 },
-                [&](Arrival a, Arrival b, Bits overlap) { reportJoin(a, b, sink, overlap); });
+                [&](Arrival a, Arrival b, Bits overlap) { reportJoin(a, b, sink, overlap, next); });
         };
         if (auto port = outputs_.find(ff); port != outputs_.end()) {
             for (const auto* route : port->second) {

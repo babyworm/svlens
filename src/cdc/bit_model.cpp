@@ -399,6 +399,7 @@ struct BitModel::Impl {
 
     const Bindings* bindings;
     Word* requiredTrue = nullptr;
+    CaseMatches* caseMatches = nullptr;
 
     Impl(Compilation& compilation, BitGraph& graph, const Bindings* bindings = nullptr)
         : g(graph), constants(ASTContext(compilation.getRoot(), LookupLocation::max)), bindings(bindings) {
@@ -1098,6 +1099,10 @@ struct BitModel::Impl {
                     when = g.either(when, matches(c.expr, subject, *e, x, z, &env));
                 arms.emplace_back(when, item.stmt);
             }
+            if (caseMatches && !z && c.defaultCase && arms.size() >= 2 && arms.size() <= 1024)
+                for (const auto& arm : arms)
+                    if (!BitGraph::isConstant(arm.first))
+                        caseMatches->insert(arm.first);
             return branch(std::move(arms), c.defaultCase, env, c.check != UniquePriorityCheck::None);
         }
         case StatementKind::ForLoop: {
@@ -2563,6 +2568,10 @@ struct BitModel::Impl {
 };
 
 BitModel::BitModel(Compilation& compilation) : impl_(std::make_unique<Impl>(compilation, graph)) {}
+
+BitModel::BitModel(Compilation& compilation, CaseMatches& matches) : BitModel(compilation) {
+    impl_->caseMatches = &matches;
+}
 
 BitModel::BitModel(Compilation& compilation, const ScalarLevels& levels) : BitModel(compilation) {
     // Bind a constrained pin before following its driver. Other consumers

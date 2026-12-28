@@ -587,7 +587,18 @@ def _review_advice(kind: str, row: dict) -> str:
             "Review capture enables and verify the transfer protocol in RTL.")
 
 
-def _review_evidence(row: dict, limit: int) -> dict:
+def _review_location(site: dict, paths: PathMapper) -> dict | None:
+    location = _physical_location(site, paths)
+    if not location:
+        return None
+    region = location["region"]
+    result = {"file": location["artifactLocation"]["uri"], "line": region["startLine"]}
+    if "startColumn" in region:
+        result["column"] = region["startColumn"]
+    return result
+
+
+def _review_evidence(row: dict, limit: int, paths: PathMapper | None = None) -> dict:
     # Keep both ends of a witness, especially the failure edge. Offsets inside
     # this excerpt are not cycle numbers. The JSON pointer locates the full row.
     result = {}
@@ -595,6 +606,16 @@ def _review_evidence(row: dict, limit: int) -> dict:
         if key in ("file", "line", "column", "source_file", "source_line", "source_column",
                    "dest_file", "dest_line", "dest_column", "id", "category", "rule"):
             continue
+        if paths is not None and key in ("source_writes", "dest_writes"):
+            if not isinstance(value, list) or not all(isinstance(site, dict) for site in value):
+                raise ValueError(f"invalid CDC {key}")
+            # Keep the first and last usable sites, even when the first
+            # assignment in the original report is outside this checkout.
+            outside = paths.outside
+            mapped = [_review_location(site, paths) for site in value]
+            value = [site for site in mapped if site is not None]
+            if paths.outside > outside:
+                result[key + "_outside"] = paths.outside - outside
         if isinstance(value, dict) and key in ("delivery_check", "progress_check", "return_check", "ready_check",
                                               "accept_check", "liveness", "recovery", "hold_check", "periodic"):
             result[key] = _review_evidence(value, limit)
@@ -602,10 +623,13 @@ def _review_evidence(row: dict, limit: int) -> dict:
                 result[key]["failure_modes"] = {
                     name: _review_evidence(mode, limit) for name, mode in value["failure_modes"].items()
                 }
-        elif isinstance(value, list) and len(value) > limit:
-            first = limit // 2
-            result[key] = value[:first] + value[-(limit - first):]
-            result[key + "_omitted"] = len(value) - limit
+        elif isinstance(value, list):
+            if len(value) > limit:
+                first = limit // 2
+                value = value[:first] + value[-(limit - first):]
+            result[key] = value
+            if len(value) < len(row[key]):
+                result[key + "_omitted"] = len(row[key]) - len(value)
         elif value is not None:
             result[key] = value
     return result
@@ -623,17 +647,14 @@ def _review_detail(paths: PathMapper, item: tuple, limit: int) -> dict:
             if isinstance(row.get(role), dict):
                 sites[role] = row[role]
     for role, site in sites.items():
-        location = _physical_location(site, paths)
+        location = _review_location(site, paths)
         if location:
-            region = location["region"]
-            locations[role] = {"file": location["artifactLocation"]["uri"], "line": region["startLine"]}
-            if "startColumn" in region:
-                locations[role]["column"] = region["startColumn"]
+            locations[role] = location
     collection = "crossings" if kind == "cdc" else "issues"
     detail = {"kind": kind, "id": finding, "key": key, "pointer": f"/{collection}/{index}",
               "level": row["category"] if kind == "cdc" else row["severity"],
               "rule": row["rule"] if kind == "cdc" else _conn_rule(row),
-              "locations": locations, "evidence": _review_evidence(row, limit),
+              "locations": locations, "evidence": _review_evidence(row, limit, paths if kind == "cdc" else None),
               "review": _review_advice(kind, row)}
     if kind == "cdc" and _hold_warning(row):
         detail["review_level"] = "warning"

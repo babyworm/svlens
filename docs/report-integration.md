@@ -55,6 +55,17 @@ can identify a local wire. Compare the conflicting bits in
 `evidence.driver_overlap` with the assignment and output locations in
 `evidence.driver_sites` when present.
 
+For CDC, `locations.source` and `locations.dest` identify the endpoints.
+When available, `evidence.source_writes` and `evidence.dest_writes` list
+possible assignments, including resets. Check the conditions in RTL to
+see which writes can occur on the reported trace. These sites use the
+same [repository-relative paths](#source-paths) as the endpoints.
+The agent keeps the first and last six usable sites per list.
+`source_writes_omitted` counts all source sites missing from the excerpt,
+including sites outside the repository. `source_writes_outside` counts
+that subset. The same counts apply to destination writes. Zero counts
+are omitted. The original CDC JSON retains the full lists.
+
 Read the structural CDC category and `evidence.hold_check.status`
 separately. A `violated` data-hold check gives a counterexample under free
 clocks. Replay a `conditional` counterexample with the reported power-up

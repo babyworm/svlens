@@ -75,6 +75,48 @@ class AgentReviewTests(unittest.TestCase):
         shutil.copy(self.cdc, self.root / "old-cdc.json")
         shutil.copy(self.conn, self.root / "old-conn.json")
 
+    def test_cdc_write_sites_use_the_same_paths_as_declarations_without_mutating_rows(self):
+        run = self.root / "build"
+        source = str(self.root / "rtl" / "src.sv")
+        row = dict(self.row, source_file=source, dest_file="gen/capture.sv",
+                   source_writes=[dict(file=source, line=19, column=6)],
+                   dest_writes=[dict(file="gen/capture.sv", line=30, column=7)])
+        original = json.dumps(row)
+        detail = report_convert._review_detail(PathMapper(self.root, run), ("cdc", 0, row["id"], "key", row), 12)
+        self.assertEqual(json.dumps(row), original)
+        for role, filename, line, col in (("source", "rtl/src.sv", 19, 6), ("dest", "build/gen/capture.sv", 30, 7)):
+            self.assertEqual(detail["locations"][role]["file"], filename)
+            self.assertEqual(detail["evidence"][role + "_writes"], [dict(file=filename, line=line, column=col)])
+        self.baseline([self.row])
+        self.write([row], [])
+        self.assertEqual(self.compare()["counts"]["unchanged"], 1)
+
+    def test_agent_filters_external_writes_before_clipping_each_endpoint(self):
+        outside = dict(file=str(self.root.parent / "vendor.sv"), line=7)
+        sites = [dict(file="a.sv", line=n) for n in range(1, 15)]
+        self.write([dict(self.row, source_writes=[outside, *sites, outside], dest_writes=[outside])], [])
+        code, out, err = run_main("--format", "agent", "--cdc", self.cdc, "--repo-root", self.root,
+                                  "--svlens-cwd", self.root / "rtl", "--finding", self.row["id"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("3 finding location(s) are outside --repo-root", err)
+        self.assertNotIn("vendor.sv", out)
+        finding, = json.loads(out)["findings"]
+        evidence = finding["evidence"]
+        self.assertEqual(evidence["source_writes"], [
+            dict(file="rtl/a.sv", line=n) for n in (*range(1, 7), *range(9, 15))
+        ])
+        self.assertEqual((evidence["source_writes_omitted"], evidence["source_writes_outside"]), (4, 2))
+        self.assertEqual(evidence["dest_writes"], [])
+        self.assertEqual((evidence["dest_writes_omitted"], evidence["dest_writes_outside"]), (1, 1))
+        self.assertEqual(self.run_agent("--match", finding["key"], "--svlens-cwd", self.root / "rtl")["findings"],
+                         [finding])
+
+    def test_invalid_write_site_collections_cannot_pass_through_as_raw_paths(self):
+        for sites in ("/outside/path.sv", [None], {"file": "/outside/path.sv"}):
+            with self.subTest(sites=sites):
+                self.write([dict(self.row, dest_writes=sites)], [])
+                self.run_agent("--finding", self.row["id"], error=True)
+
     def test_changes_follow_hold_proof_and_keep_the_previous_key(self):
         early = dict(self.row, rule="Ac_cdc15", sync_type="mux_sync", hold_check={"status": "violated"})
         self.baseline([early], [self.issue])

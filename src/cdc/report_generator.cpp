@@ -4,6 +4,7 @@
 #include "cdc_html_template.h"
 #include "clock_rules.h"
 #include "hold_waveform.h"
+#include "logic_paths.h"
 #include "port_input_groups.h"
 #include <slang/ast/Expression.h>
 #include <slang/ast/symbols/BlockSymbols.h>
@@ -2336,6 +2337,27 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
         out << '}';
     }
     out << "],\"edges\":[";
+    const auto* paths = result.logic_paths.get();
+    // Retain the shared path fragments reachable from displayed edges. A
+    // positive ID names a step, a negative ID concatenates two fragments.
+    std::vector<LogicPaths::Id> used, pairs;
+    std::vector<int32_t> steps(paths ? paths->steps.size() : 0), joins(paths ? paths->joins.size() : 0);
+    auto reference = [&](LogicPaths::Id id) {
+        if (id & LogicPaths::branch) {
+            auto& ref = joins[id ^ LogicPaths::branch];
+            if (!ref) {
+                pairs.push_back(id ^ LogicPaths::branch);
+                ref = -int32_t(pairs.size());
+            }
+            return ref;
+        }
+        auto& ref = steps[id - 1];
+        if (!ref) {
+            used.push_back(id - 1);
+            ref = int32_t(used.size());
+        }
+        return ref;
+    };
     bool first = true;
     for (const auto& edge : result.edges) {
         const auto src = index.find(edge.source), dst = index.find(edge.dest);
@@ -2344,11 +2366,52 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
         if (!first)
             out << ',';
         first = false;
-        const int flags =
-            edge.control_only | (edge.has_comb_logic << 1) | (edge.mux_select << 2) | (edge.reconvergent << 3);
-        out << '[' << src->second << ',' << dst->second << ',' << flags << ']';
+        int flags = edge.control_only | (edge.has_comb_logic << 1) | (edge.mux_select << 2) | (edge.reconvergent << 3);
+        // A mux select can be buried behind a data-looking RHS net.
+        if (std::ranges::any_of(edge.bit_routes, &BitRoute::control))
+            flags |= std::ranges::all_of(edge.bit_routes, &BitRoute::control) ? 16 : 32;
+        if (paths && paths->incomplete.contains(edge.dest->hier_path))
+            flags |= 64;
+        out << '[' << src->second << ',' << dst->second << ',' << flags;
+        if (paths && edge.display_path)
+            out << ',' << reference(edge.display_path);
+        out << ']';
     }
-    out << "]}";
+    out << ']';
+    if (paths) {
+        out << ",\"joins\":[";
+        // Referencing a child may grow pairs. Use indices instead of recursion.
+        for (size_t i = 0; i < pairs.size(); ++i) {
+            const auto [a, b] = paths->joins[pairs[i]];
+            if (i)
+                out << ',';
+            out << reference(a) << ',' << reference(b);
+        }
+        out << ']';
+        out << ",\"steps\":[";
+        for (size_t i = 0; i < used.size(); ++i) {
+            const auto& step = paths->steps[used[i]];
+            if (i)
+                out << ',';
+            out << "{\"name\":\"" << ReportGenerator::jsonEscape(step.name) << "\",\"op\":\""
+                << ReportGenerator::jsonEscape(step.op) << '"';
+            if (step.control)
+                out << ",\"control\":true";
+            if (const auto* sm = result.sourceManager; sm && step.location.valid()) {
+                const std::string file(sm->getFileName(step.location));
+                if (!file.empty()) {
+                    field("file", commoncli::reportPath(file));
+                    out << ",\"line\":" << sm->getLineNumber(step.location)
+                        << ",\"column\":" << sm->getColumnNumber(step.location);
+                    if (rtl)
+                        rtl->add(step.location);
+                }
+            }
+            out << '}';
+        }
+        out << "],\"path_limited\":" << (paths->limited ? "true" : "false");
+    }
+    out << '}';
 }
 
 bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, const std::string& top_module,

@@ -1,4 +1,5 @@
 #include "instance_members.h"
+#include "logic_paths.h"
 #include "PackedOperands.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/connectivity.h"
@@ -811,6 +812,7 @@ ScalarPath compose(ScalarPath a, ScalarPath b) {
 // write in a combinational always block, a net declaration assignment, a
 // child instance's output port, or a flop written in a generate block.
 struct Driver {
+    slang::SourceLocation binding;
     ScalarPath scalar = ScalarPath::Unknown;
     BitRange target;          // the bits of the net it drives
     int64_t base = 0;         // a flop: the bit of the net where the row starts that an index picks
@@ -1160,6 +1162,7 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                         addDriver(lhs, 0, part, facts);
                 } else if (port.internalSymbol && slang::ast::ValueSymbol::isKind(port.internalSymbol->kind)) {
                     source.port = &port.internalSymbol->as<slang::ast::ValueSymbol>();
+                    source.binding = lhs.sourceRange.start();
                     source.scalar = scalarPath(lhs);
                     addDriver(lhs, 0, source, facts);
                 }
@@ -1314,6 +1317,7 @@ struct Origin {
     bool inactive = false;
     bool logic = false, guard = false; // as in Projection
     std::string_view operation;
+    LogicPaths::Id path = 0;
 };
 
 // Keep the regular graph intact while resolving bit routes. Removing a
@@ -2147,6 +2151,7 @@ struct Feed {
     // Only completed entries in the bit-tracing memo can lend their
     // storage. They are immutable and live until the walk finishes.
     const std::vector<Origin>* shared = nullptr;
+    LogicPaths::Id suffix = 0;
     const std::vector<Origin>& routes() const { return shared ? *shared : origins; }
 };
 
@@ -2180,6 +2185,8 @@ void coalesce(Feed& feed) {
             auto& prior = paths[count - 1];
             prior.repeated = true;
             prior.logic |= origin.logic;
+            if (prior.path == LogicPaths::missing)
+                prior.path = origin.path;
             // Equal routes can reach both a guard and an index. Preserve
             // mux evidence and choose a stable witness across sort orders.
             auto rank = [](std::string_view op) { return std::tuple{op != "if" && op != "?:", op.empty(), op}; };
@@ -2191,7 +2198,17 @@ void coalesce(Feed& feed) {
     paths.resize(count);
 }
 
-void project(Feed& into, const Feed& from, BitRange input, const Projection& via, bool soleCachedInput = false) {
+// An inversion preserves lane identity in the bit model. Keep its display
+// label separate from the operations that qualify synchronization rules.
+std::string_view displayOperation(const slang::ast::Expression& expr, const Projection& via) {
+    if (!via.operation.empty() || !via.logic)
+        return via.operation;
+    const auto* unary = expr.unwrapImplicitConversions().as_if<slang::ast::UnaryExpression>();
+    return unary && unary->op == slang::ast::UnaryOperator::BitwiseNot ? "~" : "logic";
+}
+
+void project(Feed& into, const Feed& from, BitRange input, const Projection& via, bool soleCachedInput,
+             LogicPaths* paths, LogicPaths::Id hop) {
     assert(!into.shared);
     into.incomplete |= from.incomplete;
     into.logic |= from.logic;
@@ -2207,6 +2224,7 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         into.incomplete = true;
         return;
     }
+    const auto suffix = paths ? paths->join(from.suffix, hop) : 0;
     // A sole, unmodified input can reuse even a large mux cone.
     // Partial overlaps and shifts still need per-origin projection.
     if (soleCachedInput && into.origins.empty() && via.positional && !via.control && !via.inactive &&
@@ -2214,6 +2232,7 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
             return !o.output.empty() && input.lo <= o.output.lo && o.output.hi <= input.hi;
         })) {
         into.shared = &routes;
+        into.suffix = suffix;
         return;
     }
     if (into.origins.empty())
@@ -2232,6 +2251,8 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         origin.guard |= via.guard;
         if (!via.operation.empty())
             origin.operation = via.operation;
+        if (paths && origin.ff && !origin.inactive)
+            origin.path = paths->join(origin.path, suffix);
         into.origins.push_back(origin);
     }
 }
@@ -2282,6 +2303,7 @@ struct ExtendedWalk {
     // structural port summary stay behind --extended-checks
     // (see reportPorts).
     bool report_output_boundaries = false;
+    LogicPaths* paths = nullptr;
     std::set<std::string> incomplete;
     std::unordered_set<size_t> masked, unmapped;
     WalkMemo memo;
@@ -2672,11 +2694,14 @@ private:
         SignalBits signal;
         bool logic = false;
         Projection via;
+        slang::SourceLocation site;
+        std::string_view transfer;
     };
 
     // A signal being resolved: what it found so far and what is left.
     struct Task {
         std::string key;
+        std::string name;
         Feed feed;
         std::vector<Pending> pending;
         size_t next = 0;
@@ -2736,12 +2761,21 @@ private:
             into.ambiguous_driver = cached.ambiguous_driver;
             into.undriven = cached.undriven;
             into.shared = &cached.routes();
+            into.suffix = cached.suffix;
             return;
         }
         const auto& parent = stack.back();
         const auto& step = parent.pending[parent.next - 1];
         into.scalar = parent.pending.size() == 1 ? compose(into.scalar, cached.scalar) : ScalarPath::Unknown;
-        project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1);
+        auto* paths = g_extended->paths;
+        LogicPaths::Id hop = 0;
+        if (paths && !step.via.inactive && !cached.routes().empty()) {
+            auto op = step.transfer.empty() ? step.via.operation : step.transfer;
+            if (op.empty() && (step.logic || step.via.logic))
+                op = "logic";
+            hop = parent.name.empty() ? LogicPaths::missing : paths->step(parent.name, op, step.site, step.via.control);
+        }
+        project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1, paths, hop);
     }
 
     Feed resolve(const InstanceFrame& frame, const SignalBits& signal) {
@@ -2870,7 +2904,10 @@ private:
                        return d.flop_path.empty() && d.shared == shared;
                    });
         };
-        auto* flop = flopAt(output_map_, frame.path + declared->second + "." + std::string(symbol.name), &symbol);
+        auto signalName = frame.path + declared->second + "." + std::string(symbol.name);
+        auto* flop = flopAt(output_map_, signalName, &symbol);
+        if (tracing() && g_extended->paths)
+            task.name = std::move(signalName);
         // Two always blocks can write one register, the second of them only a part of it.
         const bool partly =
             flop && drivers != facts.drivers.end() && std::ranges::any_of(drivers->second, [&](const Driver& d) {
@@ -2944,7 +2981,8 @@ private:
                     task.feed.scalar = scalarPath(connection);
                 task.feed.logic |= !isWholeSignal(connection);
                 routeReads(connection, bits, {bits, true}, [&](SignalBits read, Projection via) {
-                    task.pending.push_back({frame.parent, std::move(read), false, via});
+                    task.pending.push_back({frame.parent, std::move(read), false, via, connection.sourceRange.start(),
+                                            via.operation.empty() ? "input port" : via.operation});
                 });
                 return;
             }
@@ -3020,22 +3058,32 @@ private:
                     if (!direct.empty()) {
                         SignalBits inner{driver->port, {}, direct};
                         inner.below = driver->both_ways;
-                        task.pending.push_back({&child, std::move(inner), logic, {target, driver->exact}});
+                        task.pending.push_back(
+                            {&child, std::move(inner), logic, {target, driver->exact}, driver->binding, "output port"});
                     }
                     if (value_bits.hi > width && width > 0 && type.isSigned() && !driver->both_ways) {
                         auto extension = target;
                         if (driver->exact)
                             extension.lo += std::max<int64_t>(0, width - value_bits.lo);
-                        task.pending.push_back(
-                            {&child, SignalBits{driver->port, {}, {width - 1, width}}, logic, {extension, false}});
+                        task.pending.push_back({&child,
+                                                SignalBits{driver->port, {}, {width - 1, width}},
+                                                logic,
+                                                {extension, false},
+                                                driver->binding,
+                                                "output port"});
                     }
                     continue;
                 }
                 if (tracing()) {
                     const bool disabled = write_ && write_->excluded(from, *driver, drivers->second);
+                    auto* expression = driver->value;
                     auto push = [&](SignalBits read, Projection via) {
                         via.inactive |= disabled;
-                        task.pending.push_back({&from, std::move(read), logic, via});
+                        const auto op = expression == driver->value         ? displayOperation(*expression, via)
+                                        : expression == driver->target_expr ? "index"
+                                                                            : "if";
+                        task.pending.push_back(
+                            {&from, std::move(read), logic, via, expression->sourceRange.start(), op});
                     };
                     const auto target = intersect(bits, driver->target);
                     const auto* selected = write_ && from.path == write_->root.path && !driver->block && !driver->logic
@@ -3059,9 +3107,12 @@ private:
                                    });
                     } else
                         routeReads(*driver->value, value_bits, {target, driver->exact}, push);
-                    for (const auto* guard : driver->guards)
+                    for (const auto* guard : driver->guards) {
+                        expression = guard;
                         routeReads(*guard, {}, {target, false, true, "if"}, push);
+                    }
                     if (driver->target_expr) {
+                        expression = driver->target_expr;
                         std::vector<SignalBits> indices;
                         collectIndexReads(*driver->target_expr, indices);
                         for (auto& index : indices)
@@ -3177,6 +3228,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     // By an index that comes from a register or a port, or by the counter of a loop that writes the
     // same bits in each pass. `y[i] <= s[i]` picks nothing.
     bool picked = false;
+    const slang::ast::Expression* condition = nullptr;
     auto resolve = [&](const SignalBits& signal, Projection via) {
         const auto from = walk.trace(*g_instance_frame, signal);
         picked |= via.control && via.operation == "index" &&
@@ -3184,7 +3236,14 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
                    std::ranges::any_of(from.routes(), [](const Origin& o) { return o.port || !o.ff->temporary; }));
         if (dest->scalar_load && assign.value && locals.empty())
             feed.scalar = compose(scalarPath(*assign.value), from.scalar);
-        project(feed, from, signal.bits, via);
+        auto* paths = g_extended->paths;
+        LogicPaths::Id hop = 0;
+        if (paths && !via.inactive && !from.routes().empty()) {
+            const auto op = condition ? "if" : displayOperation(*assign.value, via);
+            const auto* site = condition ? condition : assign.target;
+            hop = paths->step(dest->hier_path, op, site->sourceRange.start(), via.control);
+        }
+        project(feed, from, signal.bits, via, false, paths, hop);
         // With more names than this one, a part of its trace that is missing can be data of the same bits.
         if (from.incomplete && dest->fanin_signals.size() > 1 && !via.control && !via.inactive)
             feed.undriven.push_back(via.output);
@@ -3278,6 +3337,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             if (reads.size() == 1 && reads[0].signal()->getHierarchicalPath() == dest->reset->declared_path)
                 continue;
         }
+        condition = guard;
         routeReads(*guard, {}, {slice, false, true, "if"}, push);
     }
     if (feed.incomplete)
@@ -3325,6 +3385,8 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             g_extended->unmapped.insert(it->second);
             continue;
         }
+        if (!edge.display_path && origin.path != LogicPaths::missing)
+            edge.display_path = origin.path;
         if (known.emplace(origin.ff, dest, route).second)
             edge.bit_routes.push_back(route);
     }
@@ -3858,8 +3920,9 @@ void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, 
 }
 
 void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, std::vector<CrossingReport>* boundaries,
-                                            std::vector<PortSummary>* ports, const ClockDatabase* clocks) {
-    ExtendedWalk context{ports, clocks, boundaries != nullptr};
+                                            std::vector<PortSummary>* ports, const ClockDatabase* clocks,
+                                            LogicPaths* paths) {
+    ExtendedWalk context{ports, clocks, boundaries != nullptr, paths};
     std::vector<CrossingReport> unused;
     g_extended = &context;
     struct Restore {
@@ -3889,6 +3952,8 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
     std::erase_if(edges_, [](const FFEdge& edge) { return !edge.source; });
     for (auto& edge : edges_)
         edge.bit_mapping_missing = edge.bit_routes.empty();
+    if (paths)
+        paths->incomplete = context.incomplete;
     if (!ports || !boundaries)
         return;
     std::sort(ports->begin(), ports->end(), [](const auto& left, const auto& right) { return left.port < right.port; });

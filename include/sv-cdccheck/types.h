@@ -23,6 +23,8 @@ class ValueSymbol;
 
 namespace sv_cdccheck {
 
+struct LogicPaths;
+
 // ─── Clock edge ───
 enum class Edge { Posedge, Negedge };
 
@@ -458,6 +460,7 @@ struct FFEdge {
     // for reset, protocol qualification or stage-equality assertions.
     enum class ScalarPath { Unknown, Wire, Inverter };
     ScalarPath scalar_path = ScalarPath::Unknown;
+    uint32_t display_path = 0; // representative live route, only for HTML
 };
 
 /// Crossing severity
@@ -845,6 +848,7 @@ struct AnalysisResult {
     std::optional<StructuralSummary> structural;
     std::vector<ClockPhase> unused_clock_phases;
     const slang::ast::InstanceSymbol* top = nullptr;
+    std::shared_ptr<LogicPaths> logic_paths;
 
     [[nodiscard]] int violation_count() const;
     [[nodiscard]] int caution_count() const;

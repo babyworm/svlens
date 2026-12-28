@@ -1,6 +1,7 @@
 #include "CdcRunnerUtils.h"
 #include "cdc/clock_rules.h"
 #include "cdc/delivery.h"
+#include "cdc/logic_paths.h"
 #include "cdc/port_input_groups.h"
 #include "cdc/reset_rules.h"
 #include "cdc/setup_checks.h"
@@ -851,8 +852,11 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     // default mode used to miss it entirely. Other port findings and
     // the structural port summary stay behind --extended-checks, whose
     // reset domain findings would otherwise flood the report.
+    if (opts.writesHtml())
+        result.logic_paths = std::make_shared<sv_cdccheck::LogicPaths>();
     connectivity.analyzeWithRoutes(outputRoutes, &boundaries,
-                                   opts.extendedChecks ? &result.structural.emplace().ports : nullptr, &clockDb);
+                                   opts.extendedChecks ? &result.structural.emplace().ports : nullptr, &clockDb,
+                                   result.logic_paths.get());
     if (!clockDb.sgdc_port_clocks.empty()) {
         std::unordered_set<std::string> used;
         for (const auto& port : result.structural->ports)
@@ -1188,8 +1192,7 @@ bool emitCdcReports(const CdcCliOptions& opts, const sv_cdccheck::AnalysisResult
         return writeFailed(dir / "cdc_report.md");
     if ((opts.format == "json" || all) && !report.generateJSON(dir / "cdc_report.json"))
         return writeFailed(dir / "cdc_report.json");
-    if ((opts.gui || opts.rtlContext || opts.format == "html" || all) &&
-        !report.generateHTML(dir / "cdc_report.html", opts.topModule, opts.gui, opts.rtlContext))
+    if (opts.writesHtml() && !report.generateHTML(dir / "cdc_report.html", opts.topModule, opts.gui, opts.rtlContext))
         return writeFailed(dir / "cdc_report.html");
     if ((opts.format == "sdc" || all) && !report.generateSDC(dir / "cdc_constraints.sdc"))
         return writeFailed(dir / "cdc_constraints.sdc");

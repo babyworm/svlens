@@ -1,5 +1,6 @@
 """Test --gui with a recording desktop opener, without launching a browser."""
 
+import json
 import os
 import subprocess
 import sys
@@ -12,6 +13,42 @@ RTL = Path(__file__).resolve().parents[1] / "bench/agent_review/rtl"
 CONN = "connect_report.html"
 CDC = "cdc_report.html"
 RTL_DATA = '<script id="rtl-data" type="application/json">'
+
+
+class RegisterPaths(unittest.TestCase):
+    def test_live_routes_are_html_only_and_keep_mux_roles_separate(self):
+        top = "cdc_path_logic"
+        rtl = Path(__file__).resolve().parent / "sv" / (top + ".sv")
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [BIN, "cdc", rtl, "--top", top, "-o", ".", "--format"]
+            report = Path(tmp, "cdc_report.json")
+            baseline = None
+            for fmt in ("json", "all"):
+                run = subprocess.run([*cmd, fmt], check=False, cwd=tmp, capture_output=True, timeout=30)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                if fmt == "json":
+                    baseline = report.read_bytes()
+            self.assertEqual(report.read_bytes(), baseline)
+            html = Path(tmp, CDC).read_text()
+        self.assertNotIn(RTL_DATA, html)
+        tag = '<script id="network-data" type="application/json">'
+        net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
+        self.assertFalse(net["path_limited"])
+
+        def route(ref):
+            if ref > 0:
+                step = net["steps"][ref - 1]
+                return [(step["name"].split(".")[-1], step["op"], step.get("control", False))]
+            self.assertLess(ref, 0)
+            offset = (-ref - 1) * 2
+            return route(net["joins"][offset]) + route(net["joins"][offset + 1])
+
+        paths = {net["nodes"][a]["name"]: route(root) for a, _, _, root in net["edges"]}
+        self.assertEqual(paths, {
+            top + ".payload_q": [("forwarded", "", False), ("masked", "&", False),
+                                 ("chosen", "?:", False), ("capture_q", "", False)],
+            top + ".select_q": [("chosen", "?:", True), ("capture_q", "", False)],
+        })
 
 
 @unittest.skipUnless(sys.platform in ("linux", "darwin"), "desktop opener is platform-specific")

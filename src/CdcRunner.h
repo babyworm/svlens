@@ -30,6 +30,7 @@ struct CdcCliOptions {
     bool groupBySource = false;
     bool gui = false;
     bool rtlContext = false;
+    bool writesHtml() const { return gui || rtlContext || format == "html" || format == "all"; }
     bool quiet = false;
     bool verbose = false;
     bool ignoreGated = false;

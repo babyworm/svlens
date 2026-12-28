@@ -1,0 +1,7 @@
+current_design usb_startup
+clock -name usb_clk -domain USB -period 20.833333
+clock -name sys_clk -domain SYS -period 41.666666
+reset -name usb_reset_n -value 0 -async
+reset -name sys_reset_n -value 0 -async
+set_case_analysis -name usb_run -value 1
+set_case_analysis -name sys_run -value 1

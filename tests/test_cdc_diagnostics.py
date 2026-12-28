@@ -121,6 +121,25 @@ class Diagnostics(unittest.TestCase):
                 self.assertIn(reason, proc.stderr + proc.stdout)
                 self.assertIn("staged_word", proc.stderr + proc.stdout)
 
+    def test_conflicting_contract_signals_keep_their_yaml_sites(self):
+        bench = ROOT / "bench/agent_review"
+        cases = (("reset", "rst_n", "dst", "dest_clock"),
+                 ("received", "result", "msg", "sent"),
+                 ("dest_clock", "dst", "src", "source_clock"),
+                 ("sent", "msg", "allow", "received"),
+                 ("progress_allow", "allow", "src", "source_clock"))
+        for key, old, new, related in cases:
+            with self.subTest(key=key):
+                bad = (bench / "source.yaml").read_text().replace(f"{key}: {old}", f"{key}: {new}")
+                (self.work / "check.yaml").write_text(bad)
+                cmd = [BIN, "cdc", bench / "rtl/birch.sv", "--top", "birch", "--sgdc", bench / "receiver.sgdc",
+                       "--extended-checks", "--data-delivery", "check.yaml", "--format", "json", "-o", "out"]
+                proc = subprocess.run(cmd, cwd=self.work, text=True, capture_output=True, timeout=30)
+                self.assertIn(proc.returncode, range(255), proc.stderr)
+                for field in (key, related):
+                    line = next(i for i, text in enumerate(bad.splitlines(), 1) if f"{field}:" in text)
+                    self.assertIn(f"{field} at check.yaml:{line}", proc.stderr)
+
     def test_contract_mismatch_points_to_the_triggering_edge(self):
         proc, rows = self.staged("--data-delivery", STAGED.parent / "delivery.yaml", period=2, code=2)
         check, = [r["delivery_check"] for r in rows if r["rule"] == "Data_delivery"]

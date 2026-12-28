@@ -15,7 +15,7 @@ using Property = DeliveryCheck::Property;
 
 struct Unsupported {
     std::string reason;
-    std::string signal = {};
+    std::string signal = {}, other = {};
 };
 
 // A transaction monitor over the actual FF equations. Inputs may change at
@@ -220,7 +220,9 @@ class DeliverySearch {
         dest_ = scalar(report_.dest_clock, true);
         reset_ = scalar(report_.reset, true);
         if (source_ == dest_ || source_ == reset_ || dest_ == reset_)
-            throw Unsupported{"The two clocks and reset must be distinct inputs."};
+            throw Unsupported{"The two clocks and reset must be distinct inputs.",
+                              source_ == dest_ ? report_.source_clock : report_.reset,
+                              source_ == reset_ ? report_.source_clock : report_.dest_clock};
         // Resolve aliases in the original graph. In particular, a second
         // reset must not be allowed to pulse between two active transfers.
         resets_.emplace(reset_, report_.reset_active);
@@ -284,7 +286,8 @@ class DeliverySearch {
         } else {
             const auto pin = scalar(report_.progress_allow, true);
             if (resets_.contains(pin) || pin == source_ || pin == dest_)
-                throw Unsupported{"Progress permission must be a primary input distinct from clocks and resets."};
+                throw Unsupported{"Progress permission must be a primary input distinct from clocks and resets.",
+                                  report_.progress_allow};
             const Fn allow = function(pin);
             // Track the oldest continuously permitted offer. Another accept
             // cannot postpone its deadline. Dropping permission cancels it.
@@ -310,10 +313,10 @@ class DeliverySearch {
 
         const auto data = resolve(sent), rx = resolve(received);
         if (data.size() != rx.size())
-            throw Unsupported{"Sent and received widths differ."};
+            throw Unsupported{"Sent and received widths differ.", sent, received};
         for (size_t i = 0; i < data.size(); ++i) {
             if ((rx[i] & 1) || model_.graph.node(rx[i]).kind != Kind::Register || model_.clocking(rx[i]).edge != dest_)
-                throw Unsupported{"The received value must be the Q output of a destination register."};
+                throw Unsupported{"The received value must be the Q output of a destination register.", received};
             sent_.push_back(withReset(function(data[i]), false));
             function(rx[i]);
             if (returning())
@@ -757,7 +760,8 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
         row.dest_domain = domain(check->dest_clock);
         try {
             if (!clocks.isAsynchronous(row.source_domain, row.dest_domain))
-                throw Unsupported{"Delivery requires independent clocks. Shared edges are not modeled."};
+                throw Unsupported{"Delivery requires independent clocks. Shared edges are not modeled.",
+                                  check->source_clock, check->dest_clock};
             if (missingMode)
                 throw Unsupported{"Case analysis could not be applied. Check the clock constraint diagnostics."};
             auto contract = *check;
@@ -790,7 +794,8 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
             check->status = "unsupported";
             check->reason = e.reason;
             for (const auto& binding : c.bindings) {
-                if (qualify(binding.value) == e.signal)
+                const auto signal = qualify(binding.value);
+                if (signal == e.signal || signal == e.other)
                     check->reason +=
                         " Check " + binding.key + " at " + c.filename + ":" + std::to_string(binding.line) + ".";
             }

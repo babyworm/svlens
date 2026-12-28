@@ -1502,6 +1502,40 @@ TEST_CASE("BitModel: correlated divisor bits can rule out zero", "[cdc][bit_mode
         CHECK(readsOpaque(model.graph, model.value(design[name])));
 }
 
+TEST_CASE("BitModel: plain unpacked array reductions combine corresponding bits", "[cdc][bit_model]") {
+    const std::string code = R"(
+        module top(input logic [5:0] x, y, z);
+            logic [5:0] rows [3:1];
+            logic signed [5:0] ascending [6:8];
+            logic [5:0] single [0:0];
+            logic [5:0] any_bit, all_bits, parity, identity;
+            assign rows = '{x, y, z};
+            assign ascending = '{z, y, x};
+            assign single = '{x};
+            assign any_bit = rows.or();
+            assign all_bits = ascending.and();
+            assign parity = rows.xor();
+            assign identity = single.xor();
+        endmodule
+    )";
+    CHECK(compare(code, 123, 128) == 4 * 6 * 128);
+
+    // Ignoring the iterator expression could silently remove the dependence on mask.
+    const Design design(R"(
+        module top(input logic [3:0] x, mask);
+            logic [3:0] rows [1:0];
+            logic [3:0] dynamic_rows[];
+            logic [3:0] result, variable_size;
+            assign rows = '{x, x};
+            always_comb result = rows.or() with (item & mask);
+            always_comb variable_size = dynamic_rows.or();
+        endmodule
+    )");
+    BitModel model(*design.result.compilation);
+    CHECK(readsOpaque(model.graph, model.value(design["result"])));
+    CHECK(readsOpaque(model.graph, model.value(design["variable_size"])));
+}
+
 TEST_CASE("BitModel: random expressions match slang", "[cdc][bit_model]") {
     size_t known = 0;
     for (unsigned seed = 1; seed <= 40; ++seed) {

@@ -1,0 +1,9 @@
+capture,lo_q,hi_q
+lo_any,1,0
+hi_any,0,1
+lo_all,1,0
+hi_all,0,1
+lo_odd,1,0
+hi_odd,0,1
+blocked,0,0
+both,1,1

@@ -1,10 +1,11 @@
 """Check structural CDC through the public CLI against equivalent RTL forms."""
+import csv
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 FF = "always_ff @(posedge clk_b) "
@@ -32,6 +33,26 @@ endmodule
 
     def violation(self, body, extra="", dest="q"):
         self.assertEqual(self.crossings(body, extra), [("top.src", "top." + dest, "VIOLATION", "none")])
+
+    def test_fixed_array_reductions_only_alert_on_live_lanes(self):
+        root = Path(__file__).resolve().parents[1] / "bench/cdc_structural/reductions"
+        with (root / "labels.csv").open() as file:
+            labels = {("top." + src, "top." + row["capture"]): int(row[src])
+                      for row in csv.DictReader(file) for src in ("lo_q", "hi_q")}
+        self.assertEqual((len(labels), sum(labels.values())), (16, 8))
+        for flags in ([], ["--extended-checks"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                cmd = [BINARY, "cdc", "--top", "top", root / "lanes.sv", "--sdc", root.parent / "clocks.sdc",
+                       "--strict", "--format", "json", "-q", "-o", tmp, *flags]
+                run = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
+                self.assertIn(run.returncode, range(255), run.stderr)
+                rows = json.loads(Path(tmp, "cdc_report.json").read_text())["crossings"]
+            for pair, live in labels.items():
+                with self.subTest(pair=pair, flags=flags):
+                    alerts = [r["category"] for r in rows
+                              if (r["source"], r["dest"]) == pair and r["rule"] == "Ac_cdc01"
+                              and r["category"] in ("CAUTION", "VIOLATION")]
+                    self.assertEqual(alerts, ["VIOLATION"] if live else [])
 
     def test_fifo_review(self):
         rtl = (Path(__file__).parent / "cdc/basic/fifo_review.sv").read_text()

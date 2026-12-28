@@ -1989,6 +1989,8 @@ struct BitModel::Impl {
             const auto name = call.getSubroutineName();
             if (call.isSystemCall() && (name == "$signed" || name == "$unsigned") && call.arguments().size() == 1)
                 return eval(*call.arguments()[0], env);
+            if (call.isSystemCall() && (name == "and" || name == "or" || name == "xor"))
+                return arrayReduction(call, env);
             if (call.isSystemCall() && (name == "next" || name == "prev") && call.arguments()[0]->type->isEnum())
                 return enumerator(call, name == "next", env);
             const auto* callee = userSubroutine(call);
@@ -2007,6 +2009,29 @@ struct BitModel::Impl {
         default:
             return {};
         }
+    }
+
+    Word arrayReduction(const CallExpression& call, const Env* env) {
+        // A with-clause can change each item's width and read unrelated signals.
+        if (call.arguments().size() != 1 || std::get<1>(call.subroutine).getIteratorInfo().first)
+            return {};
+        const auto& arg = *call.arguments()[0];
+        const auto* array = arg.type->getCanonicalType().as_if<FixedSizeUnpackedArrayType>();
+        const auto width = flatWidth(*call.type);
+        if (!array || !array->elementType.isIntegral() || !fits(width) || width != flatWidth(array->elementType))
+            return {};
+        auto bits = eval(arg, env);
+        if (bits.size() != width * array->range.fullWidth())
+            return {};
+        const auto name = call.getSubroutineName();
+        const auto op = name == "and" ? &BitGraph::both : name == "or" ? &BitGraph::either : &BitGraph::differ;
+        // Pair whole elements to avoid a linear-depth cone on large arrays.
+        for (size_t span = width; span < bits.size(); span *= 2)
+            for (size_t base = 0; base + span < bits.size(); base += 2 * span)
+                for (size_t i = base; i < base + width; ++i)
+                    bits[i] = (g.*op)(bits[i], bits[i + span]);
+        bits.resize(width);
+        return bits;
     }
 
     // The enumerator that comes some steps after a value or before it, in a circle. Any other value gives the

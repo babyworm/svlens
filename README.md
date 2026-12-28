@@ -21,6 +21,9 @@ step through a reported counterexample.
 Verify the intended behavior independently and keep final sign-off checks.
 Try the [six RTL review tasks](bench/agent_review/README.md) to score
 repairs against simulation and check for unnecessary edits to correct RTL.
+Compare builds on fixed [connectivity](bench/conn_score/README.md) and
+[CDC](bench/cdc_structural/score/README.md) cases. Each scorecard counts
+missed issues and false alerts, then checks the evidence for reported hits.
 
 svlens also reports code complexity. It builds on
 [slang](https://github.com/MikePopoloski/slang) v10+ and requires C++20.

@@ -98,6 +98,11 @@ cases](progress/README.md) and [ten eventual consumption cases](progress/LIVENES
 for free and periodic schedules. Keep these references outside the
 candidate workspace during blind review.
 
+The [return contract](return.yaml) also checks that the sender eventually
+samples ready after each take. A lost acknowledgment can leave the sender
+blocked even with correct data and an on-time take. See the [return
+examples and independent labels](progress/RETURN_READY.md).
+
 Run `SVLENS_BINARY=/path/to/svlens python3 -B test_drop_zero.py -v` with
 Verilator on PATH. This optional regression builds two temporary variants
 of the same mailbox. Both pass data-hold and the single-outstanding-word

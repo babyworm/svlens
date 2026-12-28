@@ -1,0 +1,153 @@
+{
+  "return_ready": "ready",
+  "periods_ns": {
+    "src": 10,
+    "dst": 13
+  },
+  "cases": [
+    {
+      "design": "birch",
+      "clock_model": "free",
+      "status": "eventual",
+      "reachable_states": 120,
+      "pending_states": 24,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "birch",
+      "clock_model": "periodic",
+      "status": "eventual",
+      "reachable_states": 2288,
+      "pending_states": 352,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "birch_return_lost",
+      "clock_model": "free",
+      "status": "blocked",
+      "reachable_states": 17,
+      "pending_states": 4,
+      "blocked_states": 4,
+      "fair_cycle_states": 4
+    },
+    {
+      "design": "birch_return_lost",
+      "clock_model": "periodic",
+      "status": "blocked",
+      "reachable_states": 351,
+      "pending_states": 92,
+      "blocked_states": 92,
+      "fair_cycle_states": 92
+    },
+    {
+      "design": "birch_return_sticky",
+      "clock_model": "free",
+      "status": "blocked",
+      "reachable_states": 77,
+      "pending_states": 16,
+      "blocked_states": 4,
+      "fair_cycle_states": 4
+    },
+    {
+      "design": "birch_return_sticky",
+      "clock_model": "periodic",
+      "status": "blocked",
+      "reachable_states": 1495,
+      "pending_states": 268,
+      "blocked_states": 92,
+      "fair_cycle_states": 92
+    },
+    {
+      "design": "birch_return_live",
+      "clock_model": "free",
+      "status": "starvation",
+      "reachable_states": 43,
+      "pending_states": 12,
+      "blocked_states": 0,
+      "fair_cycle_states": 4
+    },
+    {
+      "design": "birch_return_live",
+      "clock_model": "periodic",
+      "status": "starvation",
+      "reachable_states": 813,
+      "pending_states": 200,
+      "blocked_states": 0,
+      "fair_cycle_states": 92
+    },
+    {
+      "design": "birch_return_registered",
+      "clock_model": "free",
+      "status": "starvation",
+      "reachable_states": 240,
+      "pending_states": 48,
+      "blocked_states": 0,
+      "fair_cycle_states": 8
+    },
+    {
+      "design": "birch_return_registered",
+      "clock_model": "periodic",
+      "status": "starvation",
+      "reachable_states": 4032,
+      "pending_states": 800,
+      "blocked_states": 0,
+      "fair_cycle_states": 184
+    },
+    {
+      "design": "birch_return_allow",
+      "clock_model": "free",
+      "status": "starvation",
+      "reachable_states": 120,
+      "pending_states": 24,
+      "blocked_states": 0,
+      "fair_cycle_states": 8
+    },
+    {
+      "design": "birch_return_allow",
+      "clock_model": "periodic",
+      "status": "starvation",
+      "reachable_states": 2288,
+      "pending_states": 400,
+      "blocked_states": 0,
+      "fair_cycle_states": 184
+    },
+    {
+      "design": "birch_return_order",
+      "clock_model": "free",
+      "status": "starvation",
+      "reachable_states": 416,
+      "pending_states": 96,
+      "blocked_states": 0,
+      "fair_cycle_states": 32
+    },
+    {
+      "design": "birch_return_order",
+      "clock_model": "periodic",
+      "status": "eventual",
+      "reachable_states": 2966,
+      "pending_states": 800,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "birch_return_no_take",
+      "clock_model": "free",
+      "status": "unproven",
+      "reachable_states": 2,
+      "pending_states": 0,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    },
+    {
+      "design": "birch_return_no_take",
+      "clock_model": "periodic",
+      "status": "unproven",
+      "reachable_states": 46,
+      "pending_states": 0,
+      "blocked_states": 0,
+      "fair_cycle_states": 0
+    }
+  ]
+}

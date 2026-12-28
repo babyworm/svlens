@@ -60,18 +60,18 @@ def design(name):
     return reference.edit(rtl, "take = allow &&", f"take = allow && {guard} &&")
 
 
-def synthesize(name):
+def synthesize(name, rtl=None):
     top = name.split("_")[0]
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)
-        (path / "design.sv").write_text(design(name))
+        (path / "design.sv").write_text(design(name) if rtl is None else rtl)
         script = (f"read_verilog -sv design.sv; hierarchy -check -top {top}; proc; opt_clean; "
                   "techmap; aigmap; opt_clean; check -assert; write_json netlist.json")
         subprocess.run(["yosys", "-q", "-p", script], cwd=tmp, check=True, timeout=60)
         return json.loads((path / "netlist.json").read_text())["modules"][top]
 
 
-def transitions(netlist):
+def transitions(netlist, *, source_event="accept"):
     ports = {name: port["bits"] for name, port in netlist["ports"].items()}
     src, dst = ports["src"][0], ports["dst"][0]
     gates, flops = {}, []
@@ -112,7 +112,7 @@ def transitions(netlist):
     @cache
     def step(state, edge):
         clock = src if edge == "S" else dst
-        event = ports["accept" if edge == "S" else "take"][0]
+        event = ports[source_event if edge == "S" else "take"][0]
         options = []
         for stimulus in STIMULI:
             bit = evaluate(state, stimulus)

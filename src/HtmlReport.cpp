@@ -4,7 +4,9 @@
 #include "JsonUtils.h"
 #include "html_template.h"
 #include <slang/text/SourceManager.h>
+#include <array>
 #include <map>
+#include <set>
 #include <string_view>
 #include <string>
 
@@ -89,11 +91,13 @@ void writeNetwork(std::ostream& out, const ReportData& data) {
     out << "],\"edges\":[";
     first = true;
     const auto edge = [&](const std::string& from, const std::string& to, const char* kind,
-                          std::optional<BitRange> input = {}, std::optional<BitRange> output = {}) {
+                          std::optional<BitRange> input = {}, std::optional<BitRange> output = {}, size_t routes = 0) {
         if (!first)
             out << ',';
         first = false;
         out << "{\"source\":" << jsonStr(from) << ",\"dest\":" << jsonStr(to) << ",\"kind\":\"" << kind << "\"";
+        if (routes > 1)
+            out << ",\"route_count\":" << routes;
         if (input)
             out << ",\"source_bits\":{\"low\":" << input->low << ",\"high\":" << input->high << '}';
         if (output)
@@ -113,7 +117,7 @@ void writeNetwork(std::ostream& out, const ReportData& data) {
 
     // Never expand a missing dependency summary into an all-to-all guess.
     // Keep non-identity routes (including registered captures) distinct from copies.
-    size_t remaining = 100000;
+    size_t remaining = 250000;
     bool truncated = false;
     for (const auto& [name, port] : nodes) {
         const auto deps = port ? graph.portDependencies.find(port->instancePath) : graph.portDependencies.end();
@@ -144,7 +148,8 @@ void writeNetwork(std::ostream& out, const ReportData& data) {
         std::vector<const std::string*> inputs(known.inputBit.size() + 1);
         for (const auto& [pin, bit] : known.inputBit)
             inputs.at(bit) = &pin;
-        auto dependency = [&](size_t bit, std::optional<BitRange> from = {}, std::optional<BitRange> to = {}) {
+        auto dependency = [&](size_t bit, std::optional<BitRange> from = {}, std::optional<BitRange> to = {},
+                              size_t routes = 0) {
             if (!inputs.at(bit))
                 return;
             auto source = input(*inputs[bit]);
@@ -155,11 +160,25 @@ void writeNetwork(std::ostream& out, const ReportData& data) {
                 return;
             }
             --remaining;
-            edge(source, name, "dependency", from, to);
+            edge(source, name, "dependency", from, to, routes);
         };
         if (const auto route = known.routes.find(output); route != known.routes.end()) {
-            for (const auto& item : route->second)
-                dependency(item.inputBit, item.input, item.output);
+            // Reconverging paths can repeat a bit mapping thousands of
+            // times. Display each neighbour once. Only show a bit interval
+            // when every distinct mapping for the pair agrees on it.
+            std::map<size_t, std::set<std::array<int64_t, 4>>> pairs;
+            for (const auto& r : route->second)
+                pairs[r.inputBit].insert({r.input.low, r.input.high, r.output.low, r.output.high});
+            for (const auto& [bit, mappings] : pairs) {
+                const auto common = [&](size_t i) -> std::optional<BitRange> {
+                    const auto& first = *mappings.begin();
+                    for (const auto& m : mappings)
+                        if (m[i] != first[i] || m[i + 1] != first[i + 1])
+                            return {};
+                    return BitRange{first[i], first[i + 1]};
+                };
+                dependency(bit, common(0), common(2), mappings.size());
+            }
         } else {
             for (size_t bit = 1; bit < inputs.size() && !truncated; ++bit)
                 if (PortDependencies::has(set->second, bit))

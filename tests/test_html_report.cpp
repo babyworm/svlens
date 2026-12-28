@@ -234,3 +234,21 @@ TEST_CASE("HtmlReport: selected copies preserve the input offset and symbol data
     CHECK(copy["dest_bits"]["low"].as<int>() == 0);
     CHECK(copy["dest_bits"]["high"].as<int>() == 3);
 }
+
+TEST_CASE("HtmlReport: one neighbour per dependency with distinct ordinal mappings counted once") {
+    ReportData data;
+    data.graph.allPorts = {testutils::makePort("top.u", "i", ArgumentDirection::In, 2),
+                           testutils::makePort("top.u", "o", ArgumentDirection::Out, 2)};
+    auto& deps = data.graph.portDependencies["top.u"];
+    deps.inputBit["i"] = 1;
+    deps.outputs["o"] = {2};
+    deps.routes["o"] = {{1, {1, 1}, {0, 0}}, {1, {1, 1}, {1, 1}}, {1, {1, 1}, {0, 0}}};
+    const auto net = htmlNetwork(data);
+    REQUIRE(net["edges"].size() == 1);
+    const auto edge = findEdge(net, "top.u.i", "top.u.o");
+    CHECK(edge["kind"].as<std::string>() == "dependency");
+    CHECK(edge["route_count"].as<int>() == 2);
+    CHECK(edge["source_bits"]["low"].as<int>() == 1);
+    CHECK_FALSE(edge["dest_bits"]);
+    CHECK_FALSE(net["truncated"].as<bool>());
+}

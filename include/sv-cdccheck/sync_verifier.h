@@ -106,6 +106,7 @@ private:
     /// Whether `edge` feeds an FF of the same domain with no logic in between, as in a sync
     /// chain. Follow only bits that the incoming edge actually delivers to the first FF.
     bool isNextStage(const FFEdge& edge, const FFEdge* incoming = nullptr) const;
+    std::optional<int> directCaptureBit(const FFEdge& incoming) const;
     // A different lane of a packed receiver can contain a mux.
     std::optional<BitRoute> directStageBit(const FFEdge& edge, const FFEdge* incoming) const;
 

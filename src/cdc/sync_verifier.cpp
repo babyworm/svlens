@@ -301,6 +301,14 @@ bool SyncVerifier::sharesDestBits(const FFNode& dest, const FFNode& source, cons
 bool SyncVerifier::isNextStage(const FFEdge& edge, const FFEdge* incoming) const {
     if (!isSyncCopy(edge, incoming ? incoming->source->domain : nullptr) || sharesDestBits(edge))
         return directStageBit(edge, incoming).has_value();
+    if (incoming && incoming->bit_mapping_partial && incoming->bit_mapping_missing && edge.source->width > 1) {
+        if (edge.bit_mapping_partial || edge.indexed_read || edge.indexed_write)
+            return false;
+        const auto lane = directCaptureBit(*incoming);
+        return lane && std::ranges::any_of(edge.bit_routes, [&](const BitRoute& use) {
+                   return !use.control && use.positional && use.src_lo <= *lane && *lane < use.src_hi;
+               });
+    }
     return edge.source->self_shift || !incoming || edge.bit_routes.empty() ||
            std::ranges::any_of(edge.bit_routes,
                                [&](const BitRoute& use) { return !use.control && usesCapturedBit(incoming, use); });
@@ -1391,6 +1399,11 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         if (stages >= 2) {
             crossing.sync_stages = stages;
             crossing.sync_type = flopChainSyncType(stages);
+            if (edge && edge->bit_mapping_partial && edge->bit_mapping_missing && dest_ff->width > 1) {
+                if (auto lane = directCaptureBit(*edge))
+                    crossing.rationale += " The next-state equation confirms a copy through first-stage bit offset " +
+                                          std::to_string(*lane) + " despite the partial trace.";
+            }
             if (inverter)
                 crossing.rationale += " A single scalar inverter feeds " + inverter->dest->hier_path +
                                       " from the isolated first stage. Verify inverted polarity and physical "
@@ -1401,6 +1414,13 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         } else if (control) {
             crossing.rationale +=
                 " The traced input controls capture. Copying the result does not synchronize the control.";
+        } else if (stages == 1 && edge && edge->bit_mapping_partial && edge->bit_mapping_missing &&
+                   dest_ff->width > 1 && findNextFF(dest_ff)) {
+            if (auto lane = directCaptureBit(*edge))
+                crossing.rationale += " The next-state equation places this source at first-stage bit offset " +
+                                      std::to_string(*lane) + ". The next flop samples a different bit.";
+            else
+                crossing.rationale += " Bit tracing was incomplete. No second-stage copy of this input was verified.";
         } else if (const auto* next = stages == 1 ? findNextFF(dest_ff) : nullptr) {
             if (sameCaptureDomain(crossing.source_domain, next->domain))
                 crossing.rationale += " The next flop returns to the launch domain.";

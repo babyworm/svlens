@@ -432,6 +432,7 @@ struct SyncVerifier::PointerLogic : Logic {
     } pointers, storage, stages, rings;
     std::unordered_map<const FFNode*, size_t> ring_sizes;
     std::unordered_map<const FFEdge*, std::vector<int>> direct_readers;
+    std::unordered_map<const FFEdge*, std::optional<int>> direct_captures;
 
     // Asks within a part of the budget. Without an answer, that is the default of its type.
     template <typename Question> auto prove(Budget& budget, const Question& question) {
@@ -512,6 +513,41 @@ std::optional<bool> SyncVerifier::readsTwice(const FFNode& first, const FFNode& 
                 own.insert(stage[i]);
         return sv_cdccheck::readsTwice(model, stage, own, registerBits(model, second), effort);
     });
+}
+
+// A crowded first stage can lose the launch bit during structural tracing.
+// Recover a unique scalar copy only when the whole word is direct wiring.
+std::optional<int> SyncVerifier::directCaptureBit(const FFEdge& incoming) const {
+    if (!pointer_logic_ || incoming.source->width != 1 || incoming.dest->width <= 1 || incoming.has_comb_logic ||
+        incoming.control_only || incoming.indexed_write || incoming.indexed_read || incoming.dest->self_shift ||
+        incoming.dest->overlaps || !incoming.dest->variable || !incoming.dest->variable->getType().isSimpleBitVector())
+        return std::nullopt;
+    const auto [it, fresh] = pointer_logic_->direct_captures.try_emplace(&incoming);
+    if (fresh) {
+        it->second =
+            pointer_logic_->prove(pointer_logic_->stages, [&](BitModel& model, Effort& effort) -> std::optional<int> {
+                const auto from = registerBits(model, *incoming.source), to = registerBits(model, *incoming.dest);
+                if (from.size() != 1 || std::ssize(to) != incoming.dest->bitSpan() ||
+                    model.graph.node(from[0]).kind != BitGraph::Kind::Register)
+                    return {};
+                effort.spend(to.size());
+                std::optional<int> found;
+                for (int i = 0; i < std::ssize(to); ++i) {
+                    if (model.graph.node(to[i]).kind != BitGraph::Kind::Register || model.clocking(to[i]).problem)
+                        return {};
+                    const auto d = model.next(to[i]);
+                    if ((d & 1) || model.graph.node(d).kind != BitGraph::Kind::Register)
+                        return {};
+                    if (d == from[0]) {
+                        if (found)
+                            return {};
+                        found = i;
+                    }
+                }
+                return found;
+            });
+    }
+    return it->second;
 }
 
 std::optional<BitRoute> SyncVerifier::directStageBit(const FFEdge& edge, const FFEdge* incoming) const {

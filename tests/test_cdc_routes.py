@@ -11,7 +11,7 @@ from pathlib import Path
 BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
-from check_project import captures, expected as projection_labels
+from check_project import captures, distinct, expected as projection_labels
 from check_readers import readers
 from check_stages import stages
 from check_wide import designs
@@ -78,6 +78,19 @@ class RouteEvidence(unittest.TestCase):
                 crossing, = [r for r in rows if r["source"] == "top.tag_q"]
                 expected = ("INFO", "two_ff") if label == "tag" else ("VIOLATION", "none")
                 self.assertEqual((crossing["category"], crossing["sync_type"]), expected)
+
+    def test_unmapped_input_requires_proof_of_the_actual_copy(self):
+        for rtl, copies in distinct():
+            with self.subTest(copies=copies):
+                rows, net = self.run_case(rtl)
+                crossing, = [r for r in rows if r["source"] == "top.tag_q"]
+                expected = ("INFO", "two_ff") if copies else ("VIOLATION", "none")
+                self.assertEqual((crossing["category"], crossing["sync_type"]), expected)
+                self.assertIn("first-stage bit offset 0", crossing["rationale"])
+                if not copies:
+                    self.assertIn("different bit", crossing["rationale"])
+                first, = [node for node in net["nodes"] if node["name"] == "top.first_q"]
+                self.assertEqual(first["trace_issues"], [{"kind": "origin_limit", "limit": 4096}])
 
     def test_other_launches_and_duplicate_assignments_are_not_extra_readers(self):
         for expr in ("{f[4:2],f[2:0]}", "{f[4],f[3],f[2],f[2],f[1],f[0]}"):

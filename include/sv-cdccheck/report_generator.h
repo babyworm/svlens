@@ -19,6 +19,7 @@ public:
     explicit EndpointLocations(const AnalysisResult& result);
     [[nodiscard]] std::string describe(std::string_view path) const;
     [[nodiscard]] std::string writes(std::string_view path) const;
+    [[nodiscard]] std::vector<slang::SourceLocation> writeSites(std::string_view path) const;
     [[nodiscard]] slang::SourceLocation location(std::string_view path) const;
 
 protected:

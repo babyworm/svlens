@@ -862,11 +862,14 @@ has the path of that port: `top.bus.tx.valid`.
   primitive instance. Otherwise an exact top-level port or a numeric
   select such as `top.d[1]` uses the port declaration. Match the endpoint
   name as well as the location when several instances share a definition.
-- The Markdown report lists source and destination locations separately.
-  When a single FF driver has known assignment sites, the corresponding
-  writes list gives the left-hand sides, including reset writes. These
-  are candidate sites. A trace may exercise only some of them. An absent
-  list gives no conclusion about the driver.
+- Optional `source_writes` and `dest_writes` arrays list the left-hand
+  sides of assignments to a uniquely identified FF. Each entry uses
+  `file`, `line` and `column` with the same conventions as the endpoint
+  locations. JSON includes known sites for VIOLATION, CAUTION and INFO
+  crossings with a declaration. Markdown also lists candidate writes
+  separately from the endpoint declarations. These sites include reset
+  branches. A trace may exercise only some of them. An absent list
+  gives no conclusion about the driver.
 - optional `waiver` -- present only on `WAIVED` crossings; see below
 - optional `declaration` -- present only on INFO crossings downgraded by a
   `--declare` entry; see below

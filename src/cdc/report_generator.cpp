@@ -296,21 +296,26 @@ std::string EndpointLocations::describe(std::string_view path) const {
     return format(location(path));
 }
 
-std::string EndpointLocations::writes(std::string_view path) const {
+std::vector<slang::SourceLocation> EndpointLocations::writeSites(std::string_view path) const {
     // These are possible assignment sites, including reset writes. They
     // cannot establish which branch a counterexample took.
     const auto match = find(path);
     if (!match.first || match.first != match.last)
         return {};
-    std::string sites;
     std::vector<slang::SourceLocation> seen;
     for (const auto* target : match.first->targets) {
         if (!target)
             continue;
         const auto loc = target->sourceRange.start();
-        if (std::ranges::find(seen, loc) != seen.end())
-            continue;
-        seen.push_back(loc);
+        if (loc.valid() && std::ranges::find(seen, loc) == seen.end())
+            seen.push_back(loc);
+    }
+    return seen;
+}
+
+std::string EndpointLocations::writes(std::string_view path) const {
+    std::string sites;
+    for (const auto loc : writeSites(path)) {
         if (const auto site = format(loc); !site.empty()) {
             if (!sites.empty())
                 sites += ", ";
@@ -1734,21 +1739,43 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
     const ReceiverOutputs receiverOutputs(result_);
     const ReportIndex index(result_, includeSvaIds_);
     std::unordered_map<std::string, std::string> escapedPaths;
-    auto writeSourceLocation = [&](const char* prefix, const std::string& signal) {
-        if (!result_.sourceManager)
-            return;
-        const auto location = index.location(signal);
+    const auto escapedFile = [&](slang::SourceLocation location) -> std::string_view {
         if (!location.valid())
-            return;
+            return {};
         const std::string filename(result_.sourceManager->getFileName(location));
         if (filename.empty())
-            return;
+            return {};
         auto [file, inserted] = escapedPaths.try_emplace(filename);
         if (inserted)
             file->second = jsonEscape(commoncli::reportPath(filename));
-        out << ", \"" << prefix << "_file\": \"" << file->second << "\"";
-        out << ", \"" << prefix << "_line\": " << result_.sourceManager->getLineNumber(location);
-        out << ", \"" << prefix << "_column\": " << result_.sourceManager->getColumnNumber(location);
+        return file->second;
+    };
+    auto writeSourceLocation = [&](const char* prefix, const std::string& signal, bool includeWrites) {
+        if (!result_.sourceManager)
+            return;
+        const auto location = index.location(signal);
+        if (auto file = escapedFile(location); !file.empty()) {
+            out << ", \"" << prefix << "_file\": \"" << file << "\"";
+            out << ", \"" << prefix << "_line\": " << result_.sourceManager->getLineNumber(location);
+            out << ", \"" << prefix << "_column\": " << result_.sourceManager->getColumnNumber(location);
+        }
+        if (!includeWrites)
+            return;
+        bool started = false;
+        for (const auto loc : index.writeSites(signal)) {
+            const auto file = escapedFile(loc);
+            if (file.empty())
+                continue;
+            if (!started)
+                out << ", \"" << prefix << "_writes\": [";
+            else
+                out << ", ";
+            started = true;
+            out << "{\"file\": \"" << file << "\", \"line\": " << result_.sourceManager->getLineNumber(loc)
+                << ", \"column\": " << result_.sourceManager->getColumnNumber(loc) << "}";
+        }
+        if (started)
+            out << "]";
     };
     out << "  \"crossings\": [\n";
     for (size_t i = 0; i < result_.crossings.size(); i++) {
@@ -1801,8 +1828,10 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             }
             out << "]";
         }
-        writeSourceLocation("source", c.source_signal);
-        writeSourceLocation("dest", c.dest_signal);
+        const bool includeWrites = c.category == ViolationCategory::Violation ||
+                                   c.category == ViolationCategory::Caution || c.declaration.has_value();
+        writeSourceLocation("source", c.source_signal, includeWrites);
+        writeSourceLocation("dest", c.dest_signal, includeWrites);
 
         // Rule
         out << ", \"rule\": \"" << jsonEscape(c.rule) << "\"";

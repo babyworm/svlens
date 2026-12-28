@@ -69,6 +69,24 @@ class Diagnostics(unittest.TestCase):
         self.assertNotIn("counterexample", proc.stderr)
         self.assertNotIn("1 declared", proc.stdout)
 
+    def test_agent_sees_candidate_writes_separately_from_the_two_declarations(self):
+        for flags in ((), ("--declare", "intent.yaml")):
+            with self.subTest(flags=flags):
+                _, rows = self.staged(*flags, code=0 if flags else 1)
+                row, = [r for r in rows if "hold_check" in r]
+                self.assertEqual((row["source_line"], row["dest_line"]), (4, 4))
+                for role, lines in (("source", [14, 19]), ("dest", [27, 32])):
+                    sites = row[role + "_writes"]
+                    self.assertEqual(sorted(site["line"] for site in sites), lines)
+                    self.assertTrue(all(site["file"] == row[role + "_file"] and site["column"] > 0
+                                        for site in sites))
+                cmd = [sys.executable, "-B", ROOT / "scripts/report_convert.py", "--format", "agent",
+                       "--cdc", "out/cdc_report.json", "--repo-root", ROOT, "--finding", row["id"]]
+                finding, = json.loads(subprocess.check_output(cmd, cwd=self.work, timeout=30))["findings"]
+                for role in ("source_writes", "dest_writes"):
+                    expected = [dict(site, file=STAGED.relative_to(ROOT).as_posix()) for site in row[role]]
+                    self.assertEqual(finding["evidence"][role], expected)
+
     def test_default_console_shows_both_sites_and_distinguishes_the_clock_models(self):
         proc, rows = self.staged(code=1, period=2)
         row, = [r for r in rows if "hold_check" in r]

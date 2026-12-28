@@ -1819,19 +1819,29 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
             return nodes.emplace<RangeSelectExpression>(slice.getSelectionKind(), *e.type, *arg, slice.left(),
                                                         slice.right(), e.sourceRange);
         }
+        // Preserve slang's constant value on unchanged mask expressions.
+        // Rebuilding even the implicit bit-to-logic cast loses that value.
         if (const auto* conv = e.as_if<ConversionExpression>(); conv && conv->isImplicit()) {
-            if (auto* operand = self(self, conv->operand(), depth + 1))
+            if (auto* operand = self(self, conv->operand(), depth + 1)) {
+                if (operand == &conv->operand())
+                    return const_cast<Expression*>(&e);
                 return nodes.emplace<ConversionExpression>(*e.type, conv->conversionKind, *operand, e.sourceRange);
+            }
         }
         if (const auto* op = e.as_if<UnaryExpression>(); op && !OpInfo::isLValue(op->op)) {
-            if (auto* operand = self(self, op->operand(), depth + 1))
+            if (auto* operand = self(self, op->operand(), depth + 1)) {
+                if (operand == &op->operand())
+                    return const_cast<Expression*>(&e);
                 return nodes.emplace<UnaryExpression>(op->op, *e.type, *operand, e.sourceRange, op->opRange);
+            }
         }
         if (const auto* op = e.as_if<BinaryExpression>()) {
             if (singleUse && OpInfo::isShortCircuit(op->op))
                 return nullptr;
             auto* lhs = self(self, op->left(), depth + 1);
             auto* rhs = self(self, op->right(), depth + 1);
+            if (lhs == &op->left() && rhs == &op->right())
+                return const_cast<Expression*>(&e);
             if (lhs && rhs)
                 return nodes.emplace<BinaryExpression>(op->op, *e.type, *lhs, *rhs, e.sourceRange, op->opRange);
         }

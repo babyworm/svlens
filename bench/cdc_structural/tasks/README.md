@@ -31,10 +31,18 @@ packed inputs. Modes 8 and 9 overwrite the temporary before the FF
 samples it. A later blocking assignment cannot change an earlier
 scheduled nonblocking write.
 
+## Constant masks
+
+[masks.sv](masks.sv) drives a direct assignment and a local copy
+through constant AND and OR masks. [masks.csv](masks.csv) names every
+destination FF's D input. `raw_and` and `raw_or` each read `src` across
+clocks. The inputs to `blocked_and` and `blocked_or` are constants, so
+neither should trigger a glitch warning on the path to the next FF.
+
 ## Reproduce
 
 From this directory run `python3 check_labels.py` with Yosys on PATH.
-The checker synthesizes all 30 variants and verifies each positive-edge
+The checker synthesizes all 31 variants and verifies each positive-edge
 FF's clock and immediate D input independently of svlens. Both examples
 below should report one violation.
 

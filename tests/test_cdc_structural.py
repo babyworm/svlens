@@ -97,6 +97,37 @@ endmodule
                 self.assertCountEqual(actual, expected)
                 self.assertEqual(code, int(label["raw"] == "src"))
 
+    def test_task_masks_do_not_create_glitch_alerts_on_blocked_inputs(self):
+        root = Path(__file__).resolve().parents[1] / "bench/cdc_structural/tasks"
+        with (root / "masks.csv").open() as file:
+            live = [row["target"] for row in csv.DictReader(file) if row["driver"] == "src"]
+        self.assertEqual(live, ["raw_and", "raw_or"])
+        for flags in ([], ["--extended-checks"]):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
+                cmd = [BINARY, "cdc", "--top", "top", root / "masks.sv", "--sdc", root.parent / "clocks.sdc",
+                       "--strict", "--format", "json", "-q", "-o", tmp, *flags]
+                run = subprocess.run(cmd, check=False, capture_output=True, text=True, timeout=30)
+                self.assertEqual(run.returncode, len(live), run.stderr)
+                rows = json.loads(Path(tmp, "cdc_report.json").read_text())["crossings"]
+                alerts = [(r["source"], r["dest"], r["category"]) for r in rows
+                          if r["category"] in ("VIOLATION", "CAUTION")]
+                self.assertCountEqual(alerts, [("top.src", "top." + dest, "VIOLATION") for dest in live])
+
+    def test_task_unknown_masks_do_not_hide_possible_crossings(self):
+        for mask in ("1'bx", "1'bz"):
+            with self.subTest(mask=mask):
+                rows = self.crossings(f"""
+                    logic first;
+                    task automatic capture(input logic x);
+                        logic tmp;
+                        tmp = x & {mask};
+                        first <= tmp;
+                    endtask
+                    always_ff @(posedge clk_b) capture(src);
+                    always_ff @(posedge clk_b) q <= first;
+                """)
+                self.assertEqual(rows, [("top.src", "top.first", "CAUTION", "two_ff")])
+
     def test_fifo_review(self):
         rtl = (Path(__file__).parent / "cdc/basic/fifo_review.sv").read_text()
         edits = [

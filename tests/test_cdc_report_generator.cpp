@@ -2,7 +2,10 @@
 #include "sv-cdccheck/report_generator.h"
 #include "sv-cdccheck/waiver.h"
 #include "sv-cdccheck/types.h"
+#include <slang/ast/Compilation.h>
+#include <slang/ast/symbols/CompilationUnitSymbols.h>
 #include <slang/syntax/SyntaxTree.h>
+#include <slang/text/SourceManager.h>
 
 #include <filesystem>
 #include <fstream>
@@ -146,6 +149,47 @@ static std::string readHoldReport(const fs::path& path) {
     std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
     fs::remove(path);
     return content;
+}
+
+TEST_CASE("CDC ReportGenerator: resolve nested instance pins and selected reset fields exactly", "[cdc][report]") {
+    auto tree = slang::syntax::SyntaxTree::fromText(R"(module bridge(input logic src_req_i, output logic dst_req_o);
+    assign dst_req_o = src_req_i;
+endmodule
+module top(input logic src_req_i);
+    typedef struct packed {
+        logic [1:0] rst_n;
+    } resets_t;
+    resets_t resets;
+    for (genvar i = 0; i < 2; i++) begin : g
+        bridge u_sync(.src_req_i, .dst_req_o());
+    end
+endmodule
+)");
+    slang::ast::Compilation compilation;
+    compilation.addSyntaxTree(tree);
+    const auto tops = compilation.getRoot().topInstances;
+    REQUIRE(tops.size() == 1);
+    AnalysisResult result;
+    result.top = tops.front();
+    result.sourceManager = compilation.getSourceManager();
+    REQUIRE(result.sourceManager);
+    EndpointLocations index(result);
+    for (const auto& [path, line] : {std::pair{"top.src_req_i", 4},
+                                     {"top.g[1].u_sync.src_req_i", 1},
+                                     {"top.g[0].u_sync.dst_req_o", 1},
+                                     {"top.resets.rst_n[1]", 6}}) {
+        CAPTURE(path);
+        const auto location = index.location(path);
+        REQUIRE(location.valid());
+        CHECK(result.sourceManager->getLineNumber(location) == line);
+        CHECK(index.writeSites(path).empty());
+    }
+    for (const auto* path :
+         {"other.src_req_i", "top.g[2].u_sync.src_req_i", "top.g[1].missing.src_req_i", "top.resets.rst_n[2]",
+          "top.resets.rst_n[0]oops", "top.resets.no_such_field", "top.g[1].u_sync"}) {
+        CAPTURE(path);
+        CHECK_FALSE(index.location(path).valid());
+    }
 }
 
 TEST_CASE("CDC ReportGenerator: distinguish the next operation cost from a retry limit", "[cdc][report][hold]") {

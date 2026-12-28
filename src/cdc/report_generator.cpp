@@ -1,6 +1,7 @@
 #include "sv-cdccheck/report_generator.h"
 #include "CommonCli.h"
 #include "cdc_html_template.h"
+#include "clock_rules.h"
 #include "hold_waveform.h"
 #include "port_input_groups.h"
 #include <slang/ast/Expression.h>
@@ -266,6 +267,7 @@ slang::SourceLocation EndpointLocations::location(std::string_view path) const {
     const auto* top = result_.top;
     if (!top || !path.starts_with(top->name))
         return {};
+    const auto fullPath = path;
     path.remove_prefix(top->name.size());
     if (!path.starts_with('.'))
         return {};
@@ -278,7 +280,14 @@ slang::SourceLocation EndpointLocations::location(std::string_view path) const {
         if (bracket != path.npos && path.find_first_not_of("0123456789-:[]", bracket) == path.npos)
             port = top->body.findPort(path.substr(0, bracket));
     }
-    return port ? port->location : slang::SourceLocation{};
+    if (port)
+        return port->location;
+    // Resolve every component, including generate indices. A reset field
+    // belongs to its declared struct type, even when the net is a typedef.
+    const auto* symbol = clock_detail::resolveTarget({&top, 1}, fullPath).symbol;
+    if (symbol && (symbol->isValue() || symbol->kind == slang::ast::SymbolKind::Port))
+        return symbol->location;
+    return {};
 }
 
 std::string EndpointLocations::format(slang::SourceLocation loc) const {

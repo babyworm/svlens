@@ -860,7 +860,9 @@ has the path of that port: `top.bus.tx.valid`.
   outside it are absolute. For an FF, the location usually identifies
   the declared variable. It can also point to a procedural block or
   primitive instance. Otherwise an exact top-level port or a numeric
-  select such as `top.d[1]` uses the port declaration. Match the endpoint
+  select such as `top.d[1]` uses the port declaration. A static hierarchical
+  path can also identify an internal pin, net or variable. A selected
+  struct member points to its field declaration. Match the endpoint
   name as well as the location when several instances share a definition.
 - Optional `source_writes` and `dest_writes` arrays list the left-hand
   sides of assignments to a uniquely identified FF. Each entry uses

@@ -345,132 +345,134 @@ void ClockTreeAnalyzer::detectUnsafeCombClocks() {
     }
 }
 
+// Resolve an SDC path or a report endpoint against the elaborated hierarchy.
+// A name can select an array element before a struct field or instance port.
+clock_detail::StaticTarget clock_detail::resolveTarget(std::span<const slang::ast::InstanceSymbol* const> tops,
+                                                       std::string_view target) {
+    std::vector<std::string> parts;
+    std::string current;
+    int bracketDepth = 0;
+    for (const char ch : target) {
+        if (ch == '[')
+            ++bracketDepth;
+        else if (ch == ']' && bracketDepth > 0)
+            --bracketDepth;
+        if (bracketDepth == 0 && (ch == '/' || ch == '.')) {
+            parts.push_back(std::move(current));
+            current.clear();
+        } else {
+            current += ch;
+        }
+    }
+    parts.push_back(std::move(current));
+
+    // "name[1][2]" -> base "name", indices {1, 2}; nullopt when an index
+    // is not a plain integer (a parameter name, a range, ...).
+    auto splitIndices = [](const std::string& part, std::string& base) -> std::optional<std::vector<int32_t>> {
+        std::vector<int32_t> indices;
+        const auto bracket = part.find('[');
+        base = part.substr(0, bracket);
+        for (size_t pos = bracket; pos < part.size();) {
+            if (part[pos] != '[')
+                return std::nullopt;
+            const auto close = part.find(']', pos);
+            if (close == std::string::npos)
+                return std::nullopt;
+            const std::string text = part.substr(pos + 1, close - pos - 1);
+            if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos || text.size() > 9)
+                return std::nullopt;
+            indices.push_back(static_cast<int32_t>(std::stol(text)));
+            pos = close + 1;
+        }
+        return indices;
+    };
+
+    bool uncheckable = false;
+    for (const auto* top : tops) {
+        if (!top)
+            continue;
+        const slang::ast::Scope* scope = &top->body;
+        const size_t first = parts.size() > 1 && parts.front() == top->name ? 1 : 0;
+        for (size_t i = first; i < parts.size() && scope; ++i) {
+            std::string base;
+            const auto indices = splitIndices(parts[i], base);
+            const bool last = i + 1 == parts.size();
+            if (!indices && !last) {
+                uncheckable = true;
+                break;
+            }
+            const slang::ast::Symbol* symbol = base.empty() ? nullptr : scope->find(base);
+            if (!symbol)
+                break;
+            const auto* port = symbol->as_if<slang::ast::PortSymbol>();
+            const auto* type = port                        ? &port->getType()
+                               : symbol->getDeclaredType() ? &symbol->getDeclaredType()->getType()
+                                                           : nullptr;
+            if (last) {
+                if (!indices || indices->size() > 1)
+                    return {.uncheckable = true};
+                if (indices->empty())
+                    return {symbol};
+                if (!type || !type->hasFixedRange())
+                    return {.uncheckable = true};
+                if (type->getFixedRange().containsPoint(indices->front()))
+                    return {symbol};
+                break;
+            }
+            // A field lives in the canonical struct type's scope, even
+            // when the port or a containing field uses a typedef.
+            if (type) {
+                for (const auto index : *indices) {
+                    if (!type || !type->hasFixedRange() || !type->getFixedRange().containsPoint(index)) {
+                        type = nullptr;
+                        break;
+                    }
+                    type = type->getArrayElementType();
+                }
+                scope = type && type->isStruct() ? type->getCanonicalType().as_if<slang::ast::Scope>() : nullptr;
+                continue;
+            }
+            for (const auto index : *indices) {
+                if (!symbol)
+                    break;
+                if (symbol->kind == slang::ast::SymbolKind::GenerateBlockArray) {
+                    const slang::ast::Symbol* entry = nullptr;
+                    for (const auto* candidate : symbol->as<slang::ast::GenerateBlockArraySymbol>().entries) {
+                        if (candidate && candidate->arrayIndex && candidate->arrayIndex->as<int32_t>() == index) {
+                            entry = candidate;
+                            break;
+                        }
+                    }
+                    symbol = entry;
+                } else if (symbol->kind == slang::ast::SymbolKind::InstanceArray) {
+                    const auto& array = symbol->as<slang::ast::InstanceArraySymbol>();
+                    symbol = array.range.containsPoint(index)
+                                 ? array.elements[static_cast<size_t>(array.range.translateIndex(index))]
+                                 : nullptr;
+                } else {
+                    symbol = nullptr;
+                }
+            }
+            if (!symbol)
+                break;
+            if (symbol->kind == slang::ast::SymbolKind::Instance)
+                scope = &symbol->as<slang::ast::InstanceSymbol>().body;
+            else if (symbol->kind == slang::ast::SymbolKind::GenerateBlock)
+                scope = &symbol->as<slang::ast::GenerateBlockSymbol>();
+            else
+                scope = nullptr;
+        }
+    }
+    if (uncheckable)
+        return {.uncheckable = true};
+    return {};
+}
+
 std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
     auto diagnostics = case_diagnostics_;
     if (!sdc_)
         return diagnostics;
 
-    // Resolve "u_a/u_b/pin" (or a top-level "port") against every top
-    // instance. '.' separates levels too ("g_cg[0].u_cg/clk_o"). An index on
-    // an inner level can also select an array element before a struct field.
-    // Returns nullopt when the target cannot be checked statically.
-    auto exists = [&](const std::string& target) -> std::optional<bool> {
-        std::vector<std::string> parts;
-        std::string current;
-        int bracketDepth = 0;
-        for (const char ch : target) {
-            if (ch == '[')
-                ++bracketDepth;
-            else if (ch == ']' && bracketDepth > 0)
-                --bracketDepth;
-            if (bracketDepth == 0 && (ch == '/' || ch == '.')) {
-                parts.push_back(std::move(current));
-                current.clear();
-            } else {
-                current += ch;
-            }
-        }
-        parts.push_back(std::move(current));
-
-        // "name[1][2]" -> base "name", indices {1, 2}; nullopt when an index
-        // is not a plain integer (a parameter name, a range, ...).
-        auto splitIndices = [](const std::string& part, std::string& base) -> std::optional<std::vector<int32_t>> {
-            std::vector<int32_t> indices;
-            const auto bracket = part.find('[');
-            base = part.substr(0, bracket);
-            for (size_t pos = bracket; pos != std::string::npos; pos = part.find('[', pos)) {
-                const auto close = part.find(']', pos);
-                if (close == std::string::npos)
-                    return std::nullopt;
-                const std::string text = part.substr(pos + 1, close - pos - 1);
-                if (text.empty() || text.find_first_not_of("0123456789") != std::string::npos || text.size() > 9)
-                    return std::nullopt;
-                indices.push_back(static_cast<int32_t>(std::stol(text)));
-                pos = close + 1;
-            }
-            return indices;
-        };
-
-        bool uncheckable = false;
-        for (const auto* top : compilation_.getRoot().topInstances) {
-            if (!top)
-                continue;
-            const slang::ast::Scope* scope = &top->body;
-            const size_t first = parts.size() > 1 && parts.front() == top->name ? 1 : 0;
-            for (size_t i = first; i < parts.size() && scope; ++i) {
-                std::string base;
-                const auto indices = splitIndices(parts[i], base);
-                const bool last = i + 1 == parts.size();
-                if (!indices && !last) {
-                    uncheckable = true;
-                    break;
-                }
-                const slang::ast::Symbol* symbol = base.empty() ? nullptr : scope->find(base);
-                if (!symbol)
-                    break;
-                const auto* port = symbol->as_if<slang::ast::PortSymbol>();
-                const auto* type = port                        ? &port->getType()
-                                   : symbol->getDeclaredType() ? &symbol->getDeclaredType()->getType()
-                                                               : nullptr;
-                if (last) {
-                    if (!indices || indices->size() > 1)
-                        return std::nullopt;
-                    if (indices->empty())
-                        return true;
-                    if (!type || !type->hasFixedRange())
-                        return std::nullopt;
-                    if (type->getFixedRange().containsPoint(indices->front()))
-                        return true;
-                    break;
-                }
-                // A field lives in the canonical struct type's scope, even
-                // when the port or a containing field uses a typedef.
-                if (type) {
-                    for (const auto index : *indices) {
-                        if (!type || !type->hasFixedRange() || !type->getFixedRange().containsPoint(index)) {
-                            type = nullptr;
-                            break;
-                        }
-                        type = type->getArrayElementType();
-                    }
-                    scope = type && type->isStruct() ? type->getCanonicalType().as_if<slang::ast::Scope>() : nullptr;
-                    continue;
-                }
-                for (const auto index : *indices) {
-                    if (!symbol)
-                        break;
-                    if (symbol->kind == slang::ast::SymbolKind::GenerateBlockArray) {
-                        const slang::ast::Symbol* entry = nullptr;
-                        for (const auto* candidate : symbol->as<slang::ast::GenerateBlockArraySymbol>().entries) {
-                            if (candidate && candidate->arrayIndex && candidate->arrayIndex->as<int32_t>() == index) {
-                                entry = candidate;
-                                break;
-                            }
-                        }
-                        symbol = entry;
-                    } else if (symbol->kind == slang::ast::SymbolKind::InstanceArray) {
-                        const auto& array = symbol->as<slang::ast::InstanceArraySymbol>();
-                        symbol = array.range.containsPoint(index)
-                                     ? array.elements[static_cast<size_t>(array.range.translateIndex(index))]
-                                     : nullptr;
-                    } else {
-                        symbol = nullptr;
-                    }
-                }
-                if (!symbol)
-                    break;
-                if (symbol->kind == slang::ast::SymbolKind::Instance)
-                    scope = &symbol->as<slang::ast::InstanceSymbol>().body;
-                else if (symbol->kind == slang::ast::SymbolKind::GenerateBlock)
-                    scope = &symbol->as<slang::ast::GenerateBlockSymbol>();
-                else
-                    scope = nullptr;
-            }
-        }
-        if (uncheckable)
-            return std::nullopt;
-        return false;
-    };
     auto check = [&](const char* command, const std::string& name, const std::string& kind, const std::string& target,
                      size_t line) {
         // Wildcards and unparsed selectors are outside the static subset; the
@@ -478,7 +480,8 @@ std::vector<SdcDiagnostic> ClockTreeAnalyzer::checkSdcTargets() const {
         if (target.empty() || kind.empty() || target.front() == '[' ||
             target.find_first_of("*?{} \t$") != std::string::npos)
             return;
-        if (exists(target) == false)
+        const auto match = clock_detail::resolveTarget(compilation_.getRoot().topInstances, target);
+        if (!match.symbol && !match.uncheckable)
             diagnostics.push_back({line, std::string(command) + " '" + name + "': get_" + kind + " '" + target +
                                              "' matches no port, pin, or net in the design"});
     };

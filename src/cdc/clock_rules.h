@@ -2,6 +2,8 @@
 
 #include "sv-cdccheck/sdc_parser.h"
 
+#include <span>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -14,6 +16,7 @@ class ProceduralBlockSymbol;
 class Scope;
 class SignalEventControl;
 class Statement;
+class Symbol;
 } // namespace slang::ast
 
 namespace sv_cdccheck {
@@ -35,6 +38,13 @@ std::string eventSignalPath(const slang::ast::Expression& expr);
 // Shared with the clock tree walk to preserve generate indices, selected clock
 // bits, constant mux arms and casts when tracing a gate back to its enable.
 namespace clock_detail {
+// Uncheckable selectors cannot establish either a location or a missing SDC target.
+struct StaticTarget {
+    const slang::ast::Symbol* symbol = nullptr;
+    bool uncheckable = false;
+};
+StaticTarget resolveTarget(std::span<const slang::ast::InstanceSymbol* const> tops, std::string_view target);
+
 struct ClockAliases {
     std::unordered_map<std::string, std::string> direct, inverted;
     std::unordered_set<std::string> ambiguous;

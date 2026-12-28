@@ -147,6 +147,30 @@ class Diagnostics(unittest.TestCase):
         self.assertIn(f"event {len(check['trace'])}", proc.stdout)
         self.assertIn("staged_word", proc.stdout)
 
+    def test_non_gating_data_hold_still_names_the_counterexample_or_search_limit(self):
+        rtl = ROOT / "tests/cdc/hold/payload_hold.sv"
+        for flags, status in (((), "violated"), (("--data-hold-depth", "1"), "unproven")):
+            for mode in ((), ("--quiet",), ("--strict",), ("--strict", "--group-by-source")):
+                with self.subTest(flags=flags, mode=mode):
+                    proc, rows = self.run_cdc("run_counter", rtl, *flags, *mode, code=int("--strict" in mode))
+                    row, = [r for r in rows if "hold_check" in r]
+                    self.assertEqual(row["category"], "CAUTION")
+                    self.assertEqual(row["hold_check"]["status"], status)
+                    output = proc.stdout + proc.stderr
+                    self.assertIn(row["id"], output)
+                    self.assertIn("Ac_cdc15", output)
+                    self.assertIn(f"data-hold {status}", output.lower())
+                    self.assertEqual(output.count(row["hold_check"]["reason"]), 1)
+                    if not mode:
+                        self.assertIn("payload_hold.sv:", proc.stderr)
+        proc, rows = self.staged("--data-hold-depth", "1", "--declare", "intent.yaml", code=0)
+        row, = [r for r in rows if "declaration" in r]
+        self.assertEqual(row["hold_check"]["status"], "unproven")
+        self.assertIn("data-hold unproven", proc.stderr)
+        self.assertIn("EXT", proc.stderr)
+        self.assertIn("staged.sv:19:", proc.stderr)
+        self.assertNotIn("counterexample", proc.stderr + proc.stdout + row["recommendation"])
+
     def test_clean_declaration_has_no_counterexample_warning(self):
         rtl = ROOT / "tests/cdc/basic/02_missing_sync.sv"
         (self.work / "intent.yaml").write_text(DECLARATION.replace("*.data_a", "*.q_a"))

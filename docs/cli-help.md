@@ -701,6 +701,11 @@ Defaults: output directory `./cdc_reports/`, `--format all` (`md`, `json`,
   together after reset. An unresolved binding can also identify the YAML
   field and line. If an inconclusive transfer is absent from the detailed
   listing, its diagnostic goes to stderr even without `--strict`.
+- A CAUTION with violated, conditional or unproven data-hold also prints
+  its ID, rule, endpoints, status and reason to stderr when the detailed
+  listing omits it. A declaration that lowers such a finding to INFO
+  still prints a warning. Only violated and conditional results count
+  as counterexamples. These warnings do not change exit codes.
 - With `--strict`, the console groups a `Port_input` caution with open
   `Port_unsync` violations for the same input slice and listed receivers.
   Markdown also groups these records. Ambiguous matches and waived rows

@@ -338,6 +338,21 @@ std::string domainName(const sv_cdccheck::ClockDomain* domain) {
     return domain ? domain->canonical_name : std::string();
 }
 
+void printFindingSites(std::ostream& out, const sv_cdccheck::CrossingReport& c,
+                       const sv_cdccheck::EndpointLocations& locations, const char* pad) {
+    const auto site = [&](const char* role, const std::string& signal) {
+        const auto location = locations.describe(signal);
+        if (location.empty())
+            return;
+        out << pad << role << ": " << location;
+        if (const auto writes = locations.writes(signal); !writes.empty())
+            out << " (possible writes: " << writes << ")";
+        out << "\n";
+    };
+    site("Source", c.source_signal);
+    site("Destination", c.dest_signal);
+}
+
 void printFindingLine(const sv_cdccheck::CrossingReport& c,
                       const std::optional<sv_cdccheck::EndpointLocations>& locations, bool nested = false) {
     std::cout << c.id;
@@ -356,17 +371,7 @@ void printFindingLine(const sv_cdccheck::CrossingReport& c,
         return;
 
     const char* pad = nested ? "      " : "    ";
-    const auto site = [&](const char* role, const std::string& signal) {
-        const auto location = locations->describe(signal);
-        if (location.empty())
-            return;
-        std::cout << pad << role << ": " << location;
-        if (const auto writes = locations->writes(signal); !writes.empty())
-            std::cout << " (possible writes: " << writes << ")";
-        std::cout << "\n";
-    };
-    site("Source", c.source_signal);
-    site("Destination", c.dest_signal);
+    printFindingSites(std::cout, c, *locations, pad);
     if (const auto& hold = c.hold_check) {
         std::cout << pad << "Data-hold " << sv_cdccheck::holdStatusToString(hold->status);
         if (hold->periodic)
@@ -1101,6 +1106,9 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
             if (hasHoldCounterexample(c))
                 c.recommendation =
                     "Check that the declared environment excludes the data-hold counterexample. " + c.recommendation;
+            else if (c.hold_check && c.hold_check->status == sv_cdccheck::HoldCheck::Status::Unproven)
+                c.recommendation =
+                    "Data-hold remains unproven. Review the search limits and assumptions. " + c.recommendation;
             c.declaration = std::move(declaration);
             continue;
         }
@@ -1206,6 +1214,12 @@ void printCdcSummary(const CdcCliOptions& opts,
     const auto violations = result.violation_count();
     const auto cautions = result.caution_count();
     size_t declaredWitnesses = 0;
+    const bool detailed = !opts.quiet && !opts.groupBySource;
+    std::optional<sv_cdccheck::EndpointLocations> locations;
+    const auto ensureLocations = [&] {
+        if (detailed && !locations)
+            locations.emplace(result);
+    };
     for (const auto& c : result.crossings) {
         // A missing binding can silently disable a requested contract. Name
         // it even when this mode only prints the exit-relevant findings.
@@ -1213,18 +1227,31 @@ void printCdcSummary(const CdcCliOptions& opts,
             (!opts.strict || opts.groupBySource || opts.quiet))
             std::cerr << "svlens cdc: warning: " << c.id << " [" << c.rule << "] " << c.delivery_check->name << " "
                       << c.delivery_check->status << ". " << c.delivery_check->reason << "\n";
-        if (!c.declaration || !hasHoldCounterexample(c))
+        const bool hiddenCaution = c.category == sv_cdccheck::ViolationCategory::Caution && !(opts.strict && detailed);
+        if ((!c.declaration && !hiddenCaution) || !c.hold_check ||
+            c.hold_check->status == sv_cdccheck::HoldCheck::Status::Proven)
             continue;
-        ++declaredWitnesses;
         const auto& hold = *c.hold_check;
-        std::cerr << "svlens cdc: warning: " << c.id << " (was " << c.declaration->original_id << ") "
-                  << c.source_signal << " -> " << c.dest_signal << " data-hold "
+        std::cerr << "svlens cdc: warning: " << c.id << " [" << c.rule << "]";
+        if (c.declaration)
+            std::cerr << " (was " << c.declaration->original_id << ")";
+        std::cerr << " " << c.source_signal << " -> " << c.dest_signal << " data-hold "
                   << sv_cdccheck::holdStatusToString(hold.status);
         if (hold.periodic)
             std::cerr << ", periodic " << hold.periodic->status;
         if (hold.status == sv_cdccheck::HoldCheck::Status::Conditional)
             std::cerr << " under the reported power-up and reset conditions";
-        std::cerr << ". Check that declaration " << c.declaration->id << " excludes this counterexample.\n";
+        std::cerr << ". " << hold.reason;
+        if (c.declaration && hasHoldCounterexample(c)) {
+            ++declaredWitnesses;
+            std::cerr << " Check that declaration " << c.declaration->id << " excludes this counterexample.";
+        } else if (c.declaration) {
+            std::cerr << " Verify declaration " << c.declaration->id << " independently.";
+        }
+        std::cerr << "\n";
+        ensureLocations();
+        if (locations)
+            printFindingSites(std::cerr, c, *locations, "    ");
     }
     if (violations || (opts.strict && cautions)) {
         if (!opts.quiet)
@@ -1233,9 +1260,7 @@ void printCdcSummary(const CdcCliOptions& opts,
         if (opts.groupBySource) {
             sv_cdccheck::ReportGenerator(result).writeFindingsBySource(std::cout, opts.strict, indent);
         } else {
-            std::optional<sv_cdccheck::EndpointLocations> locations;
-            if (!opts.quiet)
-                locations.emplace(result);
+            ensureLocations();
             const sv_cdccheck::PortInputGroups inputs(result, opts.strict && !opts.quiet);
             for (const auto& c : result.crossings) {
                 if (inputs.nested.contains(&c))

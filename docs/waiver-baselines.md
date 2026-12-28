@@ -440,6 +440,9 @@ declarations:
   crossings separately. The INFO grade and exit code still follow the
   declaration. Verify that the real environment excludes the counterexample
   before accepting the downgrade.
+- A declared crossing with unproven data-hold also warns. Read the search
+  limit or other reason and verify the declaration independently. This
+  warning contributes no counterexample to the summary.
 - A waiver wins over a declaration on the same crossing (the crossing
   is WAIVED and carries no `declaration` object); the declaration still
   counts as used. Use a waiver for a reviewed exception that is not a

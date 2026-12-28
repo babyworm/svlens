@@ -198,6 +198,7 @@ function drawGraph(state) {
     parallel.set(key,(parallel.get(key)||0)+1);
   }
   const drawn = new Map();
+  const wireKind = e => e===state.routeEdge ? state.routeKind : e.kind;
   function wire(e) {
     const from = positions.get(e.a), to = positions.get(e.b), active = primary.has(e);
     const key = e.a.id + ':' + e.b.id, nth = drawn.get(key)||0;
@@ -209,14 +210,17 @@ function drawGraph(state) {
     const detail = cross ? ' · '+evidence.rule+' · '+evidence.relationship : '';
     const tint = active ? (f ? color(f) : '#62dfc4') : cross === 'CDC' ? '#a695e0' : '#6b829e';
     const special = isReview(e) || e.kind === 'dependency' || approximate(e);
-    const dashed = special ? '3 5' : e.kind === 'control' ? '9 4' : '';
-    const g = draw(world,'g',{'data-edge':index++,'data-kind':e.kind,
+    const kind = wireKind(e);
+    const dashed = special ? '3 5' : kind === 'control' ? '9 4' : '';
+    const label = e.mixed && e===state.routeEdge ? 'FF '+kind+' branch' : edgeKind(e);
+    const g = draw(world,'g',{'data-edge':index++,'data-kind':kind,
       'data-from':e.kind === 'peer' ? e.raw.source : e.a.name,
       'data-to':e.kind === 'peer' ? e.raw.dest : e.b.name,
-      'aria-label':edgeKind(e) + ' from ' + e.a.name + ' to ' + e.b.name + detail});
+      'aria-label':label + ' from ' + e.a.name + ' to ' + e.b.name + detail});
     if (e===state.via) g.setAttribute('data-followed','');
-    activate(g, () => visit({edge:e, origin: active ? state.index ?? state.origin : undefined}));
-    draw(g,'title',{},edgeKind(e)+' · '+e.a.name+' → '+e.b.name+detail);
+    activate(g, () => visit({edge:e, origin: active ? state.index ?? state.origin : undefined,
+      branch:e===state.routeEdge ? state.branch : undefined, hop:e===state.routeEdge ? state.hop : undefined}));
+    draw(g,'title',{},label+' · '+e.a.name+' → '+e.b.name+detail);
     let path;
     const y = from.y+43, v = to.y+43;
     const x = from.x+W+4, u = to.x-5;
@@ -236,10 +240,10 @@ function drawGraph(state) {
     draw(g,'path',{class:'nx-wire',d:path,stroke:tint,'stroke-width':active?2.8:1.8,'stroke-dasharray':dashed,
       'stroke-linejoin':'round',fill:'none','marker-end':arrow(tint)});
     const hit = draw(g,'path',{d:path,'data-hit':'',stroke:'transparent','stroke-width':14,fill:'none','pointer-events':'stroke'});
-    if (!compact && (active || cross || e.kind === 'control') && dx === pitchX && Math.abs(y-v)<80 && !nth) {
+    if (!compact && (active || cross || kind === 'control') && dx === pitchX && Math.abs(y-v)<80 && !nth) {
       const mid = hit.getPointAtLength(hit.getTotalLength()/2);
       const txt = approximate(e) ? 'Approximate' : e.kind==='peer' && e.a.width && e.b.width && e.a.width !== e.b.width ?
-        e.a.width+' → '+e.b.width+' bit' : cross || edgeKind(e);
+        e.a.width+' → '+e.b.width+' bit' : cross || label;
       draw(g,'text',{x:mid.x,y:mid.y-11,fill:tint,'text-anchor':'middle','font-size':11.5,
         'font-weight':650,stroke:'#0c131d','stroke-width':5,'paint-order':'stroke'},txt);
     }
@@ -251,7 +255,7 @@ function drawGraph(state) {
   const hint = [positions.size + ' signals', links.size + ' links'];
   if (graph.clipped) hint.push('Partial view · follow a signal for more');
   if (network.truncated) hint.push('Dependency export limited');
-  if ([...links].some(e => e.kind === 'control')) hint.push('Dashed control');
+  if ([...links].some(e => wireKind(e) === 'control')) hint.push('Dashed control');
   if ([...links].some(isReview)) hint.push('Dotted report relation');
   if ([...links].some(e => e.kind === 'dependency')) hint.push('Dotted dependency');
   if ([...links].some(e => approximate(e))) hint.push('Approximate mapping');

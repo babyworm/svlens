@@ -342,8 +342,8 @@ function show() {
     || (f && [f.id,rule(f),f.relationship].filter(Boolean).join(' · ')) || 'Network';
   $('current').textContent = $('current').title = title;
   drawTrail();
-  drawGraph(state);
   inspect(state);
+  drawGraph(state);
   for (const el of $('list').children)
     el.setAttribute('aria-current',String(el.dataset.row === String(signals ? state.node?.id : state.index)));
 }

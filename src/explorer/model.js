@@ -89,12 +89,14 @@ function link(a, b, kind, raw, flags, route) {
   const edge = {a, b, kind, raw, flags, route, mixed:!!(flags & 32)};
   a.outputs.push(edge);
   b.inputs.push(edge);
+  return edge;
 }
 if (cdc) {
-  for (const [a, b, flags, route] of network.edges) {
+  for (const [a, b, flags, route, prefix, replacement] of network.edges) {
     // Bit routes can reveal control behind an ordinary-looking read of a mux output.
     const control = (flags & 17) && !(flags & 32);
-    link(nodes[a], nodes[b], control ? 'control' : 'data', null, flags, route);
+    const edge = link(nodes[a], nodes[b], control ? 'control' : 'data', null, flags, route);
+    if (edge && prefix && replacement) edge.fork = {prefix,replacement};
   }
 } else {
   for (const e of report.connections)

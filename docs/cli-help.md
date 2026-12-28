@@ -534,15 +534,26 @@ that violates data-hold. A **proven** data-hold result applies to the
 modeled bits and assumptions. The structural check can still report an
 asynchronous crossing without a recognized synchronizer.
 
-The strip shows one structural route through named RTL signals, ports and
-assignments. An expression can contain more operations than the displayed
-label. **Example path** marks reconvergence or mixed data and control.
-**Partial trace** means some inputs of the capture FF could not be resolved.
-A recorded branch does not prove that a counterexample used that branch.
-An unresolved link can lack a path. Report-only relations have no FF strip.
-The viewer expands up to 2,048 steps per selection. The HTML collector
-retains up to 250,000 distinct steps, 32 MiB of signal names and 16,777,216
-fragment pairs. These display limits leave the analysis and JSON unchanged.
+When branches reach the same FF, use the route selector next to
+**Example path** or **Partial trace**. The viewer shows up to two recorded
+examples. It prefers one data and one control route when both exist.
+Selecting a route highlights the first differing step. The active wire
+is solid for data and dashed for control. Back restores your selection.
+
+Try `tests/sv/cdc_path_mixed.sv` with `--top cdc_path_mixed`. In the same
+FF pair, `payload_q[0]` feeds the MUX data input through `masked`, while
+`payload_q[1]` drives its select through `control_branch`. The rule and
+data-hold result apply to the pair. A recorded structural branch does
+not prove that a counterexample used it.
+
+Each step identifies an RTL signal, port or assignment. One expression can
+contain more operations than its label. **Partial trace** means some inputs
+of the capture FF could not be resolved. An unresolved link can lack a
+path. Report-only relations have no FF strip. The viewer expands up to
+2,048 steps per selection. The HTML collector retains up to 250,000
+distinct steps, 32 MiB of signal names, 16,777,216 fragment pairs and
+4,194,304 intermediate branch choices. These limits affect only the
+display. The analysis and JSON remain unchanged.
 
 In connectivity, **Open output** refers to the parent connection. The signal
 can still have readers inside the instance. **Bit gaps** marks a partially

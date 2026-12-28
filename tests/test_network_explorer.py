@@ -621,6 +621,7 @@ clock -name aclk -domain D -period 10
     def test_path_recovers_child_ports_and_the_child_logic_site(self):
         self.open_path("hierarchy", "--rtl-context")
         path = self.page.locator("#nx-path")
+        expect(path.locator("#nx-route-select")).to_have_count(0)
         steps = path.locator("[data-hop-name]")
         self.assertEqual(steps.evaluate_all("a=>a.map(b=>b.dataset.hopName)"),
                          ["cdc_path_hierarchy." + n for n in
@@ -709,6 +710,68 @@ clock -name aclk -domain D -period 10
         path.locator('[data-hop-name$=".combined"]').click()
         expect(self.inspector).to_contain_text("--rtl-context")
         expect(self.inspector.locator(".nx-lines")).to_have_count(0)
+
+    def test_path_selects_either_live_branch_at_reconvergence(self):
+        self.open_path("parallel", "--rtl-context")
+        path = self.page.locator("#nx-path")
+        picker = path.locator("#nx-route-select")
+        expect(picker).to_be_visible()
+        choices = picker.locator("option").all_text_contents()
+        self.assertEqual(len(choices), 2)
+        expect(path).not_to_contain_text("disabled")
+        for branch, enable in [("left_branch", "left_en"), ("right_branch", "right_en")]:
+            choice, = [label for label in choices if branch in label]
+            self.assertIn("Data", choice)
+            picker.select_option(label=choice)
+            names = path.locator("[data-hop-name]").evaluate_all("a=>a.map(b=>b.dataset.hopName.split('.').pop())")
+            self.assertEqual(names, ["payload_q", branch, "combined", "capture_q"])
+            path.locator(f'[data-hop-name$=".{branch}"]').click()
+            expect(self.inspector.locator(".nx-lines [aria-current=true]")).to_contain_text(
+                f"assign {branch} = payload_q & {enable}")
+
+    def test_path_switches_mixed_roles_and_restores_the_selected_route(self):
+        self.open_path("mixed", "--rtl-context")
+        path = self.page.locator("#nx-path")
+        picker = path.locator("#nx-route-select")
+        expect(picker).to_be_visible()
+        choices = picker.locator("option").all_text_contents()
+        self.assertEqual(len(choices), 2)
+        data, = [label for label in choices if "data_branch" in label and "Data" in label]
+        control, = [label for label in choices if "control_branch" in label and "Control" in label]
+        link = self.scene.locator('[data-edge][data-from="cdc_path_mixed.payload_q"]')
+        picker.select_option(label=data)
+        expect(link).to_have_attribute("data-kind", "data")
+        expect(link.locator(".nx-wire")).to_have_attribute("stroke-dasharray", "")
+        expect(path.locator("strong small")).to_have_text("Data")
+        expect(path.locator('[data-hop-name$=".chosen"]')).to_contain_text("MUX data")
+        active = self.inspector.locator(".nx-lines [aria-current=true]")
+        path.locator('[data-hop-name$=".masked"]').click()
+        expect(active).to_contain_text("assign masked = data_branch & mask_i")
+        # The old capture step lies past the end of the shorter control route.
+        path.locator('[data-hop-name$=".capture_q"]').click()
+        picker.select_option(label=control)
+        expect(self.page.locator("#nx-path-tab")).to_have_attribute("aria-pressed", "true")
+        expect(path.locator("strong small")).to_have_text("Control")
+        expect(link).to_have_attribute("data-kind", "control")
+        expect(link.locator(".nx-wire")).to_have_attribute("stroke-dasharray", "9 4")
+        expect(self.page.locator("#nx-hint")).to_contain_text("Dashed control")
+        expect(path.locator('[data-hop-name$=".chosen"]')).to_contain_text("MUX select")
+        names = path.locator("[data-hop-name]").evaluate_all("a=>a.map(b=>b.dataset.hopName.split('.').pop())")
+        self.assertEqual(names, ["payload_q", "control_branch", "chosen", "capture_q"])
+        path.locator('[data-hop-name$=".control_branch"]').click()
+        expect(active).to_contain_text("assign control_branch = payload_q[1] | enable_i")
+        self.scene.locator('[data-node="cdc_path_mixed.capture_q"]').click()
+        expect(path).to_be_hidden()
+        self.page.locator("#nx-back").click()
+        expect(picker.locator("option:checked")).to_have_text(control)
+        expect(path.locator('[data-hop-name$=".control_branch"]')).to_have_attribute("aria-current", "true")
+        expect(active).to_contain_text("assign control_branch = payload_q[1] | enable_i")
+
+        link.press("Enter")
+        expect(picker.locator("option:checked")).to_have_text(control)
+        expect(link).to_have_attribute("data-kind", "control")
+        self.page.locator("#nx-path-tab").click()
+        expect(active).to_contain_text("assign control_branch = payload_q[1] | enable_i")
 
     def test_wide_register_keeps_instance_and_width_separate(self):
         self.open_report("cdc", "wide", rtl="""

@@ -39,12 +39,30 @@ destination FF's D input. `raw_and` and `raw_or` each read `src` across
 clocks. The inputs to `blocked_and` and `blocked_or` are constants, so
 neither should trigger a glitch warning on the path to the next FF.
 
+## Nested calls
+
+[nested.sv](nested.sv) forwards task inputs directly, in a different
+order, through a temporary, across three calls, or in a packed pair.
+[nested.csv](nested.csv) uses the same driver and stage labels as the
+packed-input cases. [named.sv](named.sv) and [named.csv](named.csv)
+exercise named arguments written out of declaration order.
+
+The task model expands input-only automatic tasks in the same module.
+An expansion can have up to eight active calls and 128 statement visits,
+including the pass that substitutes each caller's arguments. Expression
+substitution stops beyond depth eight. Recursive calls, nested output
+arguments and side-effecting arguments are outside this model. An
+unsupported call can leave a path unreported.
+
 ## Reproduce
 
 From this directory run `python3 check_labels.py` with Yosys on PATH.
-The checker synthesizes all 31 variants and verifies each positive-edge
-FF's clock and immediate D input independently of svlens. Both examples
-below should report one violation.
+The checker synthesizes 51 variants with `read_verilog` and verifies
+each positive-edge FF's clock and immediate D input independently of
+svlens. Run `python3 check_labels.py --read-slang` if Yosys provides
+`read_slang`. It adds the four named-argument variants, for 55 total.
+That front end shares the slang parser with svlens. Yosys checks the
+resulting FF connections. Both examples below should report one violation.
 
 ```sh
 svlens cdc --top top lanes.sv -G MODE=0 -G STAGES=1 --sdc ../clocks.sdc --strict --format json -o reports

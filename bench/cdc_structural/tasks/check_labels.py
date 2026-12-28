@@ -1,5 +1,6 @@
 """Check the labeled register connections in the synthesized netlist."""
 
+import argparse
 import csv
 import json
 import subprocess
@@ -10,12 +11,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def check(rtl, drivers, mode=None, stages=None):
+def check(rtl, drivers, mode=None, stages=None, *, slang=False):
     options = f"-set STAGES {stages}" if stages else ""
     params = f"chparam -set MODE {mode} {options} top; " if mode is not None else ""
+    read = (f"read_slang --top top -G MODE={mode} -G STAGES={stages} {rtl}; " if slang
+            else f"read_verilog -sv {rtl}; {params}")
     with tempfile.TemporaryDirectory() as tmp:
-        cmd = (f"read_verilog -sv {rtl}; {params}"
-               f'prep -flatten -top top; write_json "{tmp}/net.json"')
+        cmd = read + f'prep -flatten -top top; write_json "{tmp}/net.json"'
         subprocess.run(["yosys", "-q", "-p", cmd], cwd=HERE, check=True, timeout=20)
         top = json.loads(Path(tmp, "net.json").read_text())["modules"]["top"]
 
@@ -42,15 +44,23 @@ def check(rtl, drivers, mode=None, stages=None):
 
 
 if __name__ == "__main__":
-    with (HERE / "labels.csv").open() as file:
-        rows = list(csv.DictReader(file))
-    for row in rows:
-        for stages in (1, 2):
-            check("lanes.sv", {"first": row["driver"]}, int(row["mode"]), stages)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--read-slang", action="store_true", help="also synthesize named task arguments")
+    args = parser.parse_args()
+    variants = [("lanes", "labels"), ("nested", "nested")]
+    if args.read_slang:
+        variants.append(("named", "named"))
+    total = 0
+    for rtl, labels in variants:
+        with (HERE / f"{labels}.csv").open() as file:
+            for row in csv.DictReader(file):
+                for stages in (1, 2):
+                    check(f"{rtl}.sv", {"first": row["driver"]}, int(row["mode"]), stages, slang=rtl == "named")
+                    total += 1
     with (HERE / "locals.csv").open() as file:
         locals_rows = list(csv.DictReader(file))
     for row in locals_rows:
         check("locals.sv", {"first": row["first"], "raw": row["raw"], "q": "first"}, int(row["mode"]))
     with (HERE / "masks.csv").open() as file:
         check("masks.sv", {row["target"]: row["driver"] for row in csv.DictReader(file)})
-    print(f"Verified {2 * len(rows) + len(locals_rows) + 1} task variants with Yosys.")
+    print(f"Verified {total + len(locals_rows) + 1} task variants with Yosys.")

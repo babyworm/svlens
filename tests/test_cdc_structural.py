@@ -60,11 +60,11 @@ endmodule
     def test_bit_counts_only_alert_on_live_lanes(self):
         self.check_lanes("counts")
 
-    def task_variants(self, labels_file, rtl, stages):
+    def task_variants(self, labels_file, rtl, stages, count=10):
         root = Path(__file__).resolve().parents[1] / "bench/cdc_structural/tasks"
         with (root / labels_file).open() as file:
             labels = list(csv.DictReader(file))
-        self.assertEqual([int(row["mode"]) for row in labels], list(range(10)))
+        self.assertEqual([int(row["mode"]) for row in labels], list(range(count)))
         for label in labels:
             with tempfile.TemporaryDirectory() as tmp:
                 cmd = [BINARY, "cdc", "--top", "top", root / rtl, "--sdc", root.parent / "clocks.sdc",
@@ -77,14 +77,21 @@ endmodule
                 actual = [(r["source"], r["dest"].split(".")[-1], r["category"], r["sync_type"]) for r in rows]
             yield label, run.returncode, actual
 
-    def test_task_selected_lanes_preserve_the_crossing_and_sync_depth(self):
+    def check_task_forwarding(self, labels, rtl, count=10):
         for stages in (1, 2):
-            for label, code, actual in self.task_variants("labels.csv", "lanes.sv", stages):
+            for label, code, actual in self.task_variants(labels, rtl, stages, count):
                 with self.subTest(label=label, stages=stages):
                     status = ("VIOLATION", "none") if stages == 1 else ("INFO", "two_ff")
                     expected = [("top.src", "first", *status)] if label["driver"] == "src" else []
                     self.assertEqual(actual, expected)
                     self.assertEqual(code, int(label["driver"] == "src" and stages == 1))
+
+    def test_task_selected_lanes_preserve_the_crossing_and_sync_depth(self):
+        self.check_task_forwarding("labels.csv", "lanes.sv")
+
+    def test_task_nested_inputs_preserve_the_crossing_and_sync_depth(self):
+        self.check_task_forwarding("nested.csv", "nested.sv")
+        self.check_task_forwarding("named.csv", "named.sv", 2)
 
     def test_task_locals_keep_raw_taps_separate_from_two_stage_copies(self):
         for label, code, actual in self.task_variants("locals.csv", "locals.sv", None):

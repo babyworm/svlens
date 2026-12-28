@@ -426,13 +426,23 @@ endmodule
 
     def test_task_capture(self):
         # The receiver gate and source must survive substitution of the actual argument.
-        for formal, value, call in (
-            ("input logic [7:0] x", "x", "store(data_a)"),
-            ("input logic [15:0] x", "x", "store(data_a)"),
-            ("input logic [7:0] x", "x + 8'd0", "store(data_a)"),
-            ("", "data_a", "store()"),
+        def store(formal, value):
+            return f"task automatic store({formal}); begin data_b <= {value}; end endtask"
+
+        direct = store("input logic [7:0] x", "x")
+        nested = direct + """
+    task automatic receive_word(input logic [7:0] payload);
+        logic [7:0] tmp;
+        tmp = payload;
+        store(tmp);
+    endtask"""
+        for task, call in (
+            (direct, "store(data_a)"),
+            (store("input logic [15:0] x", "x"), "store(data_a)"),
+            (store("input logic [7:0] x", "x + 8'd0"), "store(data_a)"),
+            (store("", "data_a"), "store()"),
+            (nested, "receive_word(data_a)"),
         ):
-            task = f"task automatic store({formal}); begin data_b <= {value}; end endtask"
             for guard, expected in (("send", "violated"), ("send && ready", "proven")):
                 with self.subTest(guard=guard, task=task), tempfile.TemporaryDirectory() as tmp:
                     rtl = Path(tmp, "task.sv")

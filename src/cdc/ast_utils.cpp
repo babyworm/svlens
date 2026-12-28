@@ -25,6 +25,7 @@
 #include "slang/syntax/AllSyntax.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
@@ -1739,7 +1740,14 @@ static const slang::ast::AssignmentExpression* assignmentOf(const slang::ast::Ex
         const_cast<Expression&>(expr), nullptr, expr.sourceRange);
 }
 
-const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr) {
+namespace {
+
+struct TaskExpansion {
+    std::array<const slang::ast::SubroutineSymbol*, 8> active{};
+    size_t remaining = 128;
+};
+
+const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
     const auto* sub = call ? moduleCallee(*call) : nullptr;
@@ -1751,7 +1759,14 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
     const auto* name = invocation ? invocation->left.get() : expr.syntax;
     if (!name || name->kind != slang::syntax::SyntaxKind::IdentifierName)
         return nullptr;
-    if (g_subroutine_cache)
+    if (level >= expansion.active.size())
+        return nullptr;
+    for (size_t i = 0; i < level; ++i)
+        if (expansion.active[i] == sub)
+            return nullptr;
+    expansion.active[level] = sub;
+    // Nested substitutions depend on the caller's bindings and remaining budget.
+    if (!level && g_subroutine_cache)
         if (auto it = g_subroutine_cache->task_writes.find(call); it != g_subroutine_cache->task_writes.end())
             return it->second;
 
@@ -1778,7 +1793,7 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
                                        singleUse |= OpInfo::isLValue(op.op);
                                        v.visitDefault(op);
                                    }));
-        if (singleUse && args.size() != 1)
+        if (singleUse && (level || args.size() != 1))
             return nullptr;
     }
 
@@ -1850,11 +1865,10 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
 
     // Reuse the normal statement visitors so all consumers see the same
     // guards and nonblocking write order. Reject the whole call on a gap.
-    size_t left = 128;
     auto expand = [&](auto&& self, const Statement& stmt, bool guarded) -> const Statement* {
-        if (!left)
+        if (!expansion.remaining)
             return nullptr;
-        --left;
+        --expansion.remaining;
         if (const auto* block = stmt.as_if<BlockStatement>())
             return block->blockKind == StatementBlockKind::Sequential ? self(self, block->body, guarded) : nullptr;
         if (singleUse && stmt.kind != StatementKind::ExpressionStatement)
@@ -1893,6 +1907,14 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
                                                        branch->check, *yes, no, expr.sourceRange);
         }
         const auto* effect = stmt.as_if<ExpressionStatement>();
+        if (effect && effect->expr.kind == ExpressionKind::Call) {
+            if (singleUse)
+                return nullptr;
+            // Resolve the child's locals first, then substitute the caller's
+            // arguments. Charge both passes to the same statement budget.
+            const auto* body = expandTask(effect->expr, expansion, level + 1);
+            return body ? self(self, *body, guarded) : nullptr;
+        }
         const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
         if (!write || write->timingControl || write->isCompound())
             return nullptr;
@@ -1919,9 +1941,18 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
         return nodes.emplace<ExpressionStatement>(*copy, expr.sourceRange);
     };
     const auto* result = expand(expand, sub->getBody(), false);
-    if (g_subroutine_cache)
+    if (!level && g_subroutine_cache)
         g_subroutine_cache->task_writes.emplace(call, result);
     return result;
+}
+
+} // namespace
+
+const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr) {
+    if (expr.kind != slang::ast::ExpressionKind::Call)
+        return nullptr;
+    TaskExpansion expansion;
+    return expandTask(expr, expansion, 0);
 }
 
 const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expression& expr) {

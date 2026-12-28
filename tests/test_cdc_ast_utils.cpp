@@ -588,6 +588,95 @@ TEST_CASE("taskRegisterWrites: local copies bind each call in statement order", 
     CHECK(checked == 5);
 }
 
+TEST_CASE("taskRegisterWrites: nested calls share limits and bind only pure inputs", "[cdc][ast_utils][subroutine]") {
+    using namespace slang::ast;
+    std::string source = R"(
+        module dut(input logic clk, d, aux, output logic q);
+            logic state;
+            function automatic logic step(input logic x);
+                state = x;
+                return x;
+            endfunction
+            task automatic hop0(input logic x); q <= x; endtask
+            task automatic swapped(input logic a, b);
+                logic tmp;
+                tmp = b;
+                hop0(tmp);
+            endtask
+            task automatic recurse(input logic a); recurse(a); endtask
+            task automatic first(input logic a); second(a); endtask
+            task automatic second(input logic a); first(a); endtask
+            task automatic inner_effect(input logic a); hop0(step(a)); endtask
+            task automatic outer_effect(input logic a); hop0(a); endtask
+            task automatic get(input logic a, output logic y); y = a; endtask
+            task automatic with_output(input logic a);
+                logic tmp;
+                get(a, tmp);
+                q <= tmp;
+            endtask
+    )";
+    for (int i = 1; i <= 8; ++i)
+        source += "task automatic hop" + std::to_string(i) + "(input logic x); hop" + std::to_string(i - 1) +
+                  "(x); endtask\n";
+    // Each substitution duplicates the input four times and adds two levels.
+    for (int i = 1; i <= 5; ++i) {
+        const std::string previous = i == 1 ? "hop0" : "fold" + std::to_string(i - 1);
+        source += "task automatic fold" + std::to_string(i) + "(input logic x); " + previous +
+                  "((x ^ x) | (x ^ x)); endtask\n";
+    }
+    // A list plus the call, child assignment and rebound assignment for each invocation.
+    for (int n : {42, 43}) {
+        source += "task automatic many" + std::to_string(n) + "(input logic x);\n";
+        for (int i = 0; i < n; ++i)
+            source += "hop0(x);\n";
+        source += "endtask\n";
+    }
+    source += R"(
+            always @(posedge clk) swapped(d, aux);
+            always @(posedge clk) swapped(aux, d);
+            always @(posedge clk) recurse(d);
+            always @(posedge clk) first(d);
+            always @(posedge clk) inner_effect(d);
+            always @(posedge clk) outer_effect(step(d));
+            always @(posedge clk) with_output(d);
+            always @(posedge clk) hop8(d);
+            always @(posedge clk) hop7(d);
+            always @(posedge clk) fold5(d);
+            always @(posedge clk) fold4(d);
+            always @(posedge clk) many43(d);
+            always @(posedge clk) many42(d);
+        endmodule
+    )";
+    auto compiled = testutils::cdc::compileInlineSV(source, "task_nested");
+    REQUIRE(compiled);
+    sv_cdccheck::SubroutineReadsCache cache;
+    size_t checked = 0;
+    for (const auto* top : compiled.compilation->getRoot().topInstances) {
+        for (const auto& block : top->body.membersOfType<ProceduralBlockSymbol>()) {
+            const auto& stmt = block.getBody().as<TimedStatement>().stmt;
+            const auto& call = stmt.as<ExpressionStatement>().expr.as<CallExpression>();
+            const auto name = call.getSubroutineName();
+            CAPTURE(name);
+            const auto* body = sv_cdccheck::taskRegisterWrites(call);
+            CHECK(body == sv_cdccheck::taskRegisterWrites(call));
+            if (name == "fold4") {
+                CHECK(body);
+            } else if (name == "hop7" || name == "many42" || name == "swapped") {
+                REQUIRE(body);
+                std::vector<const AssignmentExpression*> writes;
+                collectAssignmentExprs(*body, writes);
+                REQUIRE(writes.size() == (name == "many42" ? 42 : 1));
+                for (const auto* write : writes)
+                    CHECK(&write->right() == call.arguments()[name == "swapped" ? 1 : 0]);
+            } else {
+                CHECK_FALSE(body);
+            }
+            ++checked;
+        }
+    }
+    CHECK(checked == 13);
+}
+
 TEST_CASE("subroutineReads: one read per signal bits, and indices fixed by constant arguments",
           "[cdc][ast_utils][subroutine]") {
     const char* source = R"(

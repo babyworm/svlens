@@ -51,3 +51,5 @@ For each bus, independent simulation covered a full cycle with pauses.
 For the first set a separate state traversal also followed both update
 values from reset. These public examples are regression inputs and were
 used in tool development.
+
+[Register path cases](routes/README.md) independently check which source bits and controls reach each receiving FF. Score them separately from the flat pairs.

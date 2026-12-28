@@ -708,14 +708,22 @@ sample_filter dut(clk_b, ACTIVE, tx, f);
 always_ff @(posedge clk_b) rx <= f;
 assign y = {rx, f};
 """
-        def paths(select, module=leaf, extra="", extended=False):
+        def bypass_rows(select, module=leaf, extra="", extended=False):
             rtl = body.replace("ACTIVE", select).replace("rx <= f;", "rx <= f" + extra + ";")
             rows = self.report(rtl, extra=module, extended=extended)["crossings"]
-            return {r["dest"] for r in rows if r["source"] == "top.tx" and r["rule"] == "Ac_cdc01"}
+            return [r for r in rows if r["source"] == "top.tx" and r["rule"].startswith("Ac_cdc")]
+
+        def paths(select, module=leaf, extra="", extended=False):
+            return {r["dest"] for r in bypass_rows(select, module, extra, extended)
+                    if r["rule"] == "Ac_cdc01" or (r["rule"] == "Ac_cdc05" and r["dest"] == "top.dut.stored")}
 
         for extended in (False, True):
             with self.subTest(extended=extended):
-                self.assertEqual(paths("1'b1", extended=extended), {"top.dut.stored"})
+                # The selected output feeds both rx and y[0]. Only rx has a second capture.
+                row, = bypass_rows("1'b1", extended=extended)
+                self.assertEqual((row["dest"], row["rule"], row["category"], row["sync_type"]),
+                                 ("top.dut.stored", "Ac_cdc05", "VIOLATION", "two_ff"))
+                self.assertIn("top.y", row["rationale"])
                 for select in ("1'b0", "1'bx", "1'bz", "sel"):
                     self.assertIn("top.rx", paths(select, extended=extended))
                 self.assertIn("top.rx", paths("1'b1", extra=" ^ tx", extended=extended))

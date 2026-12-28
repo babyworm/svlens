@@ -1392,7 +1392,7 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
             std::vector<SignalBits> indices;
             collectIndexReads(expr, indices);
             for (auto& index : indices)
-                push(std::move(index), {via.output, false, true, "index"});
+                push(std::move(index), {via.output, false, true, "index", via.inactive});
             via.positional &= signal->exact;
             if (!via.splitRows) {
                 const auto rows = signal->count;
@@ -1447,7 +1447,7 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
             return;
         }
         for (const auto& c : mux.conditions)
-            routeReads(*c.expr, {}, {via.output, false, true, "?:"}, push);
+            routeReads(*c.expr, {}, {via.output, false, true, "?:", via.inactive}, push);
         via.operation = "?:";
         routeReads(mux.left(), want, via, push);
         routeReads(mux.right(), want, via, push);
@@ -3050,10 +3050,17 @@ private:
                 bool logic = driver->logic || !driver->exact;
                 for (const auto* other : active)
                     logic |= other != driver && !intersect(intersect(driver->target, other->target), bits).empty();
+                // A literal on this instance's select pin determines the same
+                // live arm for both FF reachability and bit-level tracing.
+                const auto* value = driver->value;
+                if (value && from.parent && !driver->block && !driver->logic) {
+                    if (const auto* arm = tiedMuxArm(*value, factsOf(facts_, from.inst)))
+                        value = arm;
+                }
                 // Bit positions alone cannot prove a transparent alias. A
                 // second constant driver or inversion can leave one origin.
                 if (tracing())
-                    task.feed.logic |= logic || driver->child || !driver->value || !isWholeSignal(*driver->value);
+                    task.feed.logic |= logic || driver->child || !value || !isWholeSignal(*value);
                 const auto value_bits =
                     driver->exact ? shifted(intersect(bits, driver->target), driver->offset - driver->target.lo)
                                   : BitRange{driver->offset,
@@ -3085,10 +3092,10 @@ private:
                 }
                 if (tracing()) {
                     const bool disabled = write_ && write_->excluded(from, *driver, drivers->second);
-                    auto* expression = driver->value;
+                    auto* expression = value;
                     auto push = [&](SignalBits read, Projection via) {
                         via.inactive |= disabled;
-                        const auto op = expression == driver->value         ? displayOperation(*expression, via)
+                        const auto op = expression == value                 ? displayOperation(*expression, via)
                                         : expression == driver->target_expr ? "index"
                                                                             : "if";
                         task.pending.push_back({&from, std::move(read), logic, via, expression->sourceRange.start(), op,
@@ -3096,16 +3103,14 @@ private:
                     };
                     const auto target = intersect(bits, driver->target);
                     const auto* selected = write_ && from.path == write_->root.path && !driver->block && !driver->logic
-                                               ? write_->simplify(*driver->value)
+                                               ? write_->simplify(*value)
                                                : nullptr;
-                    if (!selected && from.parent && !driver->block && !driver->logic)
-                        selected = tiedMuxArm(*driver->value, factsOf(facts_, from.inst));
                     if (selected) {
-                        routeReads(*driver->value, value_bits, {target, driver->exact, false, {}, true}, push);
+                        routeReads(*value, value_bits, {target, driver->exact, false, {}, true}, push);
                         routeReads(*selected, value_bits, {target, driver->exact}, push);
                     } else if (write_ && driver->loop && write_->blockedRows.contains({from.path, driver})) {
                         const auto& blocked = write_->blockedRows.at({from.path, driver});
-                        routeReads(*driver->value, value_bits, {target, driver->exact, false, {}, false, true},
+                        routeReads(*value, value_bits, {target, driver->exact, false, {}, false, true},
                                    [&](SignalBits read, Projection via) {
                                        if (!via.control && read.stride) {
                                            for (auto row : blocked)
@@ -3115,7 +3120,7 @@ private:
                                        push(std::move(read), via);
                                    });
                     } else
-                        routeReads(*driver->value, value_bits, {target, driver->exact}, push);
+                        routeReads(*value, value_bits, {target, driver->exact}, push);
                     for (const auto* guard : driver->guards) {
                         expression = guard;
                         routeReads(*guard, {}, {target, false, true, "if"}, push);
@@ -3130,7 +3135,7 @@ private:
                     continue;
                 }
                 std::vector<SignalBits> reads;
-                feedingBits(*driver->value, value_bits, reads, logic);
+                feedingBits(*value, value_bits, reads, logic);
                 if (driver->target_expr)
                     collectIndexReads(*driver->target_expr, reads);
                 for (const auto* guard : driver->guards)

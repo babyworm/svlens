@@ -132,6 +132,9 @@ class NetworkExplorer(unittest.TestCase):
         self.page.locator("#nx-in").click()
         zoom = self.page.locator("#nx-fit").inner_text()
         self.inspector.locator("button", has_text="Events").click()
+        # The event timeline changes the canvas height. Flush resize observers.
+        self.page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        self.assertEqual(self.page.locator("#nx-fit").inner_text(), zoom)
         self.signal("birch.meta")
         self.page.locator("#nx-depth").select_option("1")
         self.page.locator("#nx-back").click()
@@ -967,6 +970,60 @@ clock -name aclk -domain D -period 10
         expect(self.page.locator("#trace-path .arrow")).to_have_count(1)
         self.page.locator("#trace-path button").click()
         expect(edges).to_have_count(8)
+
+    def test_long_capture_window_pages_back_to_the_first_step(self):
+        src = BENCH.parent / "data_hold/direct/late.sv"
+        report = self.open_report("cdc", "late", "--data-hold-direct", "late.stage1", path=src)
+        row, = [r for r in report["crossings"] if r.get("hold_check")]
+        self.finding("Ac_cdc04", row["id"])
+        self.inspector.locator("#nx-evidence-tabs button", has_text="Events").click()
+        details = self.page.locator("#nx-details")
+        pages = details.locator(".nx-window-pages")
+        items = details.locator(".nx-replay li")
+        self.assertEqual(len(row["hold_check"]["trace"]), 92)
+        for start, end in ((53, 92), (13, 52), (1, 12)):
+            expect(pages).to_contain_text(f"{start}–{end} of 92")
+            expect(items).to_have_count(end - start + 1)
+            expect(items.first).to_have_text(row["hold_check"]["trace"][start-1])
+            if start > 1:
+                pages.get_by_text("Earlier").click()
+        expect(pages.get_by_text("Earlier")).to_be_disabled()
+        pages.get_by_text("Later").click()
+        expect(pages).to_contain_text("13–52 of 92")
+        details.locator('.nx-window button[data-step="91"]').click()
+        expect(items.last).to_have_text(row["hold_check"]["trace"][-1])
+        expect(details.locator('li[aria-current="step"]')).to_contain_text("word_q[0]")
+        expect(pages.get_by_text("Later")).to_be_disabled()
+
+    def test_capture_window_uses_the_visible_trace_and_its_own_vcd(self):
+        src = BENCH.parent / "opentitan/hold_usb_startup"
+        report = self.open_report("cdc", "usb_startup", "--sgdc", src / "open.sgdc",
+                                  "--data-hold-direct", "usb_startup.stage1", "--data-hold-periodic",
+                                  "--data-hold-vcd", "waves", "--rtl-context", path=src / "usb_startup.sv")
+        row, = report["crossings"]
+        self.finding("Ac_cdc04", row["id"])
+        check = row["hold_check"]
+        details = self.page.locator("#nx-details")
+        for name, evidence, steps in (("Events", check, [9, 10]), ("Periodic", check["periodic"], [11, 13, 14])):
+            self.inspector.locator("#nx-evidence-tabs button", has_text=name).click()
+            bar = details.locator(".nx-window")
+            expect(bar).to_contain_text("link_state_q[0]")
+            expect(bar).to_contain_text("stage1[0]")
+            expect(details).to_contain_text(evidence["vcd"])
+            if name == "Events":
+                expect(bar).to_contain_text("No earlier sys_clk edge")
+            else:
+                expect(details).not_to_contain_text(check["vcd"])
+            buttons = bar.locator("button")
+            self.assertEqual([int(k) for k in buttons.evaluate_all("els=>els.map(e=>e.dataset.step)")], steps)
+            for index, step in enumerate(steps):
+                buttons.nth(index).click()
+                selected = details.locator('li[aria-current="step"]')
+                expect(selected).to_have_count(1)
+                expect(selected).to_be_focused()
+                expect(selected).to_contain_text(evidence["trace"][step - 1])
+                expect(selected).to_be_in_viewport()
+            self.assertEqual(details.locator("li").count(), len(evidence["trace"]))
 
     def test_acceptance_events_include_secondary_failures_and_their_order(self):
         sys.path.insert(0, str(BENCH / "progress"))

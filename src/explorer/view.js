@@ -75,6 +75,60 @@ function pages(container, values, render, first = 40, remember) {
   }
   append();
 }
+// One-based indices refer to this replay only. A periodic recheck can
+// reach a different bit or a different capture from the free-clock trace.
+function captureWindow(box, data) {
+  const w = data.capture_window, steps = data.trace;
+  const bar = add(box,'div',null,'nx-window');
+  const controls = new Map();
+  function marker(step, label, kind) {
+    if (!step) { add(bar,'span',label,'nx-muted'); return; }
+    const b = button(bar,'',()=>show(step,true));
+    b.dataset.step = step;
+    b.className = kind;
+    add(b,'strong',step);
+    add(b,'span',label);
+    controls.set(b,step);
+  }
+  marker(w.previous_clock_step,(w.previous_clock_step?'Previous ':'No earlier ')+w.dest_clock+' edge','nx-prior');
+  marker(w.change_step,w.source_bit+(w.change_step?' changes':' · change unresolved'),'nx-change');
+  marker(w.capture_step,(w.receiver_bit || 'Receiver')+(w.role==='copy'?' samples data':' depends on input'),'nx-capture');
+  const pageSize = 40;
+  const paging = steps.length>pageSize && add(box,'div',null,'nx-window-pages');
+  const list = add(box,'ol',null,'nx-trace nx-replay');
+  if (data.vcd) add(box,'code','VCD · '+data.vcd,'nx-wave');
+  function show(step, focus) {
+    // Anchor pages at the capture so adjacent steps stay together there.
+    const end = steps.length - Math.floor((steps.length-step)/pageSize)*pageSize;
+    const start = Math.max(1,end-pageSize+1);
+    if (paging) {
+      paging.replaceChildren();
+      button(paging,'Earlier',()=>show(Math.max(1,start-1),true)).disabled = start===1;
+      add(paging,'span',start+'–'+end+' of '+steps.length);
+      button(paging,'Later',()=>show(Math.min(steps.length,end+1),true)).disabled = end===steps.length;
+    }
+    list.start = start;
+    list.replaceChildren();
+    for (let n=start;n<=end;n++) {
+      const li = add(list,'li',steps[n-1]);
+      if (n===step) {
+        li.setAttribute('aria-current','step');
+        li.tabIndex = -1;
+      }
+    }
+    for (const [b,n] of controls) b.setAttribute('aria-pressed',String(n===step));
+    const item = list.children[step-start];
+    if (focus) item.focus({preventScroll:true});
+    // Start on a full line, even with wrapped signal names.
+    list.style.paddingBottom = '0';
+    const max = list.scrollHeight-list.clientHeight;
+    const top = Math.min(max,item.offsetTop - (list.clientHeight-item.offsetHeight)/2);
+    const first = Array.from(list.children).find(li=>li.offsetTop>=top) || item;
+    list.style.paddingBottom = Math.max(0,first.offsetTop-max)+'px';
+    list.scrollTop = first.offsetTop;
+  }
+  show(w.change_step || w.capture_step,false);
+}
 function findingButton(container, i) {
   const f = findings[i];
   const text = [f.id || level(f), rule(f), destName(f) || f.port].filter(Boolean).join(' · ');
@@ -259,6 +313,7 @@ function inspect(state) {
       if (!data?.trace?.length) return;
       tab(label + ' · ' + data.trace.length,()=>{
         add(box,'p',data.reason || data.failure);
+        if (data.capture_window) return captureWindow(box,data);
         const list = add(box,'ol','','nx-trace');
         pages(list,data.trace,step=>{
           if (typeof step === 'string') { add(list,'li',step); return; }
@@ -351,7 +406,6 @@ function saveView() {
   const state = current();
   state.depth = $('depth').value;
   state.scroll = $('details').scrollTop;
-  state.camera = {tx,ty,zoom,w:scene.clientWidth,h:scene.clientHeight};
 }
 function goTo(index) {
   if (index < 0 || index >= history.length) return;

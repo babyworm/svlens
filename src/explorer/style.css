@@ -133,6 +133,28 @@ body.nx-active > :not(#nx) { display: none !important; }
 #nx-details button { display:block; padding:5px 0; color:#bfdbfa; width:100%; text-align:left; font:13px var(--mono); overflow-wrap:anywhere; }
 #nx-details button:hover { text-decoration:underline; }
 #nx-details button[data-site] { padding:2px 0; color:var(--blue); font-size:12px; }
+#nx-main:has(.nx-window) { grid-template-rows:45px auto minmax(0,1fr) min(326px,47%); }
+#nx-details:has(.nx-window) { display:flex; flex-direction:column; gap:8px; padding:10px 18px; }
+#nx-details:has(.nx-window) p { margin:0; }
+#nx-details .nx-window { display:flex; align-items:center; flex-wrap:wrap; gap:5px 12px; }
+#nx-details .nx-window button {
+  display:flex; align-items:center; gap:8px; padding:5px 9px; width:auto;
+  border:1px solid var(--line); font-size:12px; color:var(--ink);
+}
+#nx .nx-window button[aria-pressed=true] { background:#233346; border-color:var(--accent); }
+#nx .nx-window button strong { color:var(--blue); font-variant-numeric:tabular-nums; }
+#nx .nx-window .nx-change strong { color:var(--accent); }
+#nx .nx-window .nx-capture strong { color:var(--amber); }
+#nx-details .nx-window-pages { display:flex; align-items:center; gap:10px; font-size:12px; }
+#nx-details .nx-window-pages button { width:auto; padding:0; }
+#nx-details .nx-replay {
+  flex:1; min-height:72px; overflow:auto; position:relative;
+  margin:0; padding:0 0 0 48px; font-variant-numeric:tabular-nums;
+}
+#nx-details .nx-replay li { padding:1px 8px; }
+#nx-details .nx-replay li[aria-current=step] { background:#1e3545; box-shadow:inset 2px 0 var(--accent); }
+#nx-details .nx-replay li[aria-current=step]::marker { color:var(--accent); }
+#nx-details .nx-wave { font-size:11px; color:var(--muted); }
 #nx-main:has(:is(#nx-rtl-tab,#nx-path-tab)[aria-pressed=true]) { grid-template-rows:45px auto minmax(0,1fr) min(276px,48%); }
 #nx-details:has(.nx-rtl,.nx-hop-info) { padding:10px 18px; }
 #nx .nx-hop-info { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:20px; }

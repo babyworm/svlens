@@ -534,6 +534,14 @@ that violates data-hold. A **proven** data-hold result applies to the
 modeled bits and assumptions. The structural check can still report an
 asynchronous crossing without a recognized synchronizer.
 
+For a replayed data-hold violation, select the previous clock edge, the
+source change or the final sample above the **Events** list to jump to
+that step. A first sample may have no earlier receiving edge. When the
+source contributes through logic, the sample names a dependency.
+**Periodic** has a separate trace and separate step numbers. These
+controls work without a VCD file. You can zoom and pan the graph while
+comparing the traces. Click the zoom percentage to fit it again.
+
 When branches reach the same FF, use the route selector next to
 **Example path** or **Partial trace**. The viewer shows up to two recorded
 examples. It prefers one data and one control route when both exist.

@@ -24,10 +24,16 @@ function transform() {
 }
 function fit() {
   if (!bounds || !scene.clientWidth) return;
+  delete current().camera;
   const w = scene.clientWidth, h = scene.clientHeight;
   zoom = Math.min(1.26, (w-32)/bounds.w, (h-20)/bounds.h);
   tx = (w-bounds.w*zoom)/2 - bounds.x*zoom;
   ty = (h-bounds.h*zoom)/2 - bounds.y*zoom;
+  transform();
+}
+// Keep a user-selected graph point centered when the inspector changes height.
+function manualView() {
+  current().camera = {x:tx-scene.clientWidth/2, y:ty-scene.clientHeight/2, zoom};
   transform();
 }
 function zoomAt(factor, x=scene.clientWidth/2, y=scene.clientHeight/2) {
@@ -35,7 +41,7 @@ function zoomAt(factor, x=scene.clientWidth/2, y=scene.clientHeight/2) {
   tx = x - (x-tx)*next/zoom;
   ty = y - (y-ty)*next/zoom;
   zoom = next;
-  transform();
+  manualView();
 }
 let drag;
 scene.addEventListener('pointerdown', e => {
@@ -44,7 +50,7 @@ scene.addEventListener('pointerdown', e => {
   drag = {x: e.clientX - tx, y: e.clientY - ty};
 });
 scene.addEventListener('pointermove', e => {
-  if (drag) { tx = e.clientX - drag.x; ty = e.clientY - drag.y; transform(); }
+  if (drag) { tx = e.clientX - drag.x; ty = e.clientY - drag.y; manualView(); }
 });
 scene.addEventListener('lostpointercapture', () => { drag = null; });
 scene.addEventListener('wheel', e => {
@@ -61,10 +67,11 @@ $('in').onclick = () => zoomAt(1.2);
 $('out').onclick = () => zoomAt(1/1.2);
 $('fit').onclick = fit;
 function restoreCamera(camera) {
-  if (camera && camera.w===scene.clientWidth && camera.h===scene.clientHeight) {
-    ({tx,ty,zoom} = camera);
-    transform();
-  } else fit();
+  if (!camera) return fit();
+  tx = camera.x + scene.clientWidth/2;
+  ty = camera.y + scene.clientHeight/2;
+  zoom = camera.zoom;
+  transform();
 }
 new view.ResizeObserver(()=>{
   restoreCamera(current().camera);

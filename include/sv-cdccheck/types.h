@@ -615,7 +615,7 @@ struct DeliveryOutcome {
     struct Step {
         char edge;
         std::map<std::string, bool> inputs;
-        bool accept, take, ready = false;
+        bool accept, take, ready = false, offer = false, pending = false;
         std::string sent, expected, received;
     };
     struct Recovery {
@@ -630,10 +630,12 @@ struct DeliveryOutcome {
 };
 
 struct DeliveryCheck : DeliveryOutcome {
+    enum class Property { Delivery, Progress, Return, Ready, Accept };
+    Property property = Property::Delivery;
     using Liveness = DeliveryOutcome;
     std::optional<Liveness> liveness;
     std::string name, clock_model, source_clock, dest_clock, accept, take, reset;
-    std::string progress_allow, return_ready;
+    std::string progress_allow, return_ready, source_offer;
     uint32_t progress_source_edges = 0, progress_dest_edges = 0;
     bool reset_active = false;
     std::optional<double> source_period_ns, dest_period_ns;

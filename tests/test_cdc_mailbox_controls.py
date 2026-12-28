@@ -12,10 +12,12 @@ BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
 sys.path.insert(0, str(BENCH / "progress"))
 from liveness import design as repaired
 from return_ready import design as return_design
+from source_handshake import design as source_design
 
 LOCAL = (BENCH / "receiver.sgdc").read_text()
 PROGRESS = (BENCH / "progress.yaml").read_text()
 RETURN = (BENCH / "return.yaml").read_text()
+SOURCE = (BENCH / "source.yaml").read_text()
 CLOCKS = LOCAL.split("input -name")[0]
 
 
@@ -59,6 +61,102 @@ class MailboxControls(unittest.TestCase):
                                            "unsupported": "CAUTION", "unproven": "CAUTION"}[check["status"]])
         self.assertEqual(len({r["id"] for r in rows}), len(rows))
         return check, safety
+
+    def source_checks(self, rtl, contract=SOURCE, **kwargs):
+        rows, md = self.report("birch", contract=contract, rtl=rtl, **kwargs)
+        checks = []
+        for rule in ("ready", "accept"):
+            row, = [r for r in rows if r["rule"] == f"Data_{rule}"]
+            check = row[f"{rule}_check"]
+            self.assertEqual(row["category"], {"proven": "INFO", "violated": "VIOLATION",
+                                               "unsupported": "CAUTION", "unproven": "CAUTION"}[check["status"]])
+            self.assertIn(f"Data {rule}", md)
+            for step in check["trace"]:
+                self.assertEqual(step["pending"], bool(step["expected"]))
+                if step["edge"] == "D":
+                    self.assertFalse(step["offer"] or step["ready"] or step["accept"])
+            checks.append(check)
+        return checks
+
+    def test_source_checks_cover_failures_before_the_delivery_monitor(self):
+        early = source_design("birch_source_early")
+        miss = source_design("birch_source_miss")
+        for rtl in (early, miss):
+            before, _ = self.report("birch", rtl=rtl, contract=RETURN)
+            for key in ("delivery_check", "progress_check", "return_check"):
+                self.assertEqual([r[key]["status"] for r in before if key in r], ["proven"])
+            after, _ = self.report("birch", rtl=rtl, contract=SOURCE)
+            self.assertEqual([r for r in after if r["rule"] not in ("Data_ready", "Data_accept")], before)
+        ready, accept = self.source_checks(early)
+        self.assertEqual(ready["failure"], "early_ready")
+        self.assertEqual(accept["status"], "proven")
+        self.assertTrue(ready["trace"][-1]["pending"])
+        ready, accept = self.source_checks(miss)
+        self.assertEqual(ready["status"], "proven")
+        self.assertEqual(accept["failure"], "missed_accept")
+        last = accept["trace"][-1]
+        self.assertTrue(last["offer"] and last["ready"] and not last["accept"])
+        self.assertEqual(last["sent"][-1], "0")
+
+    def test_source_labels_and_shortest_prefixes(self):
+        cases = json.loads((BENCH / "progress/source_handshake.json").read_text())["cases"]
+        self.assertEqual(len(cases), 20)
+        for case in cases:
+            name, model = case["design"], case["clock_model"]
+            with self.subTest(name=name, model=model):
+                checks = self.source_checks(source_design(name), SOURCE.replace("free", model))
+                for rule, check in zip(("ready", "accept"), checks):
+                    self.assertEqual(check["source_offer"], "birch.offer")
+                    self.assertEqual(check["return_ready"], "birch.ready")
+                    self.assertEqual(check.get("failure", check["status"]), case[rule])
+                    self.assertEqual(len(check["trace"]) or None, case[rule + "_edges"])
+                    pending = False
+                    for step in check["trace"]:
+                        self.assertEqual(step["pending"], pending)
+                        if step["edge"] == "S":
+                            self.assertEqual(step["offer"], step["inputs"]["birch.offer"])
+                        pending = step["accept"] or (pending and not step["take"])
+
+    def test_source_checks_do_not_need_a_deadline_or_continued_permission(self):
+        contract = (BENCH / "delivery.yaml").read_text() + "    return_ready: ready\n    source_offer: offer\n"
+        rtl = source_design("birch_source_early")
+        mode = LOCAL + "set_case_analysis -name allow -value 0\n"
+        ready, accept = self.source_checks(rtl, contract, sgdc=mode)
+        self.assertEqual(ready["failure"], "early_ready")
+        self.assertEqual(accept["status"], "proven")
+        mode = LOCAL + "set_case_analysis -name offer -value 0\n"
+        checks = self.source_checks(rtl, contract, sgdc=mode)
+        self.assertEqual([c["status"] for c in checks], ["unproven", "unproven"])
+        self.assertTrue(all(not c["trace"] for c in checks))
+
+    def test_source_unsupported_and_budget_are_not_proofs(self):
+        for name in ("src", "rst_n", "msg", "missing"):
+            with self.subTest(name=name):
+                checks = self.source_checks(repaired("birch"), SOURCE.replace("source_offer: offer", f"source_offer: {name}"))
+                self.assertEqual([c["status"] for c in checks], ["unsupported", "unsupported"])
+        _, accept = self.source_checks(source_design("birch_source_second"), extra=("--data-hold-depth", "3"))
+        self.assertEqual(accept["status"], "unproven")
+        self.assertNotIn("failure", accept)
+        self.assertEqual(accept["trace"], [])
+
+    def test_source_accept_truth_tables(self):
+        for mask in range(256):
+            rtl = source_design(f"birch_source_mask{mask:03d}")
+            for model in ("free", "periodic"):
+                with self.subTest(mask=mask, model=model):
+                    ready, accept = self.source_checks(rtl, SOURCE.replace("free", model))
+                    # A second acceptance while full toggles the request back.
+                    expected = "unproven" if mask < 16 else "early_ready" if mask & 15 else "proven"
+                    self.assertEqual(ready.get("failure", ready["status"]), expected)
+                    if mask == 0xc0:
+                        self.assertEqual(accept["status"], "proven")
+                        continue
+                    self.assertEqual(accept["status"], "violated")
+                    self.assertEqual(len(accept["trace"]), 2 if mask >> 4 == 12 else 1)
+                    last = accept["trace"][-1]
+                    index = 4 * last["ready"] + 2 * last["offer"] + int(last["sent"][-1])
+                    self.assertEqual(last["accept"], bool(mask & (1 << index)))
+                    self.assertNotEqual(last["accept"], last["ready"] and last["offer"])
 
     def test_independent_pdr_labels_and_shortest_traces(self):
         reference = json.loads((BENCH / "progress/cases.json").read_text())

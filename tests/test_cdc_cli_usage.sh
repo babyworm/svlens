@@ -130,6 +130,10 @@ bad_delivery "duplicate key" "transfers: [{$transfer, progress_allow: go, progre
 bad_delivery "return_ready" "transfers: [{$transfer, return_ready: null}]"
 bad_delivery "return_ready" "transfers: [{$transfer, return_ready: [ready]}]"
 bad_delivery "duplicate key" "transfers: [{$transfer, return_ready: ready, return_ready: other}]"
+bad_delivery "return_ready" "transfers: [{$transfer, source_offer: offer}]"
+bad_delivery "source_offer" "transfers: [{$transfer, return_ready: ready, source_offer: null}]"
+bad_delivery "source_offer" "transfers: [{$transfer, return_ready: ready, source_offer: [offer]}]"
+bad_delivery "duplicate key" "transfers: [{$transfer, return_ready: ready, source_offer: a, source_offer: b}]"
 bad_delivery "clock_model" "transfers: [{${transfer/free/auto}}]"
 rc=0
 "$BIN" all "${TWO[@]}" -o "$W/delivery_all" --cdc-data-delivery "$W/delivery.yaml" \

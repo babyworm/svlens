@@ -1067,7 +1067,8 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (c.direct_capture)
             out << "- Direct capture on each passed edge with asynchronous controls inactive.\n";
         if (const auto& d = c.delivery_check) {
-            const bool returning = !d->return_ready.empty();
+            const bool returning = d->property == DeliveryCheck::Property::Return;
+            const bool source = !d->source_offer.empty();
             out << "- Data " << c.relationship << " for " << mdEscape(d->name) << " is " << mdEscape(d->status) << " ("
                 << mdEscape(d->clock_model);
             if (d->source_period_ns && d->dest_period_ns)
@@ -1078,6 +1079,9 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             if (returning)
                 out << "- After every take, sample " << mdEscape(d->return_ready) << " high on a later "
                     << mdEscape(d->source_clock) << " edge.\n";
+            if (source)
+                out << "- Sample offer " << mdEscape(d->source_offer) << " and ready " << mdEscape(d->return_ready)
+                    << " before each source update.\n";
             for (const auto& assumption : d->assumptions)
                 out << "- " << mdEscape(assumption) << "\n";
             const DeliveryOutcome* live = returning ? d.get() : d->liveness ? &*d->liveness : nullptr;
@@ -1118,7 +1122,10 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 out << "- Step " << d->trace.size() << " (" << last.edge << ") ended in " << mdEscape(d->failure);
                 if (!last.expected.empty())
                     out << ", expected " << last.expected;
-                if (d->progress_allow.empty())
+                if (source)
+                    out << ", pending=" << int(last.pending) << ", ready=" << int(last.ready)
+                        << ", offer=" << int(last.offer) << ", accept=" << int(last.accept);
+                else if (d->progress_allow.empty())
                     out << (last.take ? ", received " : ", sent ") << (last.take ? last.received : last.sent);
                 else
                     out << ", no take";
@@ -1839,18 +1846,17 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
             out << ", \"direct_capture\": true";
         if (const auto& d = c.delivery_check) {
             const auto quote = [](const std::string& value) { return "\"" + jsonEscape(value) + "\""; };
-            const bool returning = !d->return_ready.empty();
-            out << (returning                   ? ", \"return_check\": "
-                    : d->progress_allow.empty() ? ", \"delivery_check\": "
-                                                : ", \"progress_check\": ")
+            out << ", " << quote(c.relationship + "_check") << ": "
                 << "{\"name\": " << quote(d->name) << ", \"clock_model\": " << quote(d->clock_model)
                 << ", \"source_clock\": " << quote(d->source_clock) << ", \"dest_clock\": " << quote(d->dest_clock);
             if (d->source_period_ns)
                 out << ", \"source_period_ns\": " << periodText(*d->source_period_ns);
             if (d->dest_period_ns)
                 out << ", \"dest_period_ns\": " << periodText(*d->dest_period_ns);
-            if (returning)
+            if (!d->return_ready.empty())
                 out << ", \"return_ready\": " << quote(d->return_ready);
+            if (!d->source_offer.empty())
+                out << ", \"source_offer\": " << quote(d->source_offer);
             if (!d->progress_allow.empty())
                 out << ", \"progress_allow\": " << quote(d->progress_allow)
                     << ", \"progress_source_edges\": " << d->progress_source_edges
@@ -1878,8 +1884,11 @@ void ReportGenerator::writeJSON(std::ostream& out) const {
                     const auto& step = steps[j];
                     out << (j ? ", " : "") << "{\"edge\": \"" << step.edge << "\", \"inputs\": ";
                     writeInputs(step.inputs);
-                    if (returning)
+                    if (!d->return_ready.empty())
                         out << ", \"ready\": " << (step.ready ? "true" : "false");
+                    if (!d->source_offer.empty())
+                        out << ", \"offer\": " << (step.offer ? "true" : "false")
+                            << ", \"pending\": " << (step.pending ? "true" : "false");
                     out << ", \"accept\": " << (step.accept ? "true" : "false")
                         << ", \"take\": " << (step.take ? "true" : "false") << ", \"sent\": " << quote(step.sent)
                         << ", \"expected\": " << quote(step.expected) << ", \"received\": " << quote(step.received)

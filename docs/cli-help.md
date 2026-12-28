@@ -914,6 +914,13 @@ a take](schema/cdc_report.md#source-readiness-after-a-take). The separate
 permission drops. Both clocks must keep running. This field works without
 the deadline fields. See the [example](../bench/agent_review/return.yaml).
 
+For an interface with one outstanding word, add `source_offer: offer`
+alongside `return_ready: ready` to enable [source handshake checks](schema/cdc_report.md#single-slot-source-handshake).
+`Data_ready` checks that an occupied slot cannot advertise space.
+`Data_accept` checks acceptance against ready AND offer. Use the
+[example contract](../bench/agent_review/source.yaml) only when the
+interface requires both properties.
+
 ### Data-hold search limits
 
 The CDC data-hold check tests whether data stays stable through capture.

@@ -21,7 +21,7 @@ struct DeliveryContract {
     std::string reset;
     bool reset_active = false;
     bool periodic = false;
-    std::string progress_allow, return_ready;
+    std::string progress_allow, return_ready, source_offer;
     uint32_t progress_source_edges = 0, progress_dest_edges = 0;
 };
 
@@ -69,6 +69,7 @@ inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& fi
                                                          {"reset_active", &active},
                                                          {"clock_model", &model},
                                                          {"return_ready", &c.return_ready},
+                                                         {"source_offer", &c.source_offer},
                                                          {"progress_allow", &c.progress_allow},
                                                          {"progress_source_edges", &sourceEdges},
                                                          {"progress_dest_edges", &destEdges}};
@@ -92,8 +93,11 @@ inline std::vector<DeliveryContract> readDeliveryContracts(const std::string& fi
                                          "' requires a non-empty single-line scalar without padding");
         }
         const bool progress = !c.progress_allow.empty() || !sourceEdges.empty() || !destEdges.empty();
+        if (!c.source_offer.empty() && c.return_ready.empty())
+            throw std::runtime_error(context + "'source_offer' requires 'return_ready'");
         for (const auto& [key, value] : fields)
-            if (value->empty() && key != "return_ready" && (progress || !key.starts_with("progress_")))
+            if (value->empty() && key != "return_ready" && key != "source_offer" &&
+                (progress || !key.starts_with("progress_")))
                 throw std::runtime_error(context + "missing key '" + key + "'");
         if (progress) {
             const auto count = [&](const std::string& key, const std::string& raw) {

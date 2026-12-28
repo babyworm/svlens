@@ -1879,6 +1879,49 @@ asserted too early. Review delivery safety and the actual offer protocol
 separately. The [return examples](../../bench/agent_review/progress/RETURN_READY.md)
 include a lost acknowledgment on the second word.
 
+#### Single-slot source handshake
+
+Add `source_offer` to a transfer with `return_ready` to enable two
+independent checks. Both bindings are active-high scalar signals.
+The deadline fields are optional. The [example contract](../../bench/agent_review/source.yaml)
+uses the same sender and receiver clocks as the delivery check.
+
+```yaml
+    return_ready: ready
+    source_offer: offer
+```
+
+Use this contract only when the source has **one slot**, ready advertises
+that slot even without an offer, and no additional condition can veto
+acceptance. A queue with multiple free slots or a speculative ready signal
+can legitimately have different behavior.
+
+* `Data_ready` reports `ready_check`. An actual source acceptance occupies
+  the slot until a destination take. Dropping receiver permission leaves
+  it occupied. `early_ready` means ready was high at a source edge while
+  the slot was occupied, even when no new offer occurred.
+* `Data_accept` reports `accept_check`. Acceptance must equal
+  `return_ready && source_offer` at every source edge. A refused handshake
+  yields `missed_accept`. Acceptance with offer low yields
+  `accept_without_offer`, including when both inputs are low.
+  Acceptance with offer high and ready low yields `accept_without_ready`.
+
+Each object contains the transfer bindings, `return_ready`, `source_offer`,
+`assumptions`, `status`, `reason` and `trace`. A `violated` result gives
+one `failure` and a shortest trace ending at the failing source edge.
+Other shortest traces may have different causes. For a proof, `Data_ready`
+requires a reachable acceptance. `Data_accept` requires a reachable edge
+with both ready and offer high. A missing trigger or search limit yields
+`unproven` if no violation was found. An unsupported binding or clock
+model yields `unsupported`.
+
+Trace steps extend the delivery format. `pending` is the slot state before
+the edge. `ready`, `offer` and `accept` sample pre-update values on source
+edges and are false on destination edges. `take` samples on destination
+edges only. Neither source check requires clock fairness. Check eventual
+consumption and the return to ready separately. See the [independent
+labels and shortest trace lengths](../../bench/agent_review/progress/SOURCE_HANDSHAKE.md).
+
 <a id="hold-waveforms"></a>
 
 #### Data-hold waveforms

@@ -4,11 +4,14 @@
 
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <map>
 #include <unordered_map>
 
 namespace sv_cdccheck {
 namespace {
+
+using Property = DeliveryCheck::Property;
 
 struct Unsupported {
     std::string reason;
@@ -34,9 +37,10 @@ class DeliverySearch {
     Functions next_, expected_, sent_, received_;
     std::vector<bool> inputsToDrop_;
     Fn start_ = True, sourceTurn_, destTurn_, resetLevel_, pending_, accept_, take_, bad_, waiting_;
-    Fn ready_ = False;
+    Fn ready_ = False, offer_ = False;
 
-    bool returning() const { return !report_.return_ready.empty(); }
+    bool returning() const { return report_.property == Property::Return; }
+    bool sourceCheck() const { return !report_.source_offer.empty(); }
 
     Fn variable(bool input = false) {
         if (next_.size() >= 2048)
@@ -119,6 +123,14 @@ class DeliverySearch {
     }
 
     Fn withReset(Fn f, bool active) { return bdd_.compose(f, {Fn(active == report_.reset_active)}); }
+
+    Fn sourceSample(const std::string& path) {
+        const Bit pin = scalar(path);
+        const Bit root = pin & ~Bit(1);
+        if (resets_.contains(root) || root == source_ || root == dest_)
+            throw Unsupported{"Source handshake signal " + path + " must be distinct from clocks and resets."};
+        return bdd_.both(sourceTurn_, withReset(function(pin), false));
+    }
 
     const ClockSource* primary(const std::string& path) const {
         const auto it = clocks_.root_by_path.find(path);
@@ -242,12 +254,22 @@ class DeliverySearch {
         Fn remember = accept_;
         Fn waiting = bdd_.both(pending_, take_ ^ 1);
         Fn traffic = False;
-        if (returning()) {
-            const Bit pin = scalar(report_.return_ready);
-            const Bit root = pin & ~Bit(1);
-            if (resets_.contains(root) || root == source_ || root == dest_)
-                throw Unsupported{"Return readiness must be distinct from clocks and resets."};
-            ready_ = bdd_.both(sourceTurn_, withReset(function(pin), false));
+        if (returning() || sourceCheck())
+            ready_ = sourceSample(report_.return_ready);
+        if (sourceCheck()) {
+            // Track actual acceptance, even when the advertised handshake
+            // disagrees. Receiver permission never frees the single slot.
+            offer_ = sourceSample(report_.source_offer);
+            if (report_.property == Property::Ready) {
+                bad_ = bdd_.both(pending_, ready_);
+                traffic = accept_;
+                report_.assumptions.emplace_back("One slot. Only a destination take frees an accepted word.");
+            } else {
+                traffic = bdd_.both(ready_, offer_);
+                bad_ = bdd_.differ(accept_, traffic);
+                report_.assumptions.emplace_back("Acceptance must equal ready AND offer on every source edge.");
+            }
+        } else if (returning()) {
             // Another take cannot clear a pending return. Permission may drop
             // as soon as the destination consumes the original word.
             remember = take_;
@@ -304,10 +326,10 @@ class DeliverySearch {
         for (size_t i = 0; i < rx.size(); ++i) {
             const Fn value = next_[bdd_.level(function(rx[i]))];
             received_.push_back(value);
-            if (!returning() && report_.progress_allow.empty())
+            if (report_.property == Property::Delivery)
                 different = bdd_.either(different, bdd_.differ(expected_[i], value));
         }
-        if (returning() || !report_.progress_allow.empty())
+        if (report_.property != Property::Delivery)
             return traffic;
         const Fn overwrite = bdd_.both(accept_, pending_);
         const Fn wrong = bdd_.both(take_, bdd_.either(pending_ ^ 1, different));
@@ -354,9 +376,11 @@ class DeliverySearch {
         step.accept = eval(accept_, state);
         step.take = eval(take_, state);
         step.ready = eval(ready_, state);
+        step.offer = eval(offer_, state);
+        step.pending = eval(pending_, state);
         step.sent = word(sent_);
         step.received = word(received_);
-        if (eval(pending_, state))
+        if (step.pending)
             step.expected = word(expected_);
         for (const auto& [name, value] : inputs_)
             step.inputs[name] = eval(value, state);
@@ -465,7 +489,21 @@ class DeliverySearch {
         std::vector<DeliveryCheck::Step> trace;
         follow(state, trace, rings, bad_);
         const auto& last = trace.back();
-        if (!report_.progress_allow.empty()) {
+        if (report_.property == Property::Ready) {
+            report_.failure = "early_ready";
+            report_.reason = "The source advertised ready while the previous word was still pending.";
+        } else if (report_.property == Property::Accept) {
+            if (!last.accept) {
+                report_.failure = "missed_accept";
+                report_.reason = "The source did not accept an offer on a ready edge.";
+            } else if (!last.offer) {
+                report_.failure = "accept_without_offer";
+                report_.reason = "The source accepted a word without an offer.";
+            } else {
+                report_.failure = "accept_without_ready";
+                report_.reason = "The source accepted an offer while ready was low.";
+            }
+        } else if (!report_.progress_allow.empty()) {
             report_.failure = "deadline";
             report_.reason = "No take by the specified destination edge while " + report_.progress_allow +
                              " stayed high. The outstanding word is " + last.expected + ".";
@@ -579,6 +617,16 @@ public:
         auto failure = reach(bad_);
         if (!failure.empty()) {
             witness(failure);
+        } else if (sourceCheck()) {
+            const bool ready = report_.property == Property::Ready;
+            if (reach(traffic).empty()) {
+                report_.reason = ready ? "No source acceptance is reachable to occupy the slot."
+                                       : "No source edge with both ready and offer high is reachable.";
+                return;
+            }
+            report_.status = "proven";
+            report_.reason = ready ? "Ready is low on every source edge with an outstanding word."
+                                   : "Acceptance matches ready AND offer on every source edge.";
         } else if (!report_.progress_allow.empty()) {
             if (reach(traffic).empty()) {
                 report_.reason = "No continuously permitted transfer is reachable.";
@@ -613,11 +661,12 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
                     return d.get();
         return clocks.domainForSignal(path);
     };
-    enum class Property { Delivery, Progress, Return };
-    const auto review = [&](const DeliveryContract& c, Property property) {
+    const auto review = [&](const DeliveryContract& c, Property property, const char* name) {
         const bool progress = property == Property::Progress;
         const bool returning = property == Property::Return;
+        const bool source = property == Property::Ready || property == Property::Accept;
         auto check = std::make_shared<DeliveryCheck>();
+        check->property = property;
         check->name = c.name;
         check->clock_model = c.periodic ? "periodic" : "free";
         check->source_clock = qualify(c.source_clock);
@@ -626,19 +675,23 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
         check->reset_active = c.reset_active;
         check->accept = qualify(c.accept);
         check->take = qualify(c.take);
-        if (returning)
+        if (returning || source)
             check->return_ready = qualify(c.return_ready);
+        if (source)
+            check->source_offer = qualify(c.source_offer);
         if (progress) {
             check->progress_allow = qualify(c.progress_allow);
             check->progress_source_edges = c.progress_source_edges;
             check->progress_dest_edges = c.progress_dest_edges;
         }
         auto& row = crossings.emplace_back();
-        row.relationship = returning ? "return" : progress ? "progress" : "delivery";
+        row.relationship = name;
         row.rule = "Data_" + row.relationship;
         row.source_signal = qualify(c.sent);
         row.dest_signal = qualify(c.received);
-        if (returning)
+        if (source)
+            row.path = {check->source_offer, check->return_ready, check->accept};
+        else if (returning)
             row.path = {check->take, check->return_ready};
         else
             row.path = {check->accept, check->take};
@@ -692,7 +745,12 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
             row.category = ViolationCategory::Violation;
             row.severity = Severity::High;
             row.id = "VIOLATION-";
-            if (returning)
+            if (property == Property::Ready)
+                row.recommendation = "Check the busy flag and when the single slot is released after a take.";
+            else if (property == Property::Accept)
+                row.recommendation = "Compare " + check->accept + " with " + check->return_ready + " AND " +
+                                     check->source_offer + " on the final source edge.";
+            else if (returning)
                 row.recommendation = "Trace the acknowledgment from " + check->take + " back to " +
                                      check->return_ready + " on the source clock. Check the ready enable.";
             else
@@ -711,14 +769,20 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
             row.id = "CAUTION-";
             row.recommendation = "Check the transfer bindings, assumptions and search limits.";
         }
-        row.id += returning ? "RETURN-" : progress ? "PROGRESS-" : "DELIVERY-";
+        for (unsigned char ch : row.relationship)
+            row.id += char(std::toupper(ch));
+        row.id += '-';
     };
     for (const auto& c : contracts) {
-        review(c, Property::Delivery);
+        review(c, Property::Delivery, "delivery");
         if (!c.progress_allow.empty())
-            review(c, Property::Progress);
+            review(c, Property::Progress, "progress");
         if (!c.return_ready.empty())
-            review(c, Property::Return);
+            review(c, Property::Return, "return");
+        if (!c.source_offer.empty()) {
+            review(c, Property::Ready, "ready");
+            review(c, Property::Accept, "accept");
+        }
     }
 }
 } // namespace sv_cdccheck

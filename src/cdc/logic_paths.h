@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sv-cdccheck/types.h"
 #include <slang/text/SourceLocation.h>
 #include <cstdint>
 #include <set>
@@ -24,6 +25,7 @@ struct LogicPaths {
         std::string op;
         slang::SourceLocation location;
         bool control;
+        bool possible;
     };
     struct Fork {
         Id prefix = 0;
@@ -32,8 +34,8 @@ struct LogicPaths {
     struct Routes {
         Id primary = 0;
         Fork fork;
-        bool control = false;
-        bool mixed = false;
+        BitRoute bits;
+        BitRoute alternate;
     };
     std::vector<Step> steps;
     std::vector<std::pair<Id, Id>> joins;
@@ -55,34 +57,41 @@ struct LogicPaths {
 
     // A primary path may be shared by unrelated FF pairs. Keep each
     // selection on its own edge, including across masked-edge removal.
-    void record(Id& handle, Id path, Id split, bool control) {
+    void record(Id& handle, Id path, Id split, const BitRoute& bits) {
         if (!path || path == missing)
             return;
         if (!handle) {
-            edges.push_back({path, split ? forks[split - 1] : Fork{}, control});
+            // Coalesced prefixes have identical bit ranges and roles by construction.
+            edges.push_back({path, split ? forks[split - 1] : Fork{}, bits, bits});
             handle = Id(edges.size());
             return;
         }
         auto& saved = edges[handle - 1];
-        if (saved.mixed)
+        if (saved.bits.control != saved.alternate.control)
             return;
-        // Prefer one data and one control witness over two data arms.
-        if (path != saved.primary && (!saved.fork.replacement || control != saved.control)) {
+        // Prefer opposite roles, then distinct paths, then a second lane
+        // mapping through the same expression (e.g. a concatenation).
+        if (bits.control != saved.bits.control || (path != saved.primary && !saved.fork.replacement)) {
             saved.fork = {saved.primary, path};
-            saved.mixed = control != saved.control;
-        } else if (split && !saved.fork.replacement)
+            saved.alternate = bits;
+        } else if (split && !saved.fork.replacement) {
             saved.fork = forks[split - 1];
+            saved.alternate = bits;
+        } else if (!saved.fork.replacement && saved.alternate == saved.bits) {
+            saved.alternate = bits;
+        }
     }
 
     const Routes& routes(Id handle) const { return edges.at(handle - 1); }
 
-    Id step(std::string_view name, std::string_view op, slang::SourceLocation site, bool control) {
+    Id step(std::string_view name, std::string_view op, slang::SourceLocation site, bool control, bool possible) {
         // Different lanes of the same assignment share one displayed hop.
         const auto hash = std::hash<std::string_view>{}(name) ^ std::hash<slang::SourceLocation>{}(site);
         const auto [begin, end] = sites.equal_range(hash);
         for (auto it = begin; it != end; ++it) {
             const auto& item = steps[it->second - 1];
-            if (item.location == site && item.control == control && item.name == name && item.op == op)
+            if (item.location == site && item.control == control && item.possible == possible && item.name == name &&
+                item.op == op)
                 return it->second;
         }
         if (steps.size() >= 250000 || name.size() > remaining) {
@@ -90,7 +99,7 @@ struct LogicPaths {
             return missing;
         }
         remaining -= name.size();
-        steps.push_back({std::string(name), std::string(op), site, control});
+        steps.push_back({std::string(name), std::string(op), site, control, possible});
         sites.emplace(hash, Id(steps.size()));
         return Id(steps.size());
     }

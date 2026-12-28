@@ -116,6 +116,7 @@ struct SignalBits {
     bool operator==(const SignalBits&) const = default;
 
     const slang::ast::ValueSymbol* signal() const { return symbol ? symbol : external; }
+    bool uncertainSelection() const { return !exact || stride; }
     void useFromOutside() {
         if (symbol)
             external = std::exchange(symbol, nullptr);
@@ -2701,6 +2702,7 @@ private:
         Projection via;
         slang::SourceLocation site;
         std::string_view transfer;
+        bool variable_target = false;
     };
 
     // A signal being resolved: what it found so far and what is left.
@@ -2778,7 +2780,9 @@ private:
             auto op = step.transfer.empty() ? step.via.operation : step.transfer;
             if (op.empty() && (step.logic || step.via.logic))
                 op = "logic";
-            hop = parent.name.empty() ? LogicPaths::missing : paths->step(parent.name, op, step.site, step.via.control);
+            const bool possible = step.signal.uncertainSelection() || step.variable_target;
+            hop = parent.name.empty() ? LogicPaths::missing
+                                      : paths->step(parent.name, op, step.site, step.via.control, possible);
         }
         project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1, paths, hop);
     }
@@ -3087,8 +3091,8 @@ private:
                         const auto op = expression == driver->value         ? displayOperation(*expression, via)
                                         : expression == driver->target_expr ? "index"
                                                                             : "if";
-                        task.pending.push_back(
-                            {&from, std::move(read), logic, via, expression->sourceRange.start(), op});
+                        task.pending.push_back({&from, std::move(read), logic, via, expression->sourceRange.start(), op,
+                                                driver->target_expr != nullptr});
                     };
                     const auto target = intersect(bits, driver->target);
                     const auto* selected = write_ && from.path == write_->root.path && !driver->block && !driver->logic
@@ -3246,7 +3250,9 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         if (paths && !via.inactive && !from.routes().empty()) {
             const auto op = condition ? "if" : displayOperation(*assign.value, via);
             const auto* site = condition ? condition : assign.target;
-            hop = paths->step(dest->hier_path, op, site->sourceRange.start(), via.control);
+            // A fixed bit and an indexed read can share this assignment and the same FF pair.
+            const bool possible = signal.uncertainSelection() || (target && target->uncertainSelection());
+            hop = paths->step(dest->hier_path, op, site->sourceRange.start(), via.control, possible);
         }
         project(feed, from, signal.bits, via, false, paths, hop);
         // With more names than this one, a part of its trace that is missing can be data of the same bits.
@@ -3391,7 +3397,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             continue;
         }
         if (auto* paths = g_extended->paths)
-            paths->record(edge.display_path, origin.path, origin.fork, origin.control);
+            paths->record(edge.display_path, origin.path, origin.fork, route);
         if (known.emplace(origin.ff, dest, route).second)
             edge.bit_routes.push_back(route);
     }

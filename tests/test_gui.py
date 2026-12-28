@@ -68,6 +68,45 @@ class RegisterPaths(unittest.TestCase):
             ("guard", "", False), ("chosen", "?:", True), ("capture_q", "", False),
         ])
 
+    def test_bit_examples_are_tied_to_selected_routes(self):
+        for case in ("mixed", "priority"):
+            with self.subTest(case=case):
+                net = self.network(case, 1)
+                info = net["bit_maps"][net["edge_bits"][0]]
+                self.assertEqual(info["primary"]["source"], [0, 1])
+                self.assertEqual(info["primary"]["kind"], "aligned")
+                self.assertEqual(info["alternate"]["source"], [1, 2])
+                self.assertEqual(info["alternate"]["kind"], "control")
+        net = self.network("parallel", 1)
+        info = net["bit_maps"][net["edge_bits"][0]]
+        self.assertEqual(info["count"], 1)
+        self.assertNotIn("alternate", info)
+
+    def test_distinct_bit_ranges_survive_identical_signal_paths(self):
+        net = self.network("permute", 1)
+        self.assertEqual([n["packed"] for n in net["nodes"]], [[0, 7], [11, 4]])
+        info = net["bit_maps"][net["edge_bits"][0]]
+        self.assertEqual(info["count"], 2)
+        self.assertCountEqual([(info[k]["source"], info[k]["dest"]) for k in ("primary", "alternate")],
+                              [([0, 4], [4, 8]), ([4, 8], [0, 4])])
+
+    def test_dynamic_read_is_a_range_dependency(self):
+        net = self.network("index", 2)
+        routes = {net["nodes"][edge[0]]["name"]: net["bit_maps"][idx]
+                  for edge, idx in zip(net["edges"], net["edge_bits"], strict=True)}
+        data = routes["cdc_path_index.payload_q"]
+        self.assertTrue(any(step.get("possible") for step in net["steps"]))
+        self.assertEqual(data["primary"], {"source": [0, 4], "dest": [0, 1], "kind": "dependency"})
+        self.assertEqual(routes["cdc_path_index.address_q"]["primary"]["kind"], "control")
+
+    def test_possible_selections_stay_on_their_own_steps(self):
+        net = self.network("candidates", 2)
+        possible = [s["name"].split(".")[-1] for s in net["steps"] if s.get("possible")]
+        self.assertCountEqual(possible, ["selected", "pair_q"])
+        pair = [s for s in net["steps"] if s["name"].endswith(".pair_q")]
+        self.assertEqual(len(pair), 2)
+        self.assertTrue(any(not s.get("possible") for s in pair))
+
     def test_live_routes_are_html_only_and_keep_mux_roles_separate(self):
         net = self.network("logic", 2)
         paths = {net["nodes"][a]["name"]: self.route(net, root) for a, _, _, root in net["edges"]}

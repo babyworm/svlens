@@ -9,6 +9,8 @@
 #include <slang/ast/Expression.h>
 #include <slang/ast/symbols/BlockSymbols.h>
 #include <slang/ast/symbols/InstanceSymbols.h>
+#include <slang/ast/symbols/VariableSymbols.h>
+#include <slang/ast/types/Type.h>
 #include <slang/text/SourceManager.h>
 #include <fstream>
 #include <algorithm>
@@ -2319,6 +2321,35 @@ static void addDiagnosticPaths(RtlContext& rtl, const AnalysisResult& result, Vi
     }
 }
 
+// BitRoute offsets are relative to the FF, not necessarily its RTL variable.
+// Slice writers and memories can have compressed or flattened positions.
+static void writePackedRange(std::ostream& out, const FFNode& ff) {
+    if (!ff.variable || ff.storage_depth || !ff.parts.empty())
+        return;
+    const auto& type = ff.variable->getType();
+    if (type.isScalar() && ff.width == 1) {
+        out << ",\"packed\":[]";
+    } else if (type.isSimpleBitVector() && type.hasFixedRange()) {
+        const auto range = type.getFixedRange();
+        if (range.fullWidth() == uint64_t(ff.bitSpan()))
+            out << ",\"packed\":[" << range.left << ',' << range.right << ']';
+    }
+}
+
+// A large mux cone often has thousands of edges with the same lane mapping.
+// Store one table entry for each distinct selection, in first-use order.
+struct DisplayBits {
+    BitRoute primary, alternate;
+    size_t count;
+    auto operator<=>(const DisplayBits&) const = default;
+};
+
+static void writeBitRoute(std::ostream& out, const BitRoute& bits) {
+    const auto kind = bits.control ? "control" : bits.positional ? "aligned" : "dependency";
+    out << "{\"source\":[" << bits.src_lo << ',' << bits.src_hi << "],\"dest\":[" << bits.dst_lo << ',' << bits.dst_hi
+        << "],\"kind\":\"" << kind << "\"}";
+}
+
 // Paths can be shared by distinct FFs. Use their positions in the node
 // array for edge endpoints, including same-domain arcs absent from crossings.
 static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlContext* rtl) {
@@ -2338,6 +2369,8 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
             out << ',';
         index.emplace(ff.get(), index.size());
         out << "{\"name\":\"" << ReportGenerator::jsonEscape(ff->hier_path) << "\",\"width\":" << ff->width;
+        if (result.logic_paths)
+            writePackedRange(out, *ff);
         if (ff->domain) {
             field("domain", ff->domain->canonical_name);
             field("edge", edgeName(ff->domain->edge));
@@ -2382,6 +2415,9 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
     // Retain the shared path fragments reachable from displayed edges. A
     // positive ID names a step, a negative ID concatenates two fragments.
     std::vector<LogicPaths::Id> used, pairs;
+    std::map<DisplayBits, size_t> bitIds;
+    std::vector<const DisplayBits*> mappings;
+    std::vector<size_t> edgeBits;
     std::vector<int32_t> steps(paths ? paths->steps.size() : 0), joins(paths ? paths->joins.size() : 0);
     auto reference = [&](LogicPaths::Id id) {
         if (id & LogicPaths::branch) {
@@ -2414,8 +2450,15 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
         if (paths && paths->incomplete.contains(edge.dest->hier_path))
             flags |= 64;
         out << '[' << src->second << ',' << dst->second << ',' << flags;
+        if (paths)
+            edgeBits.push_back(SIZE_MAX);
         if (paths && edge.display_path) {
             const auto& routes = paths->routes(edge.display_path);
+            DisplayBits bits{routes.bits, routes.alternate, edge.bit_routes.size()};
+            const auto [entry, fresh] = bitIds.try_emplace(bits, mappings.size());
+            if (fresh)
+                mappings.push_back(&entry->first);
+            edgeBits.back() = entry->second;
             out << ',' << reference(routes.primary);
             if (routes.fork.replacement)
                 out << ',' << reference(routes.fork.prefix) << ',' << reference(routes.fork.replacement);
@@ -2424,6 +2467,29 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
     }
     out << ']';
     if (paths) {
+        out << ",\"edge_bits\":[";
+        for (size_t i = 0; i < edgeBits.size(); ++i) {
+            if (i)
+                out << ',';
+            if (edgeBits[i] == SIZE_MAX)
+                out << "null";
+            else
+                out << edgeBits[i];
+        }
+        out << "],\"bit_maps\":[";
+        for (size_t i = 0; i < mappings.size(); ++i) {
+            const auto& mapping = *mappings[i];
+            if (i)
+                out << ',';
+            out << "{\"count\":" << mapping.count << ",\"primary\":";
+            writeBitRoute(out, mapping.primary);
+            if (mapping.primary != mapping.alternate) {
+                out << ",\"alternate\":";
+                writeBitRoute(out, mapping.alternate);
+            }
+            out << '}';
+        }
+        out << ']';
         out << ",\"joins\":[";
         // Referencing a child may grow pairs. Use indices instead of recursion.
         for (size_t i = 0; i < pairs.size(); ++i) {
@@ -2442,6 +2508,8 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
                 << ReportGenerator::jsonEscape(step.op) << '"';
             if (step.control)
                 out << ",\"control\":true";
+            if (step.possible)
+                out << ",\"possible\":true";
             if (const auto* sm = result.sourceManager; sm && step.location.valid()) {
                 const std::string file(sm->getFileName(step.location));
                 if (!file.empty()) {

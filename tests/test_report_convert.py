@@ -457,7 +457,38 @@ class AgentReviewTests(unittest.TestCase):
                 self.assertIn("structural VIOLATION", text)
                 self.assertNotIn("no action required", text)
             self.write([dict(row, category="INFO", declaration={"id": "D"})], [])
-            self.assertEqual(self.run_agent()["active"], 0)
+            self.assertEqual(self.run_agent()["active"], int(status == "unproven"))
+
+    def test_declared_unproven_is_a_warning_separate_from_witnesses(self):
+        ordinary = dict(SYNCHRONIZED, hold_check={"status": "unproven", "trace": []})
+        pending = dict(ordinary, id="INFO-2", declaration={"id": "EXT"})
+        rows = [pending, ordinary, dict(pending, id="WAIVED-1", category="WAIVED"),
+                dict(ordinary, id="INFO-3", declaration={})]
+        self.write(rows, [])
+        finding, = self.run_agent("--finding", "INFO-2")["findings"]
+        self.assertEqual((finding["level"], finding["review_level"]), ("INFO", "warning"))
+        self.assertEqual(self.run_agent()["counts"], {"INFO": 1})
+        previous, = self.run_agent("--finding", ordinary["id"], "--include-info")["findings"]
+        self.assertEqual(finding["key"], previous["key"])
+        self.assertNotIn("review_level", previous)
+        cdc = {"crossings": rows}
+        alert, = to_sarif(None, cdc, self.root)["runs"][0]["results"]
+        self.assertEqual((alert["level"], alert["properties"]["category"]), ("warning", "INFO"))
+        summary = to_pr_comment(None, cdc, repo_root=self.root)
+        self.assertIn("2 informational CDC crossings", summary)
+        comment, = to_pr_comments(None, cdc, self.root)
+        for text in (alert["message"]["text"], finding["review"], summary, comment["body"]):
+            self.assertIn("EXT", text)
+            self.assertIn("warning", text.lower())
+            self.assertIn("unproven", text)
+            self.assertNotIn("counterexample", text)
+        witness = dict(pending, id="INFO-4", dest="top.other", hold_check={"status": "violated"})
+        self.write([pending, witness, ordinary], [])
+        groups = self.run_agent()["groups"]
+        self.assertCountEqual([g["hold_status"] for g in groups], ["unproven", "violated"])
+        for group in groups:
+            member, = self.run_agent("--group", group["group"], "--include-info")["members"]
+            self.assertEqual(member["id"], group["example_id"])
 
     def test_declaration_alone_is_not_structural_evidence(self):
         row = dict(SYNCHRONIZED, declaration=dict(id="DECL-2", kind="quasi-static"))

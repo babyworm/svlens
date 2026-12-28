@@ -74,11 +74,16 @@ optional `periodic.status` applies only under its own timing assumptions
 and leaves the free-clock result intact.
 
 An INFO crossing with a violated or conditional data-hold check remains
-visible by default. The agent reports `review_level: "warning"` on these
-groups, findings and comparison entries. It keeps the original `level`,
-category counts and finding key. The warning groups are separate from
-ordinary INFO groups even with `--include-info`. Verify any designer
-declaration against the counterexample before relying on it.
+visible by default. Verify any designer declaration against the reported
+counterexample. A declared INFO crossing with `unproven` data-hold also
+remains visible. Check the declaration, assumptions and search limits
+before drawing a conclusion. Ordinary INFO with `unproven` data-hold
+requires `--include-info`.
+
+The agent reports `review_level: "warning"` on these groups, findings and
+comparison entries. It keeps the original `level`, category counts and
+finding key. Warning groups expose `hold_status` and separate each
+data-hold outcome from the others and from ordinary INFO.
 
 For a proven data-hold check, inspect `evidence.hold_check.unsettled_inputs`
 and the remaining conditions in `reason`. Compare those paths with
@@ -343,8 +348,9 @@ names the directory that `--svlens-cwd` resolved to.
 ## What SARIF and PR summaries include
 
 Conn issues of every severity, and VIOLATION, CAUTION and CONVENTION CDC
-crossings, are emitted. INFO with a violated or conditional data-hold
-check produces a SARIF warning with `properties.category` set to `INFO`.
+crossings, are emitted. INFO with violated or conditional data-hold and
+declared INFO with unproven data-hold produce SARIF warnings with
+`properties.category` set to `INFO`.
 The PR views also retain the warning text and original category. Other
 INFO crossings are omitted unless `--include-info` is given, and the
 Markdown summary states how many were omitted. SARIF and PR messages

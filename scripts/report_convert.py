@@ -55,8 +55,9 @@ paths:
 
 CDC categories:
   VIOLATION, CAUTION, and CONVENTION crossings are emitted. INFO crossings
-  with violated or conditional data-hold are review warnings. Other INFO
-  requires --include-info. WAIVED crossings are never emitted.
+  with violated or conditional data-hold are review warnings, as are
+  declared INFO crossings with unproven data-hold. Other INFO requires
+  --include-info. WAIVED crossings are never emitted.
 
 Agent review:
   --format agent groups active CDC and connectivity rows. By default this
@@ -143,15 +144,23 @@ def _crossing_location(crossing: dict, paths: PathMapper) -> dict | None:
 
 def _hold_warning(row: dict) -> bool:
     hold = row.get("hold_check")
-    return (row.get("category") == "INFO" and isinstance(hold, dict)
-            and hold.get("status") in ("violated", "conditional"))
+    if row.get("category") != "INFO" or not isinstance(hold, dict):
+        return False
+    if hold.get("status") in ("violated", "conditional"):
+        return True
+    declaration = row.get("declaration")
+    return (hold.get("status") == "unproven" and isinstance(declaration, dict)
+            and isinstance(declaration.get("id"), str) and bool(declaration["id"].strip()))
 
 
 def _hold_advice(row: dict) -> str:
-    # A declaration can change the category while leaving the witness intact.
+    # A declaration changes the category without settling data stability.
     detail = []
     if _hold_warning(row):
-        detail.append("Review this INFO crossing as a warning because it retains a data-hold counterexample.")
+        if row["hold_check"]["status"] == "unproven":
+            detail.append("Review this declared INFO crossing as a warning because data stability remains unresolved.")
+        else:
+            detail.append("Review this INFO crossing as a warning because it retains a data-hold counterexample.")
     declaration = row.get("declaration")
     if isinstance(declaration, dict):
         detail.append(f"Declaration {declaration.get('id', '')} is a design assumption. Verify it independently.")
@@ -1196,14 +1205,14 @@ def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: 
                 if not args.match or args.match == key:
                     selected.append((kind, i, finding, key, row))
                 continue
-            # Never mix a witnessed INFO with ordinary INFO when --include-info is toggled.
-            warning = kind == "cdc" and _hold_warning(row)
-            group_id = _review_key(group + ("warning",) if warning else group)
+            # A pending proof and a replayable failure need different reviews.
+            status = row["hold_check"]["status"] if kind == "cdc" and _hold_warning(row) else None
+            group_id = _review_key(group + ("warning", status) if status else group)
             if group_id not in groups:
                 groups[group_id] = {"group": group_id, "kind": kind, "level": level, "rule": rule,
                                     "source": source, "count": 0, "example_id": finding}
-                if warning:
-                    groups[group_id]["review_level"] = "warning"
+                if status:
+                    groups[group_id].update(review_level="warning", hold_status=status)
                 if domains:
                     groups[group_id].update(source_domain=domains[0], dest_domain=domains[1])
             groups[group_id]["count"] += 1

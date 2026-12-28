@@ -189,6 +189,17 @@ add_library(svlens-common-lib STATIC
 target_include_directories(svlens-common-lib PUBLIC src include)
 target_link_libraries(svlens-common-lib PUBLIC slang::slang)
 
+# Inline the same offline network explorer in both standalone reports.
+foreach(_part IN ITEMS explorer.css model.js scene.js view.js)
+    set(_asset "${CMAKE_CURRENT_SOURCE_DIR}/src/explorer/${_part}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_asset}")
+    get_filename_component(_name "${_part}" NAME_WE)
+    file(READ "${_asset}" "explorer_${_name}")
+endforeach()
+configure_file(src/explorer/network.html.in generated/network_explorer.inc @ONLY)
+set_property(SOURCE src/HtmlReport.cpp src/cdc/report_generator.cpp
+    APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
 # conn analysis library
 add_library(svlens-conn-lib OBJECT
     src/ConnRunner.cpp

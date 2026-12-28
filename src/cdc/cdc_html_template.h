@@ -131,6 +131,8 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     return value;
   }
   const report = JSON.parse(raw, /"offset_ps"\s*:\s*-?\d{16}/.test(raw) ? exactOffset : undefined);
+  window.cdcReport = report;
+  window.openFullReport = function() {
   const crossings = report.crossings || [];
   const $ = id => document.getElementById(id);
   const moduleOf = value => {
@@ -198,12 +200,14 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       ? 'Timing review · ' + crossing.timing_review.join(' · ') : '';
     const trace = $('trace-path');
     trace.replaceChildren();
-    const points = [crossing.source, ...(crossing.path || []), crossing.dest].filter(Boolean);
-    points.forEach((point, index) => {
-      if (index) {
+    // Path entries can be parallel receivers or control terms, not successive wires.
+    const receivers = crossing.rule === 'Port_input' && crossing.path?.length;
+    const points = receivers ? [crossing.source, ...new Set(crossing.path)] : [crossing.source, crossing.dest];
+    points.filter(Boolean).forEach((point, index) => {
+      if (index && (!receivers || index === 1)) {
         const arrow = document.createElement('span');
         arrow.className = 'arrow';
-        arrow.textContent = '→';
+        arrow.textContent = receivers ? '→ First receivers' : '→';
         trace.append(arrow);
       }
       const node = document.createElement('span');
@@ -211,6 +215,15 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       node.textContent = point;
       trace.append(node);
     });
+    if (!receivers && crossing.path?.length) {
+      const context = document.createElement('p');
+      context.textContent = 'Reported context · ' + crossing.path.join(' · ');
+      trace.append(context);
+    }
+    const inspect = document.createElement('button');
+    inspect.textContent = 'Trace in network';
+    inspect.onclick = () => window.openNetwork(crossing);
+    trace.append(inspect);
     const hold = crossing.hold_check;
     const limit = hold?.step_limit;
     const fan = hold?.fanout_check;
@@ -267,7 +280,8 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     $('trace-panel').hidden = !visible.length;
     const list = $('crossing-list');
     list.replaceChildren();
-    for (const c of visible) {
+    // Avoid constructing hundreds of thousands of off-screen table rows.
+    for (const c of visible.slice(0, 500)) {
       const row = document.createElement('tr');
       row.dataset.id = c.id;
       const badge = document.createElement('span');
@@ -287,6 +301,11 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       if (c.id === selectedId) row.classList.add('selected');
       list.append(row);
     }
+    if (visible.length > 500) {
+      const cell = list.insertRow().insertCell();
+      cell.colSpan = 5;
+      cell.textContent = 'Showing the first 500 crossings. Refine the filters or page through the network list.';
+    }
     if (!visible.length) {
       const row = document.createElement('tr');
       const cell = document.createElement('td');
@@ -296,14 +315,18 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       row.append(cell);
       list.append(row);
     }
-    if (visible.length && !visible.some(c => c.id === selectedId)) showDetail(visible[0]);
+    if (visible.length && !visible.slice(0, 500).some(c => c.id === selectedId)) showDetail(visible[0]);
   }
   for (const id of ['module-filter', 'category-filter', 'search-input'])
     $(id).addEventListener(id === 'search-input' ? 'input' : 'change', render);
   render();
+  };
 })();
 </script>
 <script id="network-data" type="application/json">{{NETWORK_DATA}}</script>
+)SVLENSHTML"
+#include "network_explorer.inc"
+R"SVLENSHTML(
 </body>
 </html>)SVLENSHTML";
 

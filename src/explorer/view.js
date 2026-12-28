@@ -1,0 +1,361 @@
+function add(parent, type, value, style) {
+  const el = document.createElement(type);
+  if (style) el.className = style;
+  if (value != null) el.textContent = value;
+  parent.append(el);
+  return el;
+}
+function button(parent, text, fn) {
+  const b = add(parent,'button',text);
+  b.onclick = fn;
+  return b;
+}
+function badge(parent, text, tint) {
+  const tag = add(parent,'span',text,'nx-tag');
+  tag.style.color = tint;
+  return tag;
+}
+function jump(parent, n, text) {
+  const b = button(parent,text || n.name,()=>visit({node:n}));
+  b.dataset.follow = n.name;
+  b.title = 'Trace ' + n.name;
+  return b;
+}
+function describe(parent, n, title, loc, writes) {
+  if (!n) return;
+  const heading = add(parent,'div','', 'nx-line');
+  badge(heading,title,domainColor(groupKey(n)));
+  add(heading,'span',[nodeKind(n),nodeWidth(n)].filter(Boolean).join(' · '),'nx-muted');
+  jump(parent,n);
+  if (cdc) {
+    const clock = add(parent,'p',[clockLabel(n.domain),n.edge].filter(Boolean).join(' · '));
+    clock.style.color = domainColor(n.domain);
+    if (n.clock && n.clock !== n.domain) add(parent,'code','Clock  ' + n.clock);
+    if (n.reset) add(parent,'p','Reset  ' + [n.reset,n.reset_async?'async':'sync',n.reset_polarity].join(' · '),'nx-muted');
+  }
+  if (n.ambiguous) add(parent,'p','Multiple FFs share this name. Select a specific FF in Signals.');
+  const where = fmtSite(loc) || fmtSite(n.binding);
+  if (where) add(parent,'p',(cdc?'RTL  ':'Binding  ') + where,'nx-muted');
+  if (fmtSite(n) && fmtSite(n) !== where) add(parent,'p','Declaration  ' + fmtSite(n),'nx-muted');
+  if (writes?.length) {
+    add(parent,'div','Possible writes, including reset','nx-muted');
+    for (const s of writes) add(parent,'div',fmtSite(s),'nx-muted');
+  }
+}
+function pages(container, values, render) {
+  let shown = 0;
+  const more = button(container,'',() => append());
+  function append() {
+    more.remove();
+    for (const item of values.slice(shown,shown+40)) render(item);
+    shown += 40;
+    if (shown < values.length) {
+      more.textContent = 'More (' + number(values.length - shown) + ')';
+      container.append(more);
+    }
+  }
+  append();
+}
+function findingButton(container, i) {
+  const f = findings[i];
+  const text = [f.id || level(f), rule(f), destName(f) || f.port].filter(Boolean).join(' · ');
+  button(container,text,()=>visit({index:i})).style.color = color(f);
+}
+function inspect(state) {
+  const box = $('details'), tabs = $('evidence-tabs');
+  tabs.replaceChildren();
+  function tab(name,fn) {
+    const b = button(tabs,name,() => {
+      for (const t of tabs.children) t.setAttribute('aria-pressed',String(b===t));
+      box.replaceChildren();
+      fn();
+      box.scrollTop = 0;
+    });
+  }
+  function columns() {
+    const grid = add(box,'div',null,'nx-columns');
+    return [add(grid,'div'),add(grid,'div'),add(grid,'div')];
+  }
+  if (state.node) {
+    const n = state.node;
+    tab('Signal', () => {
+      const [info,ins,outs] = columns();
+      describe(info,n,'Selected');
+      for (const [panel,edges,side] of [[ins,n.inputs,'Fan-in'],[outs,n.outputs,'Fan-out']]) {
+        add(panel,'h3',side + ' · ' + number(edges.length));
+        if (!edges.length) add(panel,'p','No recorded links','nx-muted');
+        pages(panel,edges,e=>{
+          const target = panel===ins ? e.a : e.b;
+          const item = jump(panel,target);
+          add(item,'div',[edgeKind(e), bits(e.raw?.source_bits), target.domain].filter(Boolean).join(' · '),'nx-muted');
+        });
+      }
+    });
+    if (n.rows?.length) tab('Findings · '+n.rows.length,()=>pages(box,n.rows,i=>findingButton(box,i)));
+  } else if (state.edge) {
+    const e = state.edge;
+    tab('Link', () => {
+      const [info,a,b] = columns();
+      add(info,'h3',edgeKind(e));
+      if (isReview(e)) add(info,'p','Reported relationship. This connector does not establish a direct wire.');
+      if (e.kind==='dependency') add(info,'p','This output may depend on the input through logic, control or state.');
+      if (e.flags & 2) add(info,'p','Combinational logic between registers');
+      if (e.flags & 4) add(info,'p','Multiplexer select');
+      if (e.flags & 8) add(info,'p','Reconvergent path');
+      if (e.raw?.status) add(info,'p',[e.raw.status,e.raw.kind].join(' · '));
+      if (e.raw?.route_count) add(info,'p',number(e.raw.route_count)+' bit mappings');
+      if (e.raw?.approximate) add(info,'p','Approximate mapping');
+      if (e.raw?.source_bits || e.raw?.dest_bits)
+        add(info,'p','Bit offsets  ' + (bits(e.raw.source_bits)||'?')+' → '+(bits(e.raw.dest_bits)||'?'));
+      if (e.raw?.narrowing) add(info,'p','Narrowing at '+e.raw.narrowing.net+' · '+e.raw.narrowing.width+' bits');
+      if (state.origin != null) findingButton(info,state.origin);
+      else for (const i of (e.a.rows || []).filter(i=>endpoints[i].b===e.b).slice(0,10)) findingButton(info,i);
+      describe(a,e.a,'Source');
+      describe(b,e.b,'Destination');
+    });
+  } else if (state.index != null) {
+    const i = state.index, f = findings[i], {a,b} = endpoints[i];
+    const hold = f.hold_check;
+    const check = hold || f.delivery_check || f.progress_check || f.return_check || f.ready_check || f.accept_check;
+    tab('Finding', () => {
+      const [info,source,dest] = columns();
+      const title = add(info,'div',null,'nx-line');
+      badge(title,level(f),color(f));
+      add(title,'strong',rule(f));
+      if (warning(f)) add(info,'p',hold.status==='unproven'?'Review required · data-hold is unresolved':
+        'Review required · counterexample retained');
+      if (check) {
+        const checkTitle = hold ? 'Data-hold' : check.name || rule(f);
+        add(info,'p',checkTitle + ' · ' + check.status + (hold?.periodic ? '  /  periodic ' + hold.periodic.status : ''));
+      }
+      add(info,'p',check?.reason || f.detail || f.rationale || f.recommendation);
+      if (f.declaration) add(info,'p','Declared by '+f.declaration.id+' · '+f.declaration.reason);
+      if (f.sync_type) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
+      if (!cdc && f.file) add(info,'p','Reported at '+fmtSite(f),'nx-muted');
+      describe(source,a,b?'Source':'Signal',site(f,'source'),f.source_writes);
+      if (f.rule==='Port_input' && f.path?.length) {
+        add(dest,'h3','First receivers · ' + f.path.length);
+        pages(dest,f.path,name=>jump(dest,resolve(name)));
+      } else if (f.driver_sites?.length) {
+        add(dest,'h3','Overlapping drivers');
+        pages(dest,f.driver_sites,s=>add(dest,'p',[s.port,bits(s),fmtSite(s)].filter(Boolean).join(' · ')));
+      } else if (f.undriven_origins?.length) {
+        add(dest,'h3','Undriven origins');
+        pages(dest,f.undriven_origins,s=>jump(dest,resolve(s.signal),s.signal+' '+s.bits.map(bits).join(', ')));
+      } else {
+        describe(dest,b,'Destination',site(f,'dest'),f.dest_writes);
+        if (f.related_paths?.length) pages(dest,f.related_paths,s=>jump(dest,resolve(s.dest)));
+      }
+    });
+    tab('Evidence',()=>{
+      const fields = [['Reason',f.rationale || f.detail],['Review',f.recommendation],['Relationship',f.relationship],
+        ['Capture conditions',f.capture_conditions?.join(', ')],['Reported context',f.path?.join(' · ')],
+        ['Timing review',f.timing_review?.join(' · ')],['Assumptions',check?.assumptions?.join(' ')],
+        ['Waiver',f.waiver?.reason],['VCD',hold?.vcd]];
+      for (const [label,value] of fields) if (value) {
+        add(box,'strong',label); add(box,'p',value);
+      }
+      for (const [key,mode] of Object.entries(check?.failure_modes || {}))
+        add(box,'p',key+' · '+mode.status+' · '+(mode.reason||''));
+    });
+    function trace(label, data) {
+      if (!data?.trace?.length) return;
+      tab(label + ' · ' + data.trace.length,()=>{
+        add(box,'p',data.reason || data.failure);
+        const list = add(box,'ol','','nx-trace');
+        pages(list,data.trace,step=>add(list,'li',typeof step === 'string' ? step : JSON.stringify(step)));
+      });
+    }
+    trace('Events',check);
+    trace('Periodic',hold?.periodic);
+    tab('JSON',()=> {
+      const pre = add(box,'pre',JSON.stringify(f,null,2));
+      pre.style.whiteSpace = 'pre-wrap';
+    });
+  } else {
+    box.replaceChildren();
+    add(box,'p','No finding selected. Search Signals to follow an available connection.');
+  }
+  tabs.firstChild?.click();
+}
+
+const root = document.getElementById('nx');
+const history = [];
+let cursor = -1, signals = !findings.length, page = 0, matches = [];
+const pageSize = 60;
+function current() { return history[cursor] || {}; }
+function visit(state) {
+  history.splice(cursor+1);
+  history.push(state);
+  if (history.length > 120) history.shift();
+  cursor = history.length-1;
+  show();
+}
+function show() {
+  const state = current();
+  $('back').disabled = cursor <= 0;
+  $('forward').disabled = cursor+1 >= history.length;
+  const f = findings[state.index];
+  const title = state.node?.name || (state.edge && (state.edge.a.name+' → '+state.edge.b.name))
+    || (f && [f.id,rule(f),f.relationship].filter(Boolean).join(' · ')) || 'Network';
+  $('current').textContent = $('current').title = title;
+  drawGraph(state);
+  inspect(state);
+  for (const el of $('list').children)
+    el.setAttribute('aria-current',String(el.dataset.row === String(signals ? state.node?.id : state.index)));
+}
+$('back').onclick = () => { if (cursor>0) { cursor--; show(); } };
+$('forward').onclick = () => { if (cursor+1<history.length) { cursor++; show(); } };
+$('depth').onchange = () => drawGraph(current());
+$('expand').onclick = () => {
+  const expanded = root.classList.toggle('nx-expanded');
+  $('expand').setAttribute('aria-pressed',String(expanded));
+  $('expand').title = expanded ? 'Restore panels' : 'Expand canvas';
+};
+document.addEventListener('keydown',e=>{
+  if (root.hidden) return;
+  if (e.key==='Escape' && root.classList.contains('nx-expanded')) $('expand').click();
+  if (e.target.matches('input,select')) return;
+  if (e.key==='/') { e.preventDefault(); $('search').focus(); }
+  if (e.altKey && ['ArrowLeft','ArrowRight'].includes(e.key)) {
+    e.preventDefault();
+    $(e.key==='ArrowLeft'?'back':'forward').click();
+  }
+});
+
+function option(el,label,key='') { el.add(new Option(label,key)); }
+const levels = [...new Set(findings.map(level))];
+option($('level'),'All levels');
+for (const key of levels) option($('level'),key,key);
+if (findings.some(warning)) option($('level'),'Review INFO','review');
+option($('clock'),cdc?'All clocks':'All modules');
+const groups = new Set(nodes.map(groupKey).filter(Boolean));
+if (cdc) for (const key of clocks.keys()) groups.add(key);
+for (const key of [...groups].sort().slice(0,1000)) option($('clock'),key,key);
+if (groups.size > 1000) $('clock').title = 'First 1,000 groups listed. Search by full name for any group.';
+function renderList() {
+  const list = $('list');
+  list.replaceChildren();
+  const offset = page*pageSize;
+  for (const i of matches.slice(offset,offset+pageSize)) {
+    const n = signals && nodes[i], f = !signals && findings[i];
+    const item = button(list,'',()=>visit(n?{node:n}:{index:i}));
+    item.dataset.row = i;
+    item.setAttribute('aria-current',String((signals ? current().node?.id : current().index) === i));
+    const line = add(item,'div',null,'nx-line');
+    const tint = n ? domainColor(groupKey(n)) : color(f);
+    add(line,'i','','nx-dot').style.color = tint;
+    add(line,'strong',n?nodeKind(n):rule(f),'nx-elide').style.color = tint;
+    add(line,'div','','nx-space');
+    add(line,'span',n?nodeWidth(n):f.id || level(f),'nx-elide');
+    if (n) {
+      item.dataset.signal = n.name;
+      item.title = n.name;
+      add(item,'code',shorten(n.name,34),'nx-elide');
+      add(item,'div',[n.domain,n.edge,n.inputs.length+' in',n.outputs.length+' out'].filter(Boolean).join(' · '),'nx-sub nx-elide');
+    } else {
+      item.dataset.finding = f.id || i;
+      const a = sourceName(f), b = destName(f);
+      item.title = [a,b].filter(Boolean).join(' → ');
+      add(item,'code', b ? [a,b].filter(Boolean).map(leaf).join(' → ') : shorten(a || f.detail || '',30),'nx-elide');
+      if (cdc && a && parent(a).includes('.'))
+        add(item,'div',shorten(parent(a),31),'nx-sub nx-elide');
+      const detail = cdc ? [domainsOf(f,'source') || '?',domainsOf(f,'dest') || '?'].join(' → ')
+        : [a && parent(a),b && parent(b)].filter(Boolean).join(' → ');
+      add(item,'div',detail+(f.hold_check?' · '+f.hold_check.status:''),'nx-sub nx-elide');
+    }
+  }
+  if (!matches.length) add(list,'p','No matches','nx-message');
+  list.scrollTop = 0;
+  $('page').firstElementChild.textContent = matches.length ?
+    number(offset+1)+'–'+number(Math.min(offset+pageSize,matches.length))+' of '+number(matches.length) : '0 results';
+  $('prev').disabled = !page;
+  $('next').disabled = offset+pageSize >= matches.length;
+}
+function search() {
+  const q = $('search').value.trim().toLowerCase(), severity = $('level').value, key = $('clock').value;
+  matches = [];
+  const items = signals?nodes:findings;
+  for (let i=0;i<items.length;i++) {
+    const v = items[i];
+    if (!signals && severity && (severity==='review' ? !warning(v) : level(v)!==severity)) continue;
+    if (key && (signals ? groupKey(v)!==key :
+      cdc ? domainsOf(v,'source')!==key && domainsOf(v,'dest')!==key :
+        ![sourceName(v),destName(v)].some(p=>p && parent(p)===key))) continue;
+    if (q) {
+      const values = signals ? [v.name,v.clock,v.domain,v.reset,v.direction] :
+        [sourceName(v),destName(v),v.id,rule(v),v.source_domain,v.dest_domain,v.hold_check?.status,v.detail];
+      if (!values.some(x=>x && x.toLowerCase().includes(q))) continue;
+    }
+    matches.push(i);
+  }
+  page = 0;
+  renderList();
+}
+let timer;
+$('search').oninput = () => { clearTimeout(timer); timer = setTimeout(search,findings.length>5000?160:0); };
+$('search').onkeydown = e => {
+  if (e.key==='Enter') { clearTimeout(timer); search(); $('list').querySelector('button')?.click(); }
+};
+$('level').onchange = $('clock').onchange = search;
+$('prev').onclick = () => { page--; renderList(); };
+$('next').onclick = () => { page++; renderList(); };
+function listMode(mode) {
+  signals = mode;
+  $('level').hidden = signals;
+  $('search').value = '';
+  $('search').placeholder = signals?'Signal or clock':'Signal, rule or ID';
+  $('findings').setAttribute('aria-pressed',String(!mode));
+  $('signals').setAttribute('aria-pressed',String(mode));
+  search();
+}
+$('signals').onclick = () => listMode(true);
+$('findings').onclick = () => listMode(false);
+
+$('mode').textContent = cdc?'CDC':'Connectivity';
+$('top').textContent = $('top').title = document.querySelector(cdc?'header .top':'#header .top-name').textContent;
+$('findings').querySelector('span').textContent = number(findings.length);
+$('signals').querySelector('span').textContent = number(nodes.length);
+for (const [key,tint] of (cdc?[['violations','red'],['cautions','amber']]:[['errors','red'],['warnings','amber']])) {
+  const item = add($('totals'),'span');
+  add(item,'b',number(report.summary[key])).style.color = 'var(--'+tint+')';
+  item.append(report.summary[key]===1?key.slice(0,-1):key);
+}
+const reviews = findings.reduce((count,f)=>count + Number(!!warning(f)),0);
+if (reviews) {
+  const info = add($('totals'),'span',number(reviews)+' INFO to review');
+  info.style.color = 'var(--amber)';
+}
+let loaded = false;
+window.openNetwork = crossing => {
+  root.hidden = false;
+  document.body.classList.add('nx-active');
+  if (crossing) {
+    const i = findings.indexOf(crossing);
+    $('level').value = $('clock').value = '';
+    listMode(false);
+    page = Math.floor(i/pageSize);
+    renderList();
+    visit({index:i});
+    $('list').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});
+  }
+  fit();
+};
+$('report').onclick = () => {
+  root.hidden = true;
+  document.body.classList.remove('nx-active');
+  if (!loaded) { window.openFullReport(); loaded = true; }
+};
+const opener = button(document.querySelector(cdc?'header':'#header'),'Network explorer',()=>window.openNetwork());
+opener.id = 'nx-open';
+window.openNetwork();
+listMode(signals);
+const first = findings.findIndex(f=>['ERROR','VIOLATION'].includes(level(f)) || warning(f));
+if (signals) visit(nodes.length ? {node:nodes.find(n=>n.outputs.length) || nodes[0]} : {});
+else {
+  const index = Math.max(0, first);
+  visit({index});
+  page = Math.floor(index/pageSize);
+  renderList();
+  $('list').querySelector('[aria-current=true]')?.scrollIntoView({block:'nearest'});
+}

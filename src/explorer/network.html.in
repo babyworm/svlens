@@ -1,0 +1,75 @@
+R"SVLENSVIEW(
+<style>
+@explorer_explorer@
+</style>
+<section id="nx" hidden aria-label="Network explorer">
+  <div class="nx-header">
+    <svg class="nx-mark" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round">
+      <path d="M2 9h7V3h9v6h8M2 19h7v6h9v-6h8M5 14h18"/>
+    </svg>
+    <strong>svlens</strong><span class="nx-sep">/</span><b id="nx-mode"></b>
+    <code id="nx-top"></code><div class="nx-space"></div><div id="nx-totals"></div>
+    <button id="nx-report" title="Open the full report">Full report <span>↗</span></button>
+  </div>
+  <aside id="nx-nav">
+    <div class="nx-tabs">
+      <button id="nx-findings">Findings <span></span></button><button id="nx-signals">Signals <span></span></button>
+    </div>
+    <div class="nx-filters">
+      <div class="nx-searchbox">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="6.5" cy="6.5" r="4.8"/><path d="M10 10l4.5 4.5"/></svg>
+        <input type="search" id="nx-search" placeholder="Signal, rule or ID" aria-label="Search network" autocomplete="off">
+      </div>
+      <div class="nx-selects">
+        <select id="nx-level" aria-label="Filter by severity"></select>
+        <select id="nx-clock" aria-label="Filter by clock or module"></select>
+      </div>
+    </div>
+    <div id="nx-list" aria-label="Matching findings or signals"></div>
+    <div id="nx-page"><span></span><div class="nx-space"></div>
+      <button id="nx-prev" title="Previous page" aria-label="Previous page">‹</button>
+      <button id="nx-next" title="Next page" aria-label="Next page">›</button>
+    </div>
+  </aside>
+  <div id="nx-main">
+    <div id="nx-toolbar">
+      <button id="nx-back" title="Go back" aria-label="Back">←</button>
+      <button id="nx-forward" title="Go forward" aria-label="Forward">→</button>
+      <div id="nx-current"></div><div class="nx-space"></div>
+      <label for="nx-depth">Depth</label>
+      <select id="nx-depth" aria-label="Neighbourhood depth">
+        <option>1</option><option>2</option><option>3</option><option>4</option><option>5</option>
+      </select>
+      <div class="nx-vline"></div>
+      <button id="nx-out" aria-label="Zoom out" title="Zoom out">−</button>
+      <button id="nx-fit" title="Fit graph to view" aria-label="Fit graph"></button>
+      <button id="nx-in" aria-label="Zoom in" title="Zoom in">+</button>
+      <button id="nx-expand" title="Expand canvas" aria-label="Expand canvas">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/>
+        </svg>
+      </button>
+    </div>
+    <div id="nx-canvas">
+      <div id="nx-legend"></div>
+      <svg id="nx-scene" role="group" aria-label="Signal network" tabindex="0">
+        <defs id="nx-defs"></defs><g id="nx-world"></g>
+      </svg>
+      <div id="nx-empty" hidden></div>
+      <div id="nx-footer"><span id="nx-hint"></span><span id="nx-guide">Drag to pan · Scroll to zoom · Click a signal to follow</span></div>
+    </div>
+    <div id="nx-inspector">
+      <div id="nx-evidence-tabs" class="nx-tabs"></div>
+      <div id="nx-details"></div>
+    </div>
+  </div>
+</section>
+<script>
+(() => {
+'use strict';
+@explorer_model@
+@explorer_scene@
+@explorer_view@
+})();
+</script>
+)SVLENSVIEW"

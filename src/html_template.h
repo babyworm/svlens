@@ -223,6 +223,7 @@ window.vis = (function() {
     var nodesLayer = document.createElement('div');
     nodesLayer.style.position = 'absolute';
     nodesLayer.style.inset = '0';
+    nodesLayer.style.pointerEvents = 'none';
     this.container.appendChild(nodesLayer);
 
     var self = this;
@@ -265,6 +266,7 @@ window.vis = (function() {
       var pos = self.positions[node.id];
       var el = document.createElement('div');
       el.dataset.nodeId = node.id;
+      el.style.pointerEvents = 'auto';
       el.style.position = 'absolute';
       el.style.left = (pos.x - 45) + 'px';
       el.style.top = (pos.y - 20) + 'px';
@@ -524,8 +526,10 @@ body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background
 
 <div class="heatmap-tooltip" id="hm-tooltip"></div>
 
+<script id="conn-data" type="application/json">{{JSON_DATA}}</script>
 <script>
-var DATA = {{JSON_DATA}};
+var DATA = JSON.parse(document.getElementById('conn-data').textContent);
+window.openFullReport = function() {
 var analysis = DATA.analysis || null;
 
 // ---------- Utility ----------
@@ -1747,8 +1751,12 @@ function initGraph() {
 if (document.querySelector('.tab-btn.active').dataset.tab === 'graph') {
   if (typeof vis !== 'undefined') { try { initGraph(); } catch(e) {} }
 }
+};
 </script>
 <script id="network-data" type="application/json">{{NETWORK_DATA}}</script>
+)HTMLTPL"
+#include "network_explorer.inc"
+R"HTMLTPL(
 </body>
 </html>
 )HTMLTPL";

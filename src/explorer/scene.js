@@ -1,0 +1,210 @@
+const svgNS = 'http://www.w3.org/2000/svg';
+function draw(parent, tag, attributes, label) {
+  const el = document.createElementNS(svgNS, tag);
+  for (const [k,v] of Object.entries(attributes)) el.setAttribute(k, v);
+  if (label != null) el.textContent = label;
+  parent.append(el);
+  return el;
+}
+function activate(el, fn) {
+  el.setAttribute('tabindex','0');
+  el.setAttribute('role','button');
+  el.addEventListener('click', fn);
+  el.addEventListener('keydown', e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fn(); }
+  });
+}
+
+const scene = $('scene'), world = $('world');
+const W = 202, H = 92, pitchX = 326, pitchY = 129;
+let bounds, zoom = 1, tx = 0, ty = 0;
+function transform() {
+  world.setAttribute('transform', 'translate(' + tx + ' ' + ty + ') scale(' + zoom + ')');
+  $('fit').textContent = Math.round(zoom * 100) + '%';
+}
+function fit() {
+  if (!bounds || !scene.clientWidth) return;
+  const w = scene.clientWidth, h = scene.clientHeight;
+  zoom = Math.min(1.26, (w-32)/bounds.w, (h-20)/bounds.h);
+  tx = (w-bounds.w*zoom)/2 - bounds.x*zoom;
+  ty = (h-bounds.h*zoom)/2 - bounds.y*zoom;
+  transform();
+}
+function zoomAt(factor, x=scene.clientWidth/2, y=scene.clientHeight/2) {
+  const next = Math.max(.08,Math.min(4,zoom*factor));
+  tx = x - (x-tx)*next/zoom;
+  ty = y - (y-ty)*next/zoom;
+  zoom = next;
+  transform();
+}
+let drag;
+scene.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || e.target.closest('[role="button"]')) return;
+  scene.setPointerCapture(e.pointerId);
+  drag = {x: e.clientX - tx, y: e.clientY - ty};
+});
+scene.addEventListener('pointermove', e => {
+  if (drag) { tx = e.clientX - drag.x; ty = e.clientY - drag.y; transform(); }
+});
+scene.addEventListener('lostpointercapture', () => { drag = null; });
+scene.addEventListener('wheel', e => {
+  e.preventDefault();
+  const r = scene.getBoundingClientRect();
+  zoomAt(Math.exp(Math.max(-.5,Math.min(.5,-e.deltaY*.0015))),e.clientX-r.left,e.clientY-r.top);
+}, {passive:false});
+scene.addEventListener('keydown', e => {
+  if (e.key === '+' || e.key === '=') zoomAt(1.2);
+  if (e.key === '-') zoomAt(1/1.2);
+  if (e.key === '0') fit();
+});
+$('in').onclick = () => zoomAt(1.2);
+$('out').onclick = () => zoomAt(1/1.2);
+$('fit').onclick = fit;
+new ResizeObserver(fit).observe(scene);
+
+function drawNode(n, point, active, focus) {
+  const {x,y} = point;
+  const tint = domainColor(groupKey(n));
+  const badge = nodeKind(n).toUpperCase();
+  const domain = cdc ? n.domain || 'Clock unknown' : parent(n.name) || 'Top level';
+  const g = draw(world, 'g', {transform:'translate('+x+' '+y+')','data-node':n.name,
+    'aria-label': n.name + ', ' + domain + ', ' + badge});
+  activate(g, () => visit({node:n}));
+  draw(g, 'title', {}, [n.name, nodeWidth(n), cdc && clockLabel(n.domain), fmtSite(n)].filter(Boolean).join(' · '));
+  if (focus) draw(g,'rect',{x:-5,y:-5,width:W+10,height:H+10,rx:12,stroke:tint,'stroke-opacity':.3,fill:'none'});
+  draw(g,'rect',{class:'nx-shell',width:W,height:H,rx:8,fill:active?'#1a293b':'#142030',
+    stroke:active?tint:'#384a60','stroke-width':active?1.8:1.1});
+  const label = (text,x,y,attrs) => draw(g,'text',{x,y,fill:'#9fb3c9','font-size':12,...attrs},text);
+  const icon = cdc && !n.reported ? 'M15 12h15v14H15z M15 16l5 3-5 3 M11 19h4m15 0h4'
+    : 'M12 14h11l6 5-6 5H12z M29 19h5';
+  draw(g,'path',{d:icon,stroke:tint,'stroke-width':1.5,'stroke-linejoin':'round',fill:'none'});
+  label(badge,41,23,{fill:tint,'font-size':10.8,'letter-spacing':1,'font-weight':700});
+  const instance = parent(n.name);
+  if (badge==='FF' && instance.includes('.'))
+    label(shorten(leaf(instance),11),64,23,{'font-family':'var(--mono)','font-size':11});
+  label(nodeWidth(n),W-13,23,{'text-anchor':'end','font-family':'var(--mono)'});
+  label(shorten(leaf(n.name),19),13,49,{'font-family':'var(--mono)','font-size':15.5,'font-weight':650,fill:'#f0f5fc'});
+  draw(g,'path',{d:'M1 60H201',stroke:'#304052'});
+  if (cdc) draw(g,'path',{d:'M13 79h5v-8h8v8h5v-8h4',fill:'none',stroke:tint,'stroke-width':1.6});
+  label(shorten(domain,cdc?20:23),cdc?43:13,80,{'font-family':'var(--mono)',fill:tint});
+  for (const x of [0,W])
+    draw(g,'circle',{cx:x,cy:43,r:3.5,fill:'#142030',stroke:active?tint:'#7087a2','stroke-width':1.6});
+}
+
+function drawGraph(state) {
+  const graph = neighbourhood(state);
+  const {layers,placement,links,primary,roots,focus} = graph;
+  const f = state.index == null ? null : findings[state.index];
+  world.replaceChildren();
+  $('defs').replaceChildren();
+  $('legend').replaceChildren();
+  $('empty').hidden = !!focus;
+  if (!focus) {
+    bounds = null;
+    $('empty').textContent = nodes.length ? 'Select a signal in the Signals tab to trace its connections.' : 'No signals in this report.';
+    $('hint').textContent = '';
+    return;
+  }
+  const colors = new Set();
+  for (const n of placement.keys()) {
+    const key = groupKey(n);
+    if (!key || colors.has(key)) continue;
+    colors.add(key);
+    const item = add($('legend'),'span');
+    item.style.color = domainColor(key);
+    add(item,'i','', 'nx-dot');
+    const label = add(item,'code',key,'nx-elide');
+    const d = clocks.get(key);
+    label.title = key;
+    if (cdc && d?.period_ns) add(item,'small',d.period_ns + ' ns');
+  }
+  const positions = new Map();
+  for (const [col,column] of layers) {
+    // Centre the two selected endpoints on the same track. The rest of
+    // each column grows alternately above and below the highlighted path.
+    const centre = column.length % 2 === 0 && !column.some(n=>roots.has(n)) ? .5 : 0;
+    column.forEach((n,i) => {
+      const row = i%2 ? -(i+1)/2 : i/2;
+      positions.set(n,{x:col*pitchX,y:(row+centre)*pitchY});
+    });
+  }
+  const points = [...positions.values()];
+  const xs = points.map(p=>p.x), ys = points.map(p=>p.y);
+  let minX = Math.min(...xs)-12, maxX = Math.max(...xs)+W+12;
+  const minY = Math.min(...ys)-8;
+  let maxY = Math.max(...ys)+H+8;
+  const markers = new Map();
+  function arrow(tint) {
+    if (!markers.has(tint)) {
+      const id = 'nx-arrow-' + markers.size;
+      markers.set(tint,id);
+      const marker = draw($('defs'),'marker',{id,viewBox:'0 0 10 10',refX:9,refY:5,
+        markerWidth:10,markerHeight:10,orient:'auto',markerUnits:'userSpaceOnUse'});
+      draw(marker,'path',{d:'M0 0 L10 5 L0 10 Z',fill:tint});
+    }
+    return 'url(#' + markers.get(tint) + ')';
+  }
+  let index = 0;
+  const parallel = new Map();
+  for (const e of links) {
+    const key = e.a.id + ':' + e.b.id;
+    parallel.set(key,(parallel.get(key)||0)+1);
+  }
+  const drawn = new Map();
+  function wire(e) {
+    const from = positions.get(e.a), to = positions.get(e.b), active = primary.has(e);
+    const key = e.a.id + ':' + e.b.id, nth = drawn.get(key)||0;
+    drawn.set(key,nth+1);
+    const spread = Math.min(15,56/parallel.get(key))*(nth-(parallel.get(key)-1)/2);
+    const dx = to.x-from.x;
+    const cross = cdc && e.a.domain && e.b.domain && e.a.domain !== e.b.domain;
+    const tint = active ? (f ? color(f) : '#62dfc4') : cross ? '#a695e0' : '#6b829e';
+    const special = isReview(e) || e.kind === 'dependency' || e.raw?.approximate;
+    const dashed = special ? '3 5' : e.kind === 'control' ? '9 4' : '';
+    const g = draw(world,'g',{'data-edge':index++,'data-kind':e.kind,
+      'data-from':e.kind === 'peer' ? e.raw.source : e.a.name,
+      'data-to':e.kind === 'peer' ? e.raw.dest : e.b.name,
+      'aria-label':edgeKind(e) + ' from ' + e.a.name + ' to ' + e.b.name});
+    activate(g, () => visit({edge:e, origin: active ? state.index ?? state.origin : undefined}));
+    draw(g,'title',{},edgeKind(e)+' · '+e.a.name+' → '+e.b.name);
+    let path;
+    const y = from.y+43, v = to.y+43;
+    const x = from.x+W+4, u = to.x-5;
+    if (dx === pitchX) {
+      path = 'M'+x+','+y+' C'+(x+57)+','+(y+spread)+' '+(u-57)+','+(v+spread)+' '+u+','+v;
+    } else if (dx === -pitchX && e.a !== e.b) {
+      const left = from.x-4, right = to.x+W+5;
+      path = 'M'+left+','+y+' C'+(left-55)+','+(y+45+spread)+' '+(right+55)+','+(v+45+spread)+' '+right+','+v;
+    } else {
+      // Feed-back and skip edges go around the bottom, never through a node.
+      const lane = maxY+14;
+      maxY = lane+6;
+      minX = Math.min(minX,u-26);
+      maxX = Math.max(maxX,x+26);
+      path = 'M'+x+','+y+' h18 v'+(lane-y)+' H'+(u-18)+' V'+v+' H'+u;
+    }
+    draw(g,'path',{class:'nx-wire',d:path,stroke:tint,'stroke-width':active?2.8:1.8,'stroke-dasharray':dashed,
+      'stroke-linejoin':'round',fill:'none','marker-end':arrow(tint)});
+    const hit = draw(g,'path',{d:path,'data-hit':'',stroke:'transparent','stroke-width':14,fill:'none','pointer-events':'stroke'});
+    if ((active || cross || e.kind === 'control') && dx === pitchX && Math.abs(y-v)<80 && !nth) {
+      const mid = hit.getPointAtLength(hit.getTotalLength()/2);
+      const txt = e.kind==='peer' && e.a.width && e.b.width && e.a.width !== e.b.width ?
+        e.a.width+' → '+e.b.width+' bit' : isReview(e) ? edgeKind(e) : cross ? 'CDC' : edgeKind(e);
+      draw(g,'text',{x:mid.x,y:mid.y-11,fill:tint,'text-anchor':'middle','font-size':11.5,
+        'font-weight':650,stroke:'#0c131d','stroke-width':5,'paint-order':'stroke'},txt);
+    }
+  }
+  for (const e of links) if (!primary.has(e)) wire(e);
+  for (const e of primary) wire(e);
+  for (const [n,p] of positions) drawNode(n,p,roots.has(n),n===state.node);
+  bounds = {x:minX,y:minY,w:maxX-minX,h:maxY-minY};
+  const hint = [positions.size + ' signals', links.size + ' links'];
+  if (graph.clipped) hint.push('Partial view · follow a signal for more');
+  if (network.truncated) hint.push('Dependency export limited');
+  if ([...links].some(e => e.kind === 'control')) hint.push('Dashed control');
+  if ([...links].some(isReview)) hint.push('Dotted report relation');
+  if ([...links].some(e => e.kind === 'dependency')) hint.push('Dotted dependency');
+  if ([...links].some(e => e.raw?.approximate)) hint.push('Approximate mapping');
+  $('hint').textContent = hint.join('  ·  ');
+  fit();
+}

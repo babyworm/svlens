@@ -433,6 +433,13 @@ declarations:
   structural evidence. Markdown shows "Declared by". The `sync_type` is
   unchanged -- a declared crossing with no synchronizer still reports
   `sync_type: none`.
+- If a declared crossing retains a violated or conditional data-hold check,
+  the terminal warns even with `--quiet` or `--group-by-source`. Check the
+  original finding ID, the declaration and any periodic result. Conditional
+  witnesses depend on the reported startup state. The summary counts these
+  crossings separately. The INFO grade and exit code still follow the
+  declaration. Verify that the real environment excludes the counterexample
+  before accepting the downgrade.
 - A waiver wins over a declaration on the same crossing (the crossing
   is WAIVED and carries no `declaration` object); the declaration still
   counts as used. Use a waiver for a reviewed exception that is not a

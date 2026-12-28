@@ -849,8 +849,9 @@ no time to arrive.
 
 `Ac_cdc15` comes from a [search of both domains](schema/cdc_report.md#data-hold).
 The report says whether the payload can change, with the clock edges that lead
-there, or what stopped the search. If the environment holds the payload,
-declare the crossing as `protocol-assumed`.
+there, or what stopped the search. Replay any counterexample and inspect the
+launch and capture enables. If the environment supplies a guarantee, verify
+that it excludes the reported input sequence before recording that guarantee.
 
 Recommended CI progression: gate on VIOLATIONs first and track the CAUTION
 count (the summary warns when CAUTIONs pass ungated); then fix or waive

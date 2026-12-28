@@ -1,0 +1,82 @@
+"""Check what a reviewer sees without changing the CDC gate."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+BIN = Path(sys.argv.pop(1)).resolve()
+ROOT = Path(__file__).resolve().parents[1]
+STAGED = ROOT / "bench/data_hold/staged.sv"
+CLOCKS = (STAGED.parent / "stale.sgdc").read_text()
+DECLARATION = """declarations:
+  - id: EXT
+    kind: protocol-assumed
+    signal: "*.data_a"
+    reason: External sender contract under review
+"""
+
+
+class Diagnostics(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        (self.work / "intent.yaml").write_text(DECLARATION)
+
+    def run_cdc(self, top, rtl, *flags, code):
+        cmd = [BIN, "cdc", "--top", top, rtl, "--format", "json", "-o", "out", *flags]
+        proc = subprocess.run(cmd, cwd=self.work, text=True, capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, code, proc.stderr)
+        data = json.loads((self.work / "out/cdc_report.json").read_text())
+        return proc, data["crossings"]
+
+    def staged(self, *flags, code, period=7):
+        (self.work / "clocks.sgdc").write_text(CLOCKS.replace("-period 2", f"-period {period}"))
+        return self.run_cdc("staged", STAGED, "-G", "Early=1", "--sgdc", "clocks.sgdc",
+                            "--data-hold-periodic", *flags, code=code)
+
+    def test_declaration_does_not_hide_a_counterexample(self):
+        _, raw = self.staged(code=1)
+        crossing, = [r for r in raw if "hold_check" in r]
+        for flags in ((), ("-q",), ("--strict", "--group-by-source")):
+            with self.subTest(flags=flags):
+                proc, rows = self.staged("--declare", "intent.yaml", *flags, code=0)
+                row, = [r for r in rows if "declaration" in r]
+                self.assertEqual(row["category"], "INFO")
+                self.assertEqual(row["hold_check"], crossing["hold_check"])
+                self.assertIn("warning:", proc.stderr)
+                for part in (row["id"], crossing["id"], "EXT", "staged.data_a", "staged.data_b",
+                             "data-hold violated", "periodic violated"):
+                    self.assertIn(part, proc.stderr)
+                self.assertIn("1 declared", proc.stdout)
+        self.assertNotIn("--declare", crossing["recommendation"])
+        self.assertIn("counterexample", crossing["recommendation"])
+
+    def test_conditional_counterexample_is_distinct_from_a_waiver(self):
+        rtl = ROOT / "tests/cdc/hold/initial_state.sv"
+        proc, rows = self.run_cdc("startup", rtl, "--declare", "intent.yaml", code=0)
+        self.assertIn("data-hold conditional", proc.stderr)
+        self.assertNotIn("data-hold violated", proc.stderr)
+        self.assertIn("power-up", proc.stderr)
+        (self.work / "waive.yaml").write_text(
+            'waivers:\n  - {id: W, pattern: "*.data_a", reason: "Separate review"}\n')
+        proc, rows = self.run_cdc("startup", rtl, "--declare", "intent.yaml", "--waiver", "waive.yaml", code=0)
+        self.assertTrue(any(r["category"] == "WAIVED" for r in rows))
+        self.assertNotIn("counterexample", proc.stderr)
+        self.assertNotIn("1 declared", proc.stdout)
+
+    def test_clean_declaration_has_no_counterexample_warning(self):
+        rtl = ROOT / "tests/cdc/basic/02_missing_sync.sv"
+        (self.work / "intent.yaml").write_text(DECLARATION.replace("*.data_a", "*.q_a"))
+        proc, rows = self.run_cdc("missing_sync", rtl, "--declare", "intent.yaml", code=0)
+        self.assertEqual(rows[0]["category"], "INFO")
+        self.assertNotIn("counterexample", proc.stderr)
+        self.assertNotIn("1 declared", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

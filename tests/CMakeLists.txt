@@ -157,6 +157,12 @@ add_test(NAME report_convert
             -p test_report_convert.py
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+add_test(NAME cdc_diagnostics
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_diagnostics.py $<TARGET_FILE:svlens>)
+
+add_test(NAME conn_diagnostics
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_diagnostics.py $<TARGET_FILE:svlens>)
+
 add_test(NAME agent_connections
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_agent_connections.py $<TARGET_FILE:svlens>)
 

@@ -472,7 +472,21 @@ std::string suggestedDeclarationKind(const sv_cdccheck::CrossingReport& c) {
     return "protocol-assumed";
 }
 
+bool hasHoldCounterexample(const sv_cdccheck::CrossingReport& c) {
+    using Status = sv_cdccheck::HoldCheck::Status;
+    return c.hold_check && (c.hold_check->status == Status::Violated || c.hold_check->status == Status::Conditional);
+}
+
 void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {
+    // An assumption can exclude a witness only if the integration actually enforces it.
+    if (hasHoldCounterexample(c)) {
+        c.recommendation += " Replay the data-hold counterexample and check the launch and capture enables.";
+        return;
+    }
+    if (c.hold_check && c.hold_check->status == sv_cdccheck::HoldCheck::Status::Unproven) {
+        c.recommendation += " Data-hold remains unproven. Check the recorded assumptions and search limits.";
+        return;
+    }
     // A missing enable or pulse-width contract needs its own review.
     if (c.rule == "Ac_cdc13" || c.rule == "Ac_cdc14" || !c.fifo_review.empty())
         return;
@@ -486,14 +500,8 @@ void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {
     }
     if (c.recommendation.find("--declare") != std::string::npos)
         return;
-    if (c.rule == "Ac_cdc15") {
-        // Nothing outside the design holds a payload that changes at every edge.
-        if (c.category != sv_cdccheck::ViolationCategory::Violation)
-            c.recommendation +=
-                " If a protocol outside this design holds the payload, declare it as protocol-assumed in "
-                "a --declare file (with the reason) to downgrade it on that designer declaration.";
+    if (c.rule == "Ac_cdc15")
         return;
-    }
     const std::string kind = suggestedDeclarationKind(c);
     const char* intent = kind == "quasi-static"  ? "quasi-static configuration that is stable while it is captured"
                          : kind == "async-input" ? "asynchronous-input level or protocol that the receiver tolerates"
@@ -1057,6 +1065,9 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                                "assumption does not hold, remove the declaration and add or repair the "
                                "synchronizer (or use a coherent transfer scheme)." +
                                review;
+            if (hasHoldCounterexample(c))
+                c.recommendation =
+                    "Check that the declared environment excludes the data-hold counterexample. " + c.recommendation;
             c.declaration = std::move(declaration);
             continue;
         }
@@ -1161,6 +1172,21 @@ void printCdcSummary(const CdcCliOptions& opts,
     // CAUTIONs with --strict.
     const auto violations = result.violation_count();
     const auto cautions = result.caution_count();
+    size_t declaredWitnesses = 0;
+    for (const auto& c : result.crossings) {
+        if (!c.declaration || !hasHoldCounterexample(c))
+            continue;
+        ++declaredWitnesses;
+        const auto& hold = *c.hold_check;
+        std::cerr << "svlens cdc: warning: " << c.id << " (was " << c.declaration->original_id << ") "
+                  << c.source_signal << " -> " << c.dest_signal << " data-hold "
+                  << sv_cdccheck::holdStatusToString(hold.status);
+        if (hold.periodic)
+            std::cerr << ", periodic " << hold.periodic->status;
+        if (hold.status == sv_cdccheck::HoldCheck::Status::Conditional)
+            std::cerr << " under the reported power-up and reset conditions";
+        std::cerr << ". Check that declaration " << c.declaration->id << " excludes this counterexample.\n";
+    }
     if (violations || (opts.strict && cautions)) {
         if (!opts.quiet)
             std::cout << (opts.groupBySource ? "\n  === CDC Findings by Source ===\n" : "\n  === CDC Findings ===\n");
@@ -1208,6 +1234,8 @@ void printCdcSummary(const CdcCliOptions& opts,
                   << result.waived_count() << " waived";
         if (cautionsNotGating)
             std::cout << "; warning: " << cautions << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)";
+        if (declaredWitnesses)
+            std::cout << "; warning: " << declaredWitnesses << " declared crossing(s) with data-hold counterexamples";
         std::cout << "\n";
         return;
     }
@@ -1218,6 +1246,8 @@ void printCdcSummary(const CdcCliOptions& opts,
     std::cout << "  CONVENTION: " << result.convention_count() << "\n";
     std::cout << "  INFO:       " << result.info_count() << "\n";
     std::cout << "  WAIVED:     " << result.waived_count() << "\n";
+    if (declaredWitnesses)
+        std::cout << "  WARNING:    " << declaredWitnesses << " declared crossing(s) with data-hold counterexamples\n";
     if (cautionsNotGating)
         std::cout << "  WARNING:    " << cautions << " caution(s) not gating (exit 0; use --strict to gate CAUTIONs)\n";
     if (!opts.holdVcdDir.empty())

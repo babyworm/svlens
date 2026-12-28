@@ -1566,7 +1566,8 @@ endmodule
                 got, (row,) = self.payload("run_counter", **sdc)
                 self.assertEqual((got, row["category"], row["rule"], row["hold_check"]["status"]),
                                  (code, "VIOLATION" if code else "CAUTION", "Ac_cdc15", "violated"))
-                self.assertEqual("--declare" in row["recommendation"], not code)
+                self.assertNotIn("--declare", row["recommendation"])
+                self.assertIn("counterexample", row["recommendation"])
 
     def test_one_free_running_bit_is_enough(self):
         # With N synchronizer stages, the source has to be slower than N + 1 receiving clocks.

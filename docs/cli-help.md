@@ -546,6 +546,18 @@ FF pair, `payload_q[0]` feeds the MUX data input through `masked`, while
 data-hold result apply to the pair. A recorded structural branch does
 not prove that a counterexample used it.
 
+The selected FF labels show the slice and how many bits it covers.
+**Lane mapping** pairs positions, even through logic that changes values.
+**Range dependency** means the logic can mix bits. **Control dependency**
+means the source can affect which value is captured. **Possible dependency**
+marks a variable selection, such as a row chosen by an index.
+
+Try `tests/sv/cdc_path_slices.sv` to follow `launch_q[13:10]` into
+`capture_q[1:4]`. The indices follow each RTL declaration. For a split
+writer or a complex layout, **FF offsets** count from zero at the low
+end of the modeled FF. In `tests/sv/cdc_path_permute.sv`, both mappings
+visit the same signals. Use the selector to switch between the two halves.
+
 Each step identifies an RTL signal, port or assignment. One expression can
 contain more operations than its label. **Partial trace** means some inputs
 of the capture FF could not be resolved. An unresolved link can lack a

@@ -1,4 +1,5 @@
 function operation(step) {
+  if (step.possible && !step.control && !step.op) return 'Variable selection';
   if (step.op==='?:') return step.control ? 'MUX select' : 'MUX data';
   if (step.op==='if') return 'Condition';
   if (step.op==='index') return 'Index';
@@ -26,6 +27,18 @@ function pathSteps(id, fork) {
     } else steps.push(network.steps[ref-1]);
   }
   return fork ? [] : steps;
+}
+
+// Offsets start at the FF's LSB. Only a known, flat declaration gives
+// them RTL indices. An offset on a split writer is local to that FF.
+function ffRange(node, range) {
+  if (!range || node.packed?.length===0) return '';
+  const [lo,hi] = range;
+  if (!node.packed)
+    return hi===lo+1 ? ' · FF offset '+lo : ' · FF offsets '+lo+'–'+(hi-1);
+  const [left,right] = node.packed;
+  const index = n => right + (left>=right ? n : -n);
+  return '['+(hi===lo+1 ? '' : index(hi-1)+':')+index(lo)+']';
 }
 
 // Only a directed register edge can supply an ordered route. A finding's
@@ -59,38 +72,54 @@ function pathTab(state,tab,box) {
     return;
   }
 
-  const other = edge.fork && pathSteps(edge.route,edge.fork);
-  const diff = other?.length && other[other.length-1].name===b.name ?
-    primary.findIndex((step,i)=>step!==other[i]) : -1;
-  const choices = diff>=0 ? [primary,other] : [primary];
-  const path = choices[state.branch] || primary;
-  const roleOf = steps => steps.some(s=>s.control) ? 'Control' : 'Data';
+  const map = edge.bitMap;
+  const other = edge.fork ? pathSteps(edge.route,edge.fork) : map?.alternate && primary;
+  const valid = other?.length && other[other.length-1].name===b.name;
+  const diff = valid ? primary.findIndex((step,i)=>step!==other[i]) : -1;
+  function describe(steps, mapping) {
+    const control = mapping ? mapping.kind==='control' : steps.some(s=>s.control);
+    const ranges = [ffRange(a,mapping?.source),ffRange(b,mapping?.dest)];
+    const possible = steps.some(s=>s.possible);
+    const label = control ? 'Control dependency' : possible ? 'Possible dependency' :
+      mapping?.kind==='aligned' ? 'Lane mapping' : 'Range dependency';
+    return {steps, ranges, mapping, label, role:control ? 'Control' : 'Data'};
+  }
+  const choices = [describe(primary,map?.primary)];
+  if (valid && (diff>=0 || map?.alternate)) choices.push(describe(other,map?.alternate || map?.primary));
+  const selected = state.branch===1 && choices.length===2 ? 1 : 0;
+  const {steps:path, ranges, role:branchRole, label:dependency} = choices[selected];
   // The graph is shared by every popup. Only this view changes its
   // highlighted wire when the user changes the displayed branch.
   state.routeEdge = edge;
-  state.routeKind = roleOf(path).toLowerCase();
+  state.routeKind = branchRole.toLowerCase();
+  state.routeBits = choices[selected].mapping;
   const index = state.index ?? state.origin;
   const f = endpoints[index]?.a===a && endpoints[index]?.b===b ? findings[index] : clockFinding(edge);
   const partial = edge.flags & 64;
-  const example = choices.length>1 || edge.mixed || (edge.flags & 8);
+  const example = choices.length>1 || edge.mixed || (edge.flags & 8) || map?.count>1;
   const launch = a.writes?.length===1 ? {...a,...a.writes[0]} : a;
   const route = [launch,...path];
   const label = add(strip,'strong',partial ? 'Partial trace' : example ? 'Example path' : 'FF path');
-  add(label,'small',roleOf(path));
+  add(label,'small',branchRole);
   label.title = 'Select a step to inspect the RTL and crossing evidence';
   if (choices.length>1) {
     const picker = add(strip,'select');
     picker.id = 'nx-route-select';
     picker.setAttribute('aria-label','Choose a recorded FF route');
-    for (const [i,steps] of choices.entries()) {
-      const step = steps[Math.min(diff,steps.length-1)];
-      option(picker,(i+1)+' · '+roleOf(steps)+' · '+shorten(leaf(step.name),24),i);
+    const names = choices.map(c=>diff<0 ? '' : leaf(c.steps[Math.min(diff,c.steps.length-1)].name));
+    const lane = (range,node) => range ? range.replace(/^ · /,'') : leaf(node.name);
+    for (const [i,choice] of choices.entries()) {
+      const [src,dst] = choice.ranges;
+      const hint = names[0]===names[1] && map?.alternate ?
+        lane(src,a)+' → '+lane(dst,b) : shorten(names[i],24);
+      option(picker,(i+1)+' · '+choice.role+' · '+hint,i);
     }
-    picker.selectedIndex = choices.indexOf(path);
+    picker.selectedIndex = selected;
     picker.onchange = ()=>{
       saveView();
       state.branch = picker.selectedIndex;
-      state.hop = Math.min(diff+1,choices[state.branch].length);
+      const length = choices[state.branch].steps.length;
+      state.hop = diff<0 ? length : Math.min(diff+1,length);
       state.scroll = 0;
       if (root.classList.contains('nx-expanded')) $('expand').click();
       inspect(state);
@@ -100,7 +129,7 @@ function pathTab(state,tab,box) {
     };
   }
   const capture = path[path.length-1];
-  const input = capture.op || capture.control ? operation(capture) : 'D input';
+  const input = capture.op || capture.control || capture.possible ? operation(capture) : 'D input';
   const steps = route.map((step,i)=>{
     const endpoint = i===0 ? a : i===path.length ? b : null;
     if (i) add(strip,'span','→').setAttribute('aria-hidden','true');
@@ -113,9 +142,10 @@ function pathTab(state,tab,box) {
     const role = endpoint ? (i ? 'Capture · '+input : 'Launch')+' · '+(endpoint.domain || '?') : operation(step);
     const caption = add(btn,'small',role);
     if (endpoint) caption.style.color = domainColor(endpoint.domain);
-    const signal = endpoint ? leaf(step.name) : step.name.split('.').slice(1).slice(-2).join('.');
+    const suffix = endpoint ? ranges[i ? 1 : 0] : '';
+    const signal = endpoint ? leaf(step.name)+suffix : step.name.split('.').slice(1).slice(-2).join('.');
     add(btn,'code',shorten(signal || step.name,26));
-    btn.title = [step.name,role,fmtSite(step)].filter(Boolean).join(' · ');
+    btn.title = [step.name+suffix,role,fmtSite(step)].filter(Boolean).join(' · ');
     return btn;
   });
   const pathButton = tab('Path',()=>{
@@ -129,11 +159,18 @@ function pathTab(state,tab,box) {
     const role = i===0 ? 'Launch FF' : i===path.length ? 'Capture FF' : operation(step);
     badge(title,role,'var(--accent)');
     add(title,'strong',step.name);
+    if (ranges.some(Boolean)) {
+      const evidence = add(info,'div',null,'nx-bit-map');
+      add(evidence,'span',dependency);
+      add(evidence,'code',leaf(a.name)+ranges[0]+' → '+leaf(b.name)+ranges[1]);
+      if (step.possible) add(evidence,'small','Selection may vary at this step.');
+    }
     if (i===path.length) add(info,'p',input+' · '+clockLabel(b.domain));
     if (i===0) add(info,'p',clockLabel(a.domain));
     if (example) {
-      const note = edge.mixed ? 'Data and control reach this FF.' : 'Multiple branches reach this FF.';
-      add(info,'p',note+(choices.length>1 ? ' Two example routes are available.' : ' One route is shown.'),'nx-muted');
+      const note = edge.mixed ? 'Data and control reach this FF.' : map?.count>1 ?
+        number(map.count)+' bit mappings recorded.' : 'Multiple branches reach this FF.';
+      add(info,'p',note+(choices.length>1 ? ' Two examples available.' : ' One example shown.'),'nx-muted');
     }
     if (partial) add(info,'p','Input tracing is incomplete at the capture FF.');
     if (f) {

@@ -582,6 +582,63 @@ clock -name aclk -domain D -period 10
         top = "cdc_path_" + case
         return self.open_report("cdc", top, *args, path=Path(__file__).parent / "sv" / (top + ".sv"))
 
+    def path_bits(self, kind):
+        labels = self.page.locator("#nx-path [data-hop-name] code").all_text_contents()
+        evidence = self.page.locator("#nx-details .nx-bit-map")
+        for text in (kind, labels[0], labels[-1]):
+            expect(evidence).to_contain_text(text)
+        for label in (labels[0], labels[-1]):
+            if "[" in label:
+                node = self.scene.locator(f'[data-node$=".{label.split("[")[0]}"]')
+                expect(node.locator("text", has_text=label)).to_have_count(1)
+        return labels[0], labels[-1]
+
+    def test_path_bits_use_declared_ranges_at_both_ffs(self):
+        self.open_path("slices")
+        self.page.locator('#nx-path [data-hop-name$=".payload"]').click()
+        self.assertEqual(self.path_bits("Lane mapping"), ("launch_q[13:10]", "capture_q[1:4]"))
+        expect(self.scene.locator('[data-node$=".launch_q"]')).to_contain_text("4 of 8 bits")
+        expect(self.scene.locator('[data-node$=".capture_q"]')).to_contain_text("4 of 6 bits")
+
+    def test_path_bits_distinguish_swapped_halves_on_the_same_route(self):
+        self.open_path("permute")
+        picker = self.page.locator("#nx-route-select")
+        expect(picker.locator("option")).to_have_count(2)
+        pairs = []
+        for index in range(2):
+            picker.select_option(index=index)
+            self.page.locator('#nx-path [data-hop-name$=".capture_q"]').click()
+            pairs.append(self.path_bits("Lane mapping"))
+        self.assertCountEqual(pairs, [("launch_q[4:7]", "capture_q[11:8]"),
+                                      ("launch_q[0:3]", "capture_q[7:4]")])
+
+    def test_path_bits_separate_runtime_data_from_address_control(self):
+        report = self.open_path("index")
+        for source, kind in [("payload_q[3:0]", "Possible dependency"), ("address_q[1:0]", "Control dependency")]:
+            with self.subTest(source=source):
+                name = source.split("[")[0]
+                row, = [r for r in report["crossings"] if r["source"].endswith("." + name)]
+                self.finding(row["id"], row["id"])
+                self.page.locator(f'#nx-path [data-hop-name$=".{name}"]').click()
+                self.assertEqual(self.path_bits(kind), (source, "capture_q"))
+
+    def test_path_bits_keep_variable_selections_local_to_the_branch(self):
+        self.open_path("candidates")
+        self.finding("rows_q", "VIOLATION-1")
+        expect(self.page.locator("#nx-path")).to_contain_text("Variable selection")
+        expect(self.page.locator("#nx-route-select option").first).to_contain_text("Data · FF offsets")
+        self.page.locator('#nx-path [data-hop-name$=".selected"]').click()
+        self.assertEqual(self.path_bits("Possible dependency"), ("rows_q · FF offsets 0–3", "nibble_q[3:0]"))
+        expect(self.inspector).to_contain_text("4 bit mappings")
+        self.finding("payload_q", "VIOLATION-2")
+        picker = self.page.locator("#nx-route-select")
+        options = picker.locator("option").all_text_contents()
+        for suffix, kind, source in [("[0]", "Possible dependency", "[3:0]"), ("[1]", "Lane mapping", "[3]")]:
+            label, = [s for s in options if s.endswith(suffix)]
+            picker.select_option(label=label)
+            self.page.locator('#nx-path [data-hop-name$=".pair_q"]').click()
+            self.assertEqual(self.path_bits(kind), ("payload_q" + source, "pair_q" + suffix))
+
     def test_path_separates_mux_inputs_and_explains_the_selected_crossing(self):
         report = self.open_path("logic", "--gui", "--rtl-context")
         for source, role, names in [
@@ -747,6 +804,7 @@ clock -name aclk -domain D -period 10
         active = self.inspector.locator(".nx-lines [aria-current=true]")
         path.locator('[data-hop-name$=".masked"]').click()
         expect(active).to_contain_text("assign masked = data_branch & mask_i")
+        self.assertEqual(self.path_bits("Lane mapping"), ("payload_q[0]", "capture_q"))
         # The old capture step lies past the end of the shorter control route.
         path.locator('[data-hop-name$=".capture_q"]').click()
         picker.select_option(label=control)
@@ -760,12 +818,14 @@ clock -name aclk -domain D -period 10
         self.assertEqual(names, ["payload_q", "control_branch", "chosen", "capture_q"])
         path.locator('[data-hop-name$=".control_branch"]').click()
         expect(active).to_contain_text("assign control_branch = payload_q[1] | enable_i")
+        self.assertEqual(self.path_bits("Control dependency"), ("payload_q[1]", "capture_q"))
         self.scene.locator('[data-node="cdc_path_mixed.capture_q"]').click()
         expect(path).to_be_hidden()
         self.page.locator("#nx-back").click()
         expect(picker.locator("option:checked")).to_have_text(control)
         expect(path.locator('[data-hop-name$=".control_branch"]')).to_have_attribute("aria-current", "true")
         expect(active).to_contain_text("assign control_branch = payload_q[1] | enable_i")
+        self.assertEqual(self.path_bits("Control dependency"), ("payload_q[1]", "capture_q"))
 
         link.press("Enter")
         expect(picker.locator("option:checked")).to_have_text(control)

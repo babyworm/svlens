@@ -88,21 +88,25 @@ function pinWarning(n) {
   }
 }
 
-function drawNode(n, point, active, focus, compact) {
+function drawNode(n, point, active, focus, compact, selection) {
   const {x,y} = point;
   const tint = domainColor(groupKey(n));
   const pin = pinWarning(n);
   const badge = pin?.label || nodeKind(n).toUpperCase();
   const domain = cdc ? n.domain || 'Clock unknown' : parent(n.name) || 'Top level';
+  const range = ffRange(n,selection);
+  const signal = leaf(n.name) + (range.startsWith('[') ? range : '');
+  const count = selection && selection[1]-selection[0];
+  const width = count && count<n.width ? count+' of '+nodeWidth(n) : nodeWidth(n);
   const g = draw(world, 'g', {transform:'translate('+x+' '+y+')','data-node':n.name,
-    'aria-label': n.name + ', ' + domain + ', ' + badge});
+    'aria-label': n.name + range + ', ' + domain + ', ' + badge});
   activate(g, () => follow(n));
-  draw(g, 'title', {}, [n.name, pin?.label, nodeWidth(n), cdc && clockLabel(n.domain), fmtSite(n)].filter(Boolean).join(' · '));
+  draw(g, 'title', {}, [n.name+range, pin?.label, width, cdc && clockLabel(n.domain), fmtSite(n)].filter(Boolean).join(' · '));
   if (compact) {
     draw(g,'rect',{class:'nx-shell',y:22,width:W,height:42,rx:6,fill:active?'#1a293b':'#142030',
       stroke:active?tint:'#384a60','stroke-width':focus?2.6:1.3});
     draw(g,'text',{x:10,y:39,'font-family':'var(--mono)','font-weight':650,'font-size':14,fill:'#f0f5fc'},
-      shorten(leaf(n.name),pin ? 20-pin.short.length : 21));
+      shorten(signal,pin ? 20-pin.short.length : 21));
     if (pin) draw(g,'text',{x:W-10,y:39,'font-size':11,'font-weight':700,'text-anchor':'end',fill:pin.tint},pin.short);
     draw(g,'text',{x:10,y:56,'font-family':'var(--mono)','font-size':13,fill:tint},shorten(domain,22));
     return;
@@ -114,7 +118,7 @@ function drawNode(n, point, active, focus, compact) {
   const icon = cdc && !n.reported ? 'M15 12h15v14H15z M15 16l5 3-5 3 M11 19h4m15 0h4'
     : 'M12 14h11l6 5-6 5H12z M29 19h5';
   draw(g,'path',{d:icon,stroke:tint,'stroke-width':1.5,'stroke-linejoin':'round',fill:'none'});
-  const instance = parent(n.name), width = nodeWidth(n);
+  const instance = parent(n.name);
   label(pin && width.length > 9 ? pin.short : badge,41,23,{fill:pin?.tint || tint,'font-size':10.8,
     'letter-spacing':pin ? 0 : 1,'font-weight':700});
   // The instance and bit count share one line. Keep the full width visible.
@@ -122,7 +126,7 @@ function drawNode(n, point, active, focus, compact) {
   if (badge==='FF' && instance.includes('.') && room >= 3)
     label(shorten(leaf(instance),room),64,23,{'font-family':'var(--mono)','font-size':11});
   label(width,W-13,23,{'text-anchor':'end','font-family':'var(--mono)'});
-  label(shorten(leaf(n.name),19),13,49,{'font-family':'var(--mono)','font-size':15.5,'font-weight':650,fill:'#f0f5fc'});
+  label(shorten(signal,19),13,49,{'font-family':'var(--mono)','font-size':15.5,'font-weight':650,fill:'#f0f5fc'});
   draw(g,'path',{d:'M1 60H201',stroke:'#304052'});
   if (cdc) draw(g,'path',{d:'M13 79h5v-8h8v8h5v-8h4',fill:'none',stroke:tint,'stroke-width':1.6});
   label(shorten(domain,cdc?20:23),cdc?43:13,80,{'font-family':'var(--mono)',fill:tint});
@@ -250,7 +254,11 @@ function drawGraph(state) {
   }
   for (const e of links) if (!primary.has(e)) wire(e);
   for (const e of primary) wire(e);
-  for (const [n,p] of positions) drawNode(n,p,roots.has(n),n===state.node,compact);
+  for (const [n,p] of positions) {
+    const selection = n===state.routeEdge?.a ? state.routeBits?.source :
+      n===state.routeEdge?.b ? state.routeBits?.dest : undefined;
+    drawNode(n,p,roots.has(n),n===state.node,compact,selection);
+  }
   bounds = {x:minX,y:minY,w:maxX-minX,h:maxY-minY};
   const hint = [positions.size + ' signals', links.size + ' links'];
   if (graph.clipped) hint.push('Partial view · follow a signal for more');

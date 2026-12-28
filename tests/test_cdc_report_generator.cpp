@@ -148,6 +148,20 @@ static std::string readHoldReport(const fs::path& path) {
     return content;
 }
 
+TEST_CASE("CDC ReportGenerator: distinguish the next operation cost from a retry limit", "[cdc][report][hold]") {
+    auto result = makeCdcResult();
+    auto& hold = result.crossings.front().hold_check.emplace();
+    hold.status = HoldCheck::Status::Unproven;
+    hold.step_limit = std::make_shared<HoldCheck::StepLimit>(HoldCheck::StepLimit{"transition", 8191, 34, 8158, 0});
+    hold.resource_limit = std::make_shared<HoldCheck::ResourceLimit>(
+        HoldCheck::ResourceLimit{"variables", "transition", 8192, 16777216, 16420, 0, 0});
+    auto path = fs::temp_directory_path() / ("svlens_cdc_steps_" + std::to_string(getpid()));
+    REQUIRE(ReportGenerator(result).generateMarkdown(path));
+    const auto md = readHoldReport(path);
+    CHECK(md.find("The next operation requested 8158 steps with 8157 remaining.") != std::string::npos);
+    CHECK(md.find("A retry stopped during transition at the variables limit of 8192") != std::string::npos);
+}
+
 TEST_CASE("CDC ReportGenerator: conditional hold includes the initial state and reset sequence",
           "[cdc][report][hold]") {
     auto result = makeCdcResult();

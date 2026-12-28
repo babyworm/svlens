@@ -1228,11 +1228,13 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
                 << "\n";
             if (const auto& limit = c.hold_check->step_limit)
                 out << "- Stopped during " << limit->phase << " after " << limit->spent << " of " << limit->budget
-                    << " steps. The next operation needed " << limit->requested
-                    << " more. Tracked register bits: " << limit->tracked_bits << "\n";
+                    << " steps. The next operation requested " << limit->requested << " steps with "
+                    << limit->budget - limit->spent << " remaining. Tracked register bits: " << limit->tracked_bits
+                    << "\n";
             if (const auto& limit = c.hold_check->resource_limit)
-                out << "- Search stopped during " << limit->phase << " at the " << limit->kind << " limit of "
-                    << limit->limit << " after " << limit->spent << " of " << limit->budget << " steps.\n";
+                out << (c.hold_check->step_limit ? "- A retry stopped during " : "- Search stopped during ")
+                    << limit->phase << " at the " << limit->kind << " limit of " << limit->limit << " after "
+                    << limit->spent << " of " << limit->budget << " steps.\n";
             writeHoldEvidence(out, *c.hold_check, "- ", "  ", mdEscape);
         }
         if (!c.recommendation.empty())

@@ -29,12 +29,16 @@ function traceReason(n) {
     return issue.kind;
   }).join(' · ');
 }
-function traceNote(parent,n,side) {
+function retainedMapping(edge) {
+  return edge?.bitMap && !(edge.flags & 64) && edge.b.trace_issues?.length;
+}
+function traceNote(parent,n,side,edge) {
   const reason = traceReason(n);
-  add(parent,'p','Input tracing is incomplete'+(reason ? ' ('+reason+')' : '')+'.');
+  const prefix = retainedMapping(edge) ? 'Bit mappings retained for this FF pair. Receiver input tracing' : 'Input tracing';
+  add(parent,'p',prefix+' is incomplete'+(reason ? ' ('+reason+')' : '')+'.');
   reference(parent,'Trace stopped at',n.trace_site,side);
 }
-function describe(parent, n, title, loc, writes) {
+function describe(parent, n, title, loc, writes, edge) {
   if (!n) return;
   const heading = add(parent,'div','', 'nx-line');
   badge(heading,title,domainColor(groupKey(n)));
@@ -48,7 +52,7 @@ function describe(parent, n, title, loc, writes) {
   }
   if (n.ambiguous) add(parent,'p','Multiple FFs share this name. Select a specific FF in Signals.');
   const side = title==='Destination' ? 'dest' : 'source';
-  if (cdc && n.trace_issues && title!=='Source') traceNote(parent,n,side);
+  if (cdc && n.trace_issues && title!=='Source') traceNote(parent,n,side,edge);
   const where = loc?.file ? loc : n.binding;
   reference(parent,cdc?'RTL':'Binding',where,side);
   reference(parent,'Instance',n.instance_site,side);
@@ -160,6 +164,35 @@ function crossingReview(info, f) {
       f.recommendation && f.recommendation!==f.rationale && f.recommendation!==f.hold_check?.reason)
     add(info,'p',f.recommendation);
 }
+function edgeList(state,panel,edges,side,other,render) {
+  const rows = document.createElement('div');
+  const saved = (state[side] ||= {query:'', limit:40});
+  function neighbours(edges) {
+    rows.replaceChildren();
+    pages(rows,edges,e=>render(rows,e),saved.limit,count=>saved.limit=count);
+  }
+  if (edges.length > 10) {
+    const filter = add(panel,'input');
+    filter.type = 'search';
+    filter.value = saved.query;
+    filter.placeholder = 'Filter ' + side.toLowerCase();
+    filter.setAttribute('aria-label',filter.placeholder);
+    function apply() {
+      const q = filter.value.trim().toLowerCase();
+      neighbours(edges.filter(e => other(e).name.toLowerCase().includes(q)));
+      if (!rows.children.length) add(rows,'p','No matches','nx-muted');
+    }
+    filter.oninput = () => {
+      saved.query = filter.value;
+      saved.limit = 40;
+      apply();
+    };
+    apply();
+  } else {
+    neighbours(edges);
+  }
+  panel.append(rows);
+}
 function inspect(state) {
   const box = $('details'), tabs = $('evidence-tabs');
   tabs.replaceChildren();
@@ -188,38 +221,12 @@ function inspect(state) {
         if (!edges.length) add(panel,'p','No recorded links','nx-muted');
         if (!edges.length) continue;
         const other = e => panel === ins ? e.a : e.b;
-        const rows = document.createElement('div');
-        const saved = (state[side] ||= {query:'', limit:40});
-        function neighbours(edges) {
-          rows.replaceChildren();
-          pages(rows,edges,e=>{
-            const target = other(e);
-            const item = jump(rows,target,null,e);
-            const offsets = [bits(e.raw?.source_bits),bits(e.raw?.dest_bits)].filter(Boolean).join(' → ');
-            add(item,'div',[edgeKind(e), offsets, target.domain].filter(Boolean).join(' · '),'nx-muted');
-          },saved.limit,count=>saved.limit=count);
-        }
-        if (edges.length > 10) {
-          const filter = add(panel,'input');
-          filter.type = 'search';
-          filter.value = saved.query;
-          filter.placeholder = 'Filter ' + side.toLowerCase();
-          filter.setAttribute('aria-label',filter.placeholder);
-          function apply() {
-            const q = filter.value.trim().toLowerCase();
-            neighbours(edges.filter(e => other(e).name.toLowerCase().includes(q)));
-            if (!rows.children.length) add(rows,'p','No matches','nx-muted');
-          }
-          filter.oninput = () => {
-            saved.query = filter.value;
-            saved.limit = 40;
-            apply();
-          };
-          apply();
-        } else {
-          neighbours(edges);
-        }
-        panel.append(rows);
+        edgeList(state,panel,edges,side,other,(rows,e)=>{
+          const target = other(e);
+          const item = jump(rows,target,null,e);
+          const offsets = [bits(e.raw?.source_bits),bits(e.raw?.dest_bits)].filter(Boolean).join(' → ');
+          add(item,'div',[edgeKind(e), offsets, target.domain].filter(Boolean).join(' · '),'nx-muted');
+        });
       }
     });
     if (n.rows?.length) tab('Findings · '+n.rows.length,()=>pages(box,n.rows,i=>findingButton(box,i)));
@@ -248,7 +255,7 @@ function inspect(state) {
       if (state.origin != null) findingButton(info,state.origin);
       else for (const i of (e.a.rows || []).filter(i=>endpoints[i].b===e.b).slice(0,10)) findingButton(info,i);
       describe(a,e.a,'Source');
-      describe(b,e.b,'Destination');
+      describe(b,e.b,'Destination',null,null,e);
     });
   } else if (state.index != null) {
     const i = state.index, f = findings[i], {a,b} = endpoints[i];
@@ -305,7 +312,7 @@ function inspect(state) {
         add(dest,'h3','Undriven origins');
         pages(dest,f.undriven_origins,s=>jump(dest,resolve(s.signal),s.signal+' '+s.bits.map(bits).join(', ')));
       } else {
-        describe(dest,b,'Destination',site(f,'dest'),f.dest_writes);
+        describe(dest,b,'Destination',site(f,'dest'),f.dest_writes,state.routeEdge);
         if (f.related_paths?.length) pages(dest,f.related_paths,s=>jump(dest,resolve(s.dest)));
       }
     });
@@ -356,6 +363,24 @@ function inspect(state) {
   }
   pathTab(state,tab,box);
   rtlTab(state,tab,box);
+  const receiver = state.node || state.edge?.b || endpoints[state.index]?.b;
+  if (cdc && receiver?.trace_issues?.length && !receiver.ambiguous) {
+    const partial = receiver.inputs.filter(e=>(e.flags & 64) && !isReview(e));
+    if (partial.length) tab('Partial inputs · '+number(partial.length),()=>{
+      const grid = add(box,'div',null,'nx-hop-info');
+      const info = add(grid,'div'), list = add(grid,'div');
+      add(info,'h3',receiver.name);
+      add(info,'p','Capture · '+clockLabel(receiver.domain));
+      traceNote(info,receiver,state.node ? 'source' : 'dest');
+      add(list,'h3','Inspect a launch FF with incomplete tracing');
+      edgeList(state,list,partial,'Partial inputs',e=>e.a,(rows,e)=>{
+        const item = button(rows,e.a.name,()=>visit({edge:e}));
+        const count = e.bitMap?.count;
+        const mappings = count ? number(count)+(count===1 ? ' mapping' : ' mappings') : 'No bit mapping recorded';
+        add(item,'div',[edgeKind(e),clockLabel(e.a.domain),mappings].join(' · '),'nx-muted');
+      });
+    });
+  }
   (tabs.children[state.tab] || tabs.firstChild)?.click();
   box.scrollTop = state.scroll || 0;
 }

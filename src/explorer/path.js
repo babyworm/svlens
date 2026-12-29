@@ -96,12 +96,15 @@ function pathTab(state,tab,box) {
   const index = state.index ?? state.origin;
   const f = endpoints[index]?.a===a && endpoints[index]?.b===b ? findings[index] : clockFinding(edge);
   const partial = edge.flags & 64;
-  const example = choices.length>1 || edge.mixed || (edge.flags & 8) || map?.count>1;
+  const multiple = choices.length>1 || edge.mixed || (edge.flags & 8) || map?.count>1;
+  const retained = retainedMapping(edge);
+  const example = multiple || retained;
   const launch = a.writes?.length===1 ? {...a,...a.writes[0]} : a;
   const route = [launch,...path];
   const label = add(strip,'strong',partial ? 'Partial trace' : example ? 'Example path' : 'FF path');
   add(label,'small',branchRole);
-  label.title = traceReason(b) || 'Select a step to inspect the RTL and crossing evidence';
+  label.title = retained ? 'Representative RTL path. This FF pair retains its bit mappings.' :
+    traceReason(b) || 'Select a step to inspect the RTL and crossing evidence';
   if (choices.length>1) {
     const picker = add(strip,'select');
     picker.id = 'nx-route-select';
@@ -167,12 +170,12 @@ function pathTab(state,tab,box) {
     }
     if (i===path.length) add(info,'p',input+' · '+clockLabel(b.domain));
     if (i===0) add(info,'p',clockLabel(a.domain));
-    if (example) {
+    if (multiple) {
       const note = edge.mixed ? 'Data and control reach this FF.' : map?.count>1 ?
         number(map.count)+' bit mappings recorded.' : 'Multiple branches reach this FF.';
       add(info,'p',note+(choices.length>1 ? ' Two examples available.' : ' One example shown.'),'nx-muted');
     }
-    if (partial) traceNote(info,b,'dest');
+    if (partial || retained) traceNote(info,b,'dest',edge);
     if (f) {
       const summary = add(info,'p');
       badge(summary,level(f),color(f));

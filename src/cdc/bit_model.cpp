@@ -2615,32 +2615,40 @@ void BitModel::bindInputBits(const std::map<std::string, bool>& cases, std::vect
 BitModel::~BitModel() = default;
 
 Word BitModel::expression(Compilation& compilation, BitGraph& graph, const Expression& expr, const Bindings& bindings,
-                          const Statement* body, Word* requiredTrue) {
+                          const Block* block, Word* requiredTrue) {
     Impl model(compilation, graph, &bindings);
     model.requiredTrue = requiredTrue;
     const auto before = graph.size();
     try {
         Word value;
-        if (body) {
+        if (block) {
             Impl::Env env;
             model.limit = graph.size() + 32768;
-            const auto* target = expr.as_if<NamedValueExpression>();
-            if (!target)
-                return {};
-            if (auto initial = bindings.find(target); initial != bindings.end())
-                env.now.set(target->symbol, initial->second);
-            model.exec(*body, env);
-            // A validated loop writes only its automatic induction variable
-            // in addition to the single combinational result.
+            for (const auto* target : block->targets) {
+                const auto initial = bindings.find(target);
+                if (initial == bindings.end())
+                    return {};
+                env.now.set(target->as<NamedValueExpression>().symbol, initial->second);
+            }
+            model.exec(block->body, env);
+            // The scan also permits automatic loop counters.
             for (const auto& [symbol, bits] : env.now.all()) {
-                if (symbol == &target->symbol)
-                    value = bits;
-                else if (const auto* local = symbol->as_if<VariableSymbol>();
-                         !local || local->lifetime != VariableLifetime::Automatic)
+                if (std::ranges::any_of(block->targets, [&](const Expression* result) {
+                        return &result->as<NamedValueExpression>().symbol == symbol;
+                    }))
+                    continue;
+                const auto* local = symbol->as_if<VariableSymbol>();
+                if (!local || local->lifetime != VariableLifetime::Automatic)
                     return {};
             }
             if (!env.later.all().empty())
                 return {};
+            for (const auto* target : block->targets) {
+                const auto* bits = env.find(&Impl::Env::now, target->as<NamedValueExpression>().symbol);
+                if (!bits || bits->size() != target->type->getBitWidth())
+                    return {};
+                value.insert(value.end(), bits->begin(), bits->end());
+            }
         } else {
             value = model.eval(expr, nullptr);
         }

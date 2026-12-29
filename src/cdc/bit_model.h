@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -100,15 +101,19 @@ public:
     BitGraph graph;
 
     // Evaluate a combinational expression with explicit signal bindings.
-    // With a validated blocking body, expr names its sole result variable.
+    // For a validated blocking body, concatenate the named outputs in
+    // targets order, starting with the low bit of the first result.
     // This never resolves through a driver or indexes the surrounding design.
     // Unbound signals, unsupported expressions and unknown values give no result.
     // If supplied, the caller must prove every bit appended to requiredTrue
     // using the alias relations of the input bindings before using the result.
     using Bindings = std::unordered_map<const slang::ast::Expression*, Word>;
+    struct Block {
+        const slang::ast::Statement& body;
+        std::span<const slang::ast::Expression* const> targets;
+    };
     static Word expression(slang::ast::Compilation& compilation, BitGraph& graph, const slang::ast::Expression& expr,
-                           const Bindings& bindings, const slang::ast::Statement* body = nullptr,
-                           Word* requiredTrue = nullptr);
+                           const Bindings& bindings, const Block* block = nullptr, Word* requiredTrue = nullptr);
 
     /// What an Opaque leaf says about a bit that nothing drives, or an unknown module, and about one
     /// that only clocked blocks drive, but several of them. No logic leads to the last kind.

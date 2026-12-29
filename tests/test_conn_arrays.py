@@ -12,6 +12,8 @@ BIN = Path(sys.argv.pop(1)).resolve()
 HERE = Path(__file__).resolve().parents[1] / "bench/conn_arrays"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "cdc_structural/routes"))
+from gaps.check_gaps import DESTS as GAP_DESTS
+from gaps.check_gaps import cases as gap_cases
 from loops.check_loops import designs as copy_loops
 from patterns.check_patterns import DESTS
 from patterns.check_patterns import cases as pattern_cases
@@ -158,6 +160,34 @@ endmodule"""
 
     def test_rows_and_slices_bound_to_array_ports(self):
         self.check_array_patterns({0, 10, 11, 13, 14})
+
+    def test_grouped_block_keeps_each_output_guard_and_reduction_separate(self):
+        rtl = (HERE / "gaps/gaps.sv").read_text()
+        for mode, name, expected in gap_cases():
+            for options in ((), ("--trace", "top.rx.d")):
+                with self.subTest(name=name, options=options):
+                    doc, trace = self.analyze(rtl, "top", f"-GMODE={mode}", *options)
+                    actual = []
+                    for edge in doc["connections"]:
+                        dst = edge["dest"]
+                        if dst not in GAP_DESTS:
+                            continue
+                        self.assertEqual(edge["source"], "top.tx.q[8:0]")
+                        if "source_bits" in edge:
+                            lo, hi = span(edge["source_bits"])
+                            self.assertEqual(lo, hi)
+                            self.assertEqual(span(edge["dest_bits"]), (0, 0))
+                            actual.append(("top.tx.q", lo, dst, 0))
+                        else:
+                            for selector in edge["selector_bits"]:
+                                self.assertEqual([span(r) for r in selector["dest_bits"]], [(0, 0)])
+                                actual.append(("top.tx.q", selector["source_bit"], dst, 0))
+                    self.assertCountEqual(actual, expected)
+                    self.assertFalse(doc["summary"]["bit_flow_gap_count"])
+                    if options:
+                        inputs = re.findall(r"top\.rx\.d .*?<- top\.tx\.q\[(\d+):\1\]", trace)
+                        self.assertCountEqual(list(map(int, inputs)), [bit for _, bit, dst, _ in expected
+                                                                     if dst == "top.rx.d"])
 
     def test_every_pattern_copy_reaches_the_child_pin_in_order(self):
         for name, offset, rtl, labels in repeated_cases():

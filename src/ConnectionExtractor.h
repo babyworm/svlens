@@ -145,6 +145,7 @@ private:
     struct BlockInputs {
         const slang::ast::Statement& body;
         std::vector<std::pair<const slang::ast::Expression*, bool>> reads;
+        std::vector<const slang::ast::Expression*> targets;
     };
     std::optional<std::vector<Influence>> bitSupport(const slang::ast::Expression& expr,
                                                      const BlockInputs* block = nullptr,
@@ -272,7 +273,7 @@ private:
     bool recordTrace_ = false;
     std::unordered_set<const slang::ast::Symbol*> traceHierarchicalRefs_;
     std::unordered_map<const slang::ast::Expression*, LinkSpan> traceLinks_;
-    std::unordered_map<const slang::ast::Statement*, const slang::ast::Expression*> traceBlocks_;
+    std::unordered_map<const slang::ast::Statement*, std::vector<const slang::ast::Expression*>> traceBlocks_;
     std::unordered_map<const slang::ast::Expression*, std::vector<WireRange>> loopWrites_;
     std::vector<BitFlowLink> outputCopies_; // coverage only, including outputs with no assignments
 

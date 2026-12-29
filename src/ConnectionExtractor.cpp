@@ -4364,16 +4364,22 @@ void ConnectionExtractor::processProceduralBlock(const slang::ast::ProceduralBlo
                                    singleAssignment(block.getBody()));
 }
 
-// Only summarize a pure, single-target combinational block. The bit model
-// executes branches and blocking writes in order and rejects implicit holds.
+// Execute all writes together so a sibling assignment cannot erase a
+// guard or leak its inputs into another output. Reject implicit holds.
 bool ConnectionExtractor::recordGuardedFlow(const slang::ast::Statement& body, const std::string& scopePath) {
     using namespace slang::ast;
-    BlockInputs block{body, {}};
-    const NamedValueExpression* target = nullptr;
-    const Expression* initialCopy = nullptr;
-    std::vector<bool> replaced;
+    BlockInputs block{body, {}, {}};
+    struct Output {
+        const NamedValueExpression* target;
+        const Expression* initialCopy = nullptr;
+        std::vector<bool> replaced;
+        size_t writes = 0;
+        size_t first = 0;
+    };
+    std::vector<Output> outputs;
+    uint32_t width = 0;
     size_t writes = 0;
-    bool guarded = false;
+    bool guarded = false, computed = false;
     auto scan = [&](auto&& self, const Statement& stmt, unsigned depth) -> bool {
         if (depth > 32 || block.reads.size() > 512)
             return false;
@@ -4409,7 +4415,8 @@ bool ConnectionExtractor::recordGuardedFlow(const slang::ast::Statement& body, c
                 return false;
             // BitModel bounds the iteration count and rejects a runtime stop.
             guarded = true;
-            initialCopy = nullptr;
+            for (auto& out : outputs)
+                out.initialCopy = nullptr;
             return step(loop.body);
         }
         case StatementKind::Conditional: {
@@ -4457,62 +4464,90 @@ bool ConnectionExtractor::recordGuardedFlow(const slang::ast::Statement& body, c
         }
         const auto* ref = base->as_if<NamedValueExpression>();
         if (!ref || ref->symbol.kind != SymbolKind::Variable || !ref->type->isSimpleBitVector() ||
-            ref->type->getBitWidth() > 1024 || ref->symbol.isConnectedToRefPort() ||
-            (target && &ref->symbol != &target->symbol))
+            ref->symbol.isConnectedToRefPort())
             return false;
-        if (!target) {
-            target = ref;
+        auto it = std::ranges::find_if(outputs, [ref](const Output& o) { return &o.target->symbol == &ref->symbol; });
+        if (it == outputs.end()) {
+            if (ref->type->getBitWidth() > 1024 - width)
+                return false;
+            width += ref->type->getBitWidth();
+            block.targets.push_back(ref);
+            it = outputs.emplace(it, Output{ref, nullptr, {}});
             if (!guarded && base == &lhs) {
-                initialCopy = &assign->right();
-                replaced.resize(ref->type->getBitWidth());
+                it->initialCopy = &assign->right();
+                it->replaced.resize(ref->type->getBitWidth());
             }
-        } else if (initialCopy) {
+        } else if (it->initialCopy) {
             const auto field = directSelectedRange(lhs);
             if (!field)
-                initialCopy = nullptr;
+                it->initialCopy = nullptr;
             else {
                 const auto low = std::abs(field->right - ref->type->getFixedRange().right);
                 const auto n = lhs.type->getBitWidth();
-                if (size_t(low) + n > replaced.size())
+                if (size_t(low) + n > it->replaced.size())
                     return false;
-                std::fill_n(replaced.begin() + low, n, true);
+                std::fill_n(it->replaced.begin() + low, n, true);
             }
         }
+        ++it->writes;
+        const auto kind = assign->right().unwrapImplicitConversions().kind;
+        computed |= kind == ExpressionKind::UnaryOp || kind == ExpressionKind::BinaryOp ||
+                    kind == ExpressionKind::ConditionalOp;
         block.reads.emplace_back(&assign->right(), false);
         return true;
     };
-    if (!scan(scan, body, 0) || !target || writes < 2)
+    if (!scan(scan, body, 0) || outputs.empty() || writes < 2)
         return false;
-    if (!guarded) {
-        // An unrolled recurrence also reads earlier blocking writes. Leave
-        // independent copies on the positional path.
+    if (!guarded && !(computed && outputs.size() > 1)) {
+        // Leave independent copies on the positional path.
         bool readsTarget = false;
-        auto visitor =
-            makeVisitor([&](auto&, const NamedValueExpression& ref) { readsTarget |= &ref.symbol == &target->symbol; });
+        auto visitor = makeVisitor([&](auto&, const NamedValueExpression& ref) {
+            readsTarget |=
+                std::ranges::any_of(outputs, [&](const Output& o) { return &ref.symbol == &o.target->symbol; });
+        });
         for (const auto& [expr, control] : block.reads)
             expr->visit(visitor);
         if (!readsTarget)
             return false;
     }
-    const auto dest = resolveWireRange(*target, scopePath, target->type->getBitWidth());
-    const auto deps = bitSupport(*target, &block);
-    if (!dest || !deps)
+    const auto deps = bitSupport(*outputs.front().target, &block);
+    if (!deps)
         return false;
+    // bitSupport emits dependencies in ascending output order. Commit
+    // the trace spans only after all targets have been mapped.
     const auto first = bitFlowLinks_.size();
-    for (const auto& dep : *deps) {
-        const auto* symbol = namedBaseSymbol(*dep.source);
-        const auto source = resolveWireRange(*dep.source, scopePath, dep.source->type->getBitWidth());
-        if (!source || symbol == &target->symbol) {
+    uint32_t offset = 0;
+    auto dep = deps->begin();
+    for (auto& out : outputs) {
+        out.first = bitFlowLinks_.size();
+        const auto* target = out.target;
+        const auto bits = target->type->getBitWidth();
+        const auto dest = resolveWireRange(*target, scopePath, bits);
+        if (!dest) {
             bitFlowLinks_.resize(first);
             return false;
         }
-        const bool copied = dep.source == initialCopy && !replaced[dep.outputBit] && dep.inputBit == dep.outputBit;
-        bitFlowLinks_.push_back({*source, *dest, dep.inputBit, dep.outputBit, 1, true, true, symbol, &target->symbol,
-                                 false, copied, dep.control});
+        for (; dep != deps->end() && dep->outputBit < offset + bits; ++dep) {
+            const auto* symbol = namedBaseSymbol(*dep->source);
+            const auto source = resolveWireRange(*dep->source, scopePath, dep->source->type->getBitWidth());
+            if (!source || symbol == &target->symbol) {
+                bitFlowLinks_.resize(first);
+                return false;
+            }
+            const auto lane = dep->outputBit - offset;
+            const bool copied = dep->source == out.initialCopy && !out.replaced[lane] && dep->inputBit == lane;
+            bitFlowLinks_.push_back({*source, *dest, dep->inputBit, lane, 1, true, true, symbol, &target->symbol, false,
+                                     copied, dep->control});
+        }
+        offset += bits;
     }
     if (recordTrace_) {
-        traceLinks_[target] = {first, bitFlowLinks_.size(), writes - 1};
-        traceBlocks_[&body] = target;
+        size_t end = bitFlowLinks_.size();
+        for (const auto& out : std::views::reverse(outputs)) {
+            traceLinks_[out.target] = {out.first, end, out.writes - 1};
+            end = out.first;
+        }
+        traceBlocks_[&body] = std::move(block.targets);
     }
     return true;
 }
@@ -7041,8 +7076,8 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
                     capture = block.getBody().as_if<TimedStatement>();
                 if (!mayExit && block.procedureKind == ProceduralBlockKind::AlwaysComb) {
                     if (const auto it = traceBlocks_.find(&block.getBody()); it != traceBlocks_.end()) {
-                        const auto& target = it->second->as<NamedValueExpression>();
-                        recordSlices(target.symbol, 0, target);
+                        for (const auto* result : it->second)
+                            recordSlices(result->as<NamedValueExpression>().symbol, 0, *result);
                         break;
                     }
                     // Only unconditional statements. Conditions can read

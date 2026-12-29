@@ -269,18 +269,25 @@ ConnectionExtractor::bitSupport(const Expression& expr, const BlockInputs* block
                 return std::nullopt;
             pin.bind(bindings, value);
         }
+        std::optional<BitModel::Block> results;
+        uint32_t width = expr.type->getBitWidth();
         if (block) {
             // Seed every lane separately. A blocking part-write can read
             // earlier lanes, but any remaining latch leaf fails lowering.
-            const auto& target = expr.as<NamedValueExpression>().symbol;
-            auto& initial = bindings[&expr];
-            for (uint32_t i = 0; i < expr.type->getBitWidth(); ++i)
-                initial.push_back(g.leaf(K::Opaque, {&target, i, "a lane without a blocking assignment"}));
+            results.emplace(BitModel::Block{block->body, block->targets});
+            width = 0;
+            for (const auto* result : block->targets) {
+                const auto& target = result->as<NamedValueExpression>().symbol;
+                auto& initial = bindings[result];
+                for (uint32_t i = 0; i < result->type->getBitWidth(); ++i)
+                    initial.push_back(g.leaf(K::Opaque, {&target, i, "a lane without a blocking assignment"}));
+                width += result->type->getBitWidth();
+            }
         }
         const auto outputs =
-            BitModel::expression(compilation_, g, expr, bindings, block ? &block->body : nullptr, &requiredTrue);
+            BitModel::expression(compilation_, g, expr, bindings, results ? &*results : nullptr, &requiredTrue);
         supportWork_ += g.size();
-        if (outputs.empty() || outputs.size() != expr.type->getBitWidth() || g.size() > 32768)
+        if (outputs.empty() || outputs.size() != width || g.size() > 32768)
             return std::nullopt;
 
         // Lower only reachable nodes. A reduced decision diagram mentions a

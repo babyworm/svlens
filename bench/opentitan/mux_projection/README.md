@@ -37,6 +37,10 @@ had the partial-trace flag. `removed_traced`, `retained` and `added`
 identify the other changes. The `_cross_domain` counts are subsets
 based on reported domain names, so do not sum them into the totals.
 
+The top-level `pairs`, `details` and `examples` keep the original D/EN
+comparison. Their `absent` counts include sources that feed only an
+asynchronous pin.
+
 | Outcome | Meaning |
 | --- | --- |
 | `candidate` | At least one sender Q bit is in the conservative fan-in of a receiver D or enable pin. |
@@ -52,7 +56,35 @@ incompatible endpoints, unsupported logic and storage mapped to memories.
 For example, counting an entire Flash read buffer as the launch for
 `out_o.data` would also include the address and validity bits.
 
-The slice rules use these OpenTitan RTL declarations:
+## Asynchronous pins
+
+`async_on_d_en_absent` rechecks each D/EN `absent` pair once. Its
+`pairs`, `details` and `examples` use the same grouping. The three
+outcomes in each group sum to the top-level `absent` count for that group.
+The checker skips D/EN candidates and unknowns in this second pass.
+
+| Cell, including its enabled variant | Shared input | Per-bit inputs |
+| --- | --- | --- |
+| `$adff`, `$adffe` | `ARST` reset | |
+| `$aldff`, `$aldffe` | `ALOAD` load control | `AD` load value |
+| `$dffsr`, `$dffsre` | | `SET`, `CLR` |
+
+For example, `candidate/exact/ALOAD` identifies a path to the load
+control. `candidate/exact/AD` identifies a path to the load value of
+a matched bit. If one source reaches both pins, the pair counts once
+under `candidate/exact/ALOAD+AD`. A neighboring bit's `AD`, `SET` or
+`CLR` does not apply to the matched bit. The checker reports `unknown`
+when the asynchronous pin layout is invalid or its fan-in cannot be
+checked. With no matching path, including cells with no asynchronous
+pins, the result is `absent`.
+
+A load control can implement an asynchronous reset to a constant. A path
+to that control explains why a pair may appear in the graph despite a
+negative D/EN check. The pin alone does not establish a CDC violation.
+
+## Slice bindings
+
+The slice rules use these OpenTitan RTL declarations.
 
 * `hw/ip/flash_ctrl/rtl/flash_phy_pkg.sv` lines 60–80 define the packed
   fields of `rd_buf_t` and `rd_attr_t`. An overlapping whole-register
@@ -69,7 +101,7 @@ The walk stops at FF outputs. It follows mux controls and selected lanes,
 includes low carry inputs for sums, and conservatively includes all inputs
 for reductions, comparisons and variable shifts. It follows the address
 and enable of an asynchronous memory read. It does not infer a payload
-connection through the stored word or test asynchronous reset pins.
+connection through the stored word or test reset sequencing or polarity.
 
 A structural candidate can be blocked by a condition. Yosys can also
 simplify equivalent branches before this check, so an absent path alone

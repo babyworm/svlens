@@ -13,14 +13,19 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from bench.cdc_structural.repeat.compare import columns
-from bench.opentitan.hold_flash.flash import FF, index
+from bench.opentitan.hold_flash.flash import FF as BASE_FF
+from bench.opentitan.hold_flash.flash import index
+
+ASYNC_PINS = {"$adff": ("ARST",), "$aldff": ("ALOAD", "AD"), "$dffsr": ("SET", "CLR")}
+ASYNC_PINS.update({kind + "e": pins for kind, pins in ASYNC_PINS.items()})
+FF = BASE_FF | ASYNC_PINS.keys()
 
 
 def report(path):
     # Count directed names once. A repeated name or pair will need manual binding.
+    nodes, names = {}, []
     for key, rows in columns(path):
         if key == "nodes":
-            nodes, names = {}, []
             for node in rows:
                 name = node["name"]
                 names.append(name)
@@ -187,6 +192,8 @@ class Design:
                 or int(cell["parameters"]["CLK_POLARITY"], 2) != (ff["edge"] == "posedge")
             ):
                 return Binding("clock")
+            if cell["type"].endswith("e") and (directions.get("EN") != "input" or len(c.get("EN", ())) != 1):
+                return Binding("enable")
             d.append(c["D"][lane])
             d.extend(c.get("EN", ()))
             sites.add(cell.get("attributes", {}).get("src", ""))
@@ -207,6 +214,26 @@ class Design:
             if any(len(owners[bit]) > 1 for bit in reg.q):
                 regs[name] = Binding("alias")
         return regs
+
+    def async_support(self, q, support):
+        # One named receiver may span several cells or only part of one.
+        roots = defaultdict(dict)
+        for bit in q:
+            _, cell, lane = self.drivers[bit]
+            pins = cell["connections"]
+            for port in ASYNC_PINS.get(cell["type"], ()):
+                shared = port in ("ARST", "ALOAD")
+                width = 1 if shared else len(pins["Q"])
+                if cell["port_directions"].get(port) != "input" or len(pins.get(port, ())) != width:
+                    return "invalid:" + port
+                roots[port][pins[port][0 if shared else lane]] = None
+
+        cones = {}
+        for port, bits in roots.items():
+            cones[port] = support(tuple(bits))
+            if isinstance(cones[port], str):
+                return port + ":" + cones[port]
+        return cones
 
     def support(self, d):
         todo, seen, regs, wide = list(d), set(), set(), set()
@@ -299,17 +326,29 @@ def audit(before, after, net, top="top_earlgrey", examples=2):
     design = Design(net, top)
     regs = design.bindings(nodes)
     support = lru_cache(maxsize=128)(design.support)
-    groups = defaultdict(Counter)
-    details = defaultdict(Counter)
-    samples = defaultdict(list)
+
+    def summary():
+        return {"pairs": defaultdict(Counter), "details": defaultdict(Counter), "examples": defaultdict(list)}
+
+    def record(result, group, src, dst, status, reason):
+        result["pairs"][group][status] += 1
+        result["details"][group][status + "/" + reason] += 1
+        if nodes[src] and nodes[dst] and nodes[src].get("domain") != nodes[dst].get("domain"):
+            result["pairs"][group + "_cross_domain"][status] += 1
+        samples = result["examples"][group + "/" + status + "/" + reason]
+        if len(samples) < examples:
+            samples.append([src, dst])
+
+    data, extra = summary(), summary()
     for dst in sorted(targets):
         receiver = regs[dst]
         cone = support(receiver.d) if receiver.d else None
+        async_cones = None
         for src, group, duplicate in sorted(targets[dst]):
             sender = regs[src]
             if duplicate:
                 status, reason = "unknown", "duplicate_pair"
-            elif not sender.q or not receiver.d:
+            elif not sender.q or cone is None:
                 status = "unknown"
                 reason = sender.kind if not sender.q else receiver.kind
             elif isinstance(cone, str):
@@ -317,18 +356,23 @@ def audit(before, after, net, top="top_earlgrey", examples=2):
             else:
                 status = "absent" if cone.isdisjoint(sender.q) else "candidate"
                 reason = next(t for t in ("slice", "scope", "exact") if t in (sender.kind, receiver.kind))
-            groups[group][status] += 1
-            details[group][status + "/" + reason] += 1
-            if nodes[src] and nodes[dst] and nodes[src].get("domain") != nodes[dst].get("domain"):
-                groups[group + "_cross_domain"][status] += 1
-            label = group + "/" + status + "/" + reason
-            if len(samples[label]) < examples:
-                samples[label].append([src, dst])
+            record(data, group, src, dst, status, reason)
+            if status != "absent":
+                continue
+            if async_cones is None:
+                async_cones = design.async_support(receiver.q, support)
+            if isinstance(async_cones, str):
+                record(extra, group, src, dst, "unknown", reason + "/" + async_cones)
+            else:
+                hits = [port for port, bits in async_cones.items() if not bits.isdisjoint(sender.q)]
+                if hits:
+                    record(extra, group, src, dst, "candidate", reason + "/" + "+".join(hits))
+                else:
+                    record(extra, group, src, dst, "absent", reason)
     return {
         "bindings": Counter(ff.kind for ff in regs.values()),
-        "pairs": groups,
-        "details": details,
-        "examples": samples,
+        **data,
+        "async_on_d_en_absent": extra,
     }
 
 

@@ -75,6 +75,95 @@ class Projection(unittest.TestCase):
         self.assertEqual(got["pairs"]["removed_missing"], {"absent": 1})
         self.assertEqual(got["pairs"]["removed_partial"], {"candidate": 1})
         self.assertEqual(got["pairs"]["retained"], {"candidate": 1})
+        extra = got["async_on_d_en_absent"]
+        self.assertEqual(extra["details"], {"removed_missing": {"absent/exact": 1}})
+
+    def capture(self, kind, **ports):
+        # The report names one bit of a two-bit cell. D sees only a top input.
+        ff = self.net["cells"]["capture"]
+        ff["type"] = kind
+        ff["connections"].update(Q=[8, 11], D=[4, 4], **ports)
+        ff["port_directions"].update(dict.fromkeys(ports, "input"))
+
+    def test_load_control_and_lane_specific_async_data(self):
+        self.capture("$aldff", ALOAD=[7], AD=[6, 5])
+        for lane, active, inactive in (
+            (8, "retained", "removed_missing"),
+            (11, "removed_missing", "retained"),
+        ):
+            with self.subTest(q=lane):
+                self.net["netnames"]["capture"]["bits"] = [lane]
+                got = self.run_check()
+                for group in (active, inactive, "removed_partial"):
+                    self.assertEqual(got["pairs"][group], {"absent": 1})
+                extra = got["async_on_d_en_absent"]
+                self.assertEqual(extra["details"][active], {"candidate/exact/AD": 1})
+                self.assertEqual(extra["details"][inactive], {"absent/exact": 1})
+                self.assertEqual(extra["details"]["removed_partial"], {"candidate/exact/ALOAD": 1})
+                self.assertEqual(extra["pairs"][active + "_cross_domain"], {"candidate": 1})
+                self.assertEqual(
+                    extra["examples"]["removed_partial/candidate/exact/ALOAD"], [["top.sel", "top.capture"]]
+                )
+
+    def test_set_clear_are_per_lane_and_count_a_pair_once(self):
+        self.capture("$dffsr", SET=[7, 5], CLR=[6, 5])
+        got = self.run_check()["async_on_d_en_absent"]
+        self.assertEqual(got["details"]["retained"], {"candidate/exact/CLR": 1})
+        self.assertEqual(got["details"]["removed_partial"], {"candidate/exact/SET": 1})
+        self.assertEqual(got["details"]["removed_missing"], {"absent/exact": 1})
+        self.net["netnames"]["capture"]["bits"] = [11]
+        got = self.run_check()["async_on_d_en_absent"]
+        self.assertEqual(got["details"]["removed_missing"], {"candidate/exact/SET+CLR": 1})
+        self.assertEqual(got["pairs"]["removed_missing"], {"candidate": 1})
+        self.assertEqual(got["pairs"]["retained"], {"absent": 1})
+
+    def test_reset_mux_and_enable_are_separate(self):
+        # The mux's other lane uses high. It cannot reach ARST through bit 9.
+        self.capture("$adff", ARST=[9])
+        got = self.run_check()["async_on_d_en_absent"]
+        self.assertEqual(got["details"]["retained"], {"candidate/exact/ARST": 1})
+        self.assertEqual(got["details"]["removed_partial"], {"candidate/exact/ARST": 1})
+        self.assertEqual(got["details"]["removed_missing"], {"absent/exact": 1})
+        self.capture("$adffe", ARST=[9], EN=[6])
+        got = self.run_check()
+        self.assertEqual(got["pairs"]["retained"], {"candidate": 1})
+        self.assertNotIn("retained", got["async_on_d_en_absent"]["pairs"])
+
+    def test_combined_pins_and_enable(self):
+        for kind, pins, label in (
+            ("$aldffe", {"ALOAD": [7], "AD": [7, 5]}, "ALOAD+AD"),
+            ("$dffsre", {"SET": [7, 5], "CLR": [7, 5]}, "SET+CLR"),
+        ):
+            with self.subTest(kind=kind):
+                self.setUp()
+                self.capture(kind, EN=[6], **pins)
+                got = self.run_check()
+                self.assertEqual(got["pairs"]["retained"], {"candidate": 1})
+                self.assertEqual(
+                    got["async_on_d_en_absent"]["details"],
+                    {
+                        "removed_missing": {"absent/exact": 1},
+                        "removed_partial": {f"candidate/exact/{label}": 1},
+                    },
+                )
+                self.net["cells"]["capture"]["connections"]["EN"] = [6, 5]
+                self.assertEqual(self.run_check()["details"]["retained"], {"unknown/enable": 1})
+
+    def test_async_unknown_is_separate_from_data_absence(self):
+        for ports in ({"ALOAD": [7]}, {"AD": [6], "ALOAD": [7]}, {"AD": [6, 5], "ALOAD": [7, 5]}):
+            with self.subTest(ports=ports):
+                self.setUp()
+                self.capture("$aldff", **ports)
+                got = self.run_check()
+                self.assertEqual(got["pairs"]["retained"], {"absent": 1})
+                self.assertEqual(got["async_on_d_en_absent"]["pairs"]["retained"], {"unknown": 1})
+        self.setUp()
+        self.capture("$adff", ARST=[9])
+        self.net["cells"]["mux"]["type"] = "$opaque"
+        self.assertEqual(self.run_check()["async_on_d_en_absent"]["pairs"]["retained"], {"unknown": 1})
+        self.net["cells"]["capture"]["port_directions"]["ARST"] = "inout"
+        self.net["cells"]["mux"]["type"] = "$mux"
+        self.assertEqual(self.run_check()["async_on_d_en_absent"]["pairs"]["retained"], {"unknown": 1})
 
     def test_direction_and_absent_report_node(self):
         self.after["edges"].append([3, 1, 2, 1])

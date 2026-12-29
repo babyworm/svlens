@@ -17,6 +17,7 @@ from columns.check_columns import cases as column_cases
 from decode.check_decode import cases as decode_cases
 from gaps.check_gaps import DESTS as GAP_DESTS
 from gaps.check_gaps import cases as gap_cases
+from index_masks.check_ports import cases as indexed_ports
 from loops.check_loops import designs as copy_loops
 from patterns.check_patterns import DESTS
 from patterns.check_patterns import cases as pattern_cases
@@ -46,6 +47,54 @@ class ArrayPorts(unittest.TestCase):
             if not combined:
                 self.assertEqual(run.returncode, min(254, doc["summary"]["errors"]))
             return doc, run.stdout + run.stderr
+
+    def test_each_index_in_a_packed_port_controls_only_its_own_result(self):
+        rtl = """module pipe(input wire [1:0] a, output wire [1:0] q); assign q=a; endmodule
+module receive(input wire [1:0] x); endmodule
+module top(input wire [1:0] addr, input wire [3:0] data);
+   wire [1:0] index, y;
+   pipe driver(addr, index);
+   pipe mid({data[index & 2'b10], data[index & 2'b01]}, y);
+   receive sink(y);
+endmodule"""
+        labels = [{"source_bit": i, "dest_bits": [{"low": i, "high": i}]} for i in range(2)]
+        for opts in ((), ("--trace", "top.driver.q"), ("--trace", "top.sink.x")):
+            with self.subTest(opts=opts):
+                doc, _ = self.analyze(rtl, "top", *opts)
+                for dest in ("top.mid.a", "top.sink.x"):
+                    edge, = [r for r in doc["connections"] if r["source"].startswith("top.driver.q")
+                             and r["dest"].startswith(dest)]
+                    self.assertEqual(edge.get("selector_bits"), labels)
+                    self.assertNotIn("source_bits", edge)
+
+    def test_indexed_ports_preserve_selector_pins_across_assignments_and_bridges(self):
+        for name, split, form, design, _, labels in indexed_ports():
+            doc, _ = self.analyze(design, "top")
+            self.assertEqual(doc["issues"], [])
+            for dest in (["top.via.i", "top.capture.d"] if form == "bridge" else ["top.capture.d"]):
+                with self.subTest(name=name, split=split, form=form, dest=dest):
+                    actual = {"data": set(), "addr": set()}
+                    for row in doc["connections"]:
+                        if row["dest"] != dest or not row["source"].startswith(("top.a", "top.d")):
+                            continue
+                        pin = row["source"].split(".")[1]
+                        if pin.startswith("a"):
+                            self.assertNotIn("source_bits", row)
+                            self.assertEqual(row["kind"], "approximate")
+                            self.assertTrue(row.get("selector_bits"))
+                            for group in row["selector_bits"]:
+                                self.assertEqual([span(b) for b in group["dest_bits"]], [(0, 0)])
+                                self.assertIn("source_bit", group)
+                                if split:
+                                    self.assertEqual(group["source_bit"], 0)
+                                actual["addr"].add(int(pin[1:]) if split else group["source_bit"])
+                        else:
+                            self.assertNotIn("selector_bits", row)
+                            self.assertEqual(span(row["dest_bits"]), (0, 0))
+                            lo, hi = span(row["source_bits"])
+                            self.assertEqual(lo, hi)
+                            actual["data"].add(int(pin[1:]) if split else lo)
+                    self.assertEqual(actual, labels["mapped"])
 
     def check_pairs(self, doc, top, labels):
         expected = {}

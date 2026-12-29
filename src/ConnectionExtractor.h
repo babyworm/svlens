@@ -150,6 +150,8 @@ private:
     std::optional<std::vector<Influence>> bitSupport(const slang::ast::Expression& expr,
                                                      const BlockInputs* block = nullptr,
                                                      const Reads* surrounding = nullptr);
+    bool recordSelectorLinks(const slang::ast::Expression& expr, const WireRange& target, const std::string& scopePath,
+                             size_t& budget, bool index, const slang::ast::Symbol* dest = nullptr);
     bool recordGuardedFlow(const slang::ast::Statement& body, const std::string& scopePath);
     bool recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                        const std::string& scopePath, bool approximate, bool forceInteresting = false);

@@ -1778,6 +1778,41 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::sourceLane(co
     return wire;
 }
 
+// An index can control every bit of the selected word. For a packed
+// expression use the output position of each control dependency instead.
+bool ConnectionExtractor::recordSelectorLinks(const slang::ast::Expression& expr, const WireRange& target,
+                                              const std::string& scopePath, size_t& budget, bool index,
+                                              const slang::ast::Symbol* dest) {
+    const auto inputs = bitSupport(expr);
+    if (!inputs)
+        return false;
+    const auto width = uint32_t(std::abs(target.left - target.right) + 1);
+    std::vector<BitFlowLink> links;
+    std::set<std::tuple<std::string, int64_t, uint32_t>> seen;
+    for (const auto& dep : *inputs) {
+        if (!index && !dep.control)
+            continue;
+        auto wire = sourceLane(dep, scopePath);
+        if (!wire || wire->baseKey == target.baseKey || (!index && dep.outputBit >= width))
+            return false;
+        const auto first = index ? 0u : dep.outputBit;
+        const auto count = index ? width : 1u;
+        if (!seen.emplace(wire->baseKey, wire->right, first).second)
+            continue;
+        if (count > budget - links.size())
+            return false;
+        for (uint32_t i = 0; i < count; ++i) {
+            BitFlowLink link{*wire, target, 0, first + i, 1, true, true, namedBaseSymbol(*dep.source), dest};
+            link.control = true;
+            links.push_back(std::move(link));
+        }
+    }
+    budget -= links.size();
+    bitFlowLinks_.insert(bitFlowLinks_.end(), std::make_move_iterator(links.begin()),
+                         std::make_move_iterator(links.end()));
+    return true;
+}
+
 bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs,
                                         const std::string& scopePath, bool approximate, bool forceInteresting) {
     constexpr uint32_t kMaxMappedWidth = 4096;
@@ -2351,6 +2386,10 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                         bitFlowLinks_.push_back(std::move(link));
                     }
                 }
+            } else if (control.selector &&
+                       recordSelectorLinks(*control.expr, affectedBits(target, begin, end), scopePath, controlBudget,
+                                           true, namedBaseSymbol(*target.expr))) {
+                continue;
             } else {
                 controlsMapped = false;
             }
@@ -3410,6 +3449,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                                (pinfo.direction == slang::ast::ArgumentDirection::In ||
                                 pinfo.direction == slang::ast::ArgumentDirection::Out) &&
                                pinfo.width > 0 && pinfo.width <= 4096 && !hasNonIdentityConversion(*expr, packedInput);
+        bool preciseSelectors = false;
         auto bridge = [&](const WireRange& parent, const slang::ast::Expression& actual, int64_t offset, uint32_t width,
                           bool approximate = false) {
             const auto& port = portSym.as<slang::ast::PortSymbol>();
@@ -3433,7 +3473,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             internal->right += step * offset;
             internal->left = internal->right + step * (int64_t(width) - 1);
             portBridges.push_back({parent, *internal, pinfo.direction, width, approximate});
-            if (approximate) {
+            if (approximate && !preciseSelectors) {
                 std::vector<std::string> refs;
                 for (const auto* selector : runtimeSelectors(actual))
                     collectDependencyKeys(*selector, scopePath, refs);
@@ -3534,12 +3574,31 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
         // projecting individual data lanes.
         if (!selectors.empty() && pinfo.direction == slang::ast::ArgumentDirection::In) {
             const std::string key = childPath + "::" + pinfo.portName + "#runtime_control";
-            rangeBindings_.push_back({pinfo, false, {key, 0, 0}, pinfo.fullPath(), 0, ConnectionKind::Approximate});
-            std::vector<std::string> refs;
-            for (const auto* selector : selectors)
-                collectDependencyKeys(*selector, scopePath, refs);
-            for (const auto& ref : refs)
-                selectorTargets_.emplace_back(ref, WireRange{key, 0, 0});
+            // Use one control binding per port, even if a dynamic read
+            // produced many possible data bindings for the same destination.
+            WireRange target{key, int64_t(pinfo.width) - 1, 0};
+            if (canBridge && actual.type->getBitWidth() == pinfo.width) {
+                using EK = slang::ast::ExpressionKind;
+                const bool index =
+                    selectors.size() == 1 && (actual.kind == EK::ElementSelect || actual.kind == EK::RangeSelect);
+                size_t budget = 4096;
+                const auto first = bitFlowLinks_.size();
+                preciseSelectors =
+                    recordSelectorLinks(index ? *selectors.front() : actual, target, scopePath, budget, index);
+                if (preciseSelectors && bitFlowLinks_.size() != first) {
+                    rangeBindings_.push_back({pinfo, false, target, pinfo.fullPath(), 0, ConnectionKind::Approximate});
+                    bridge(target, actual, 0, pinfo.width, true);
+                }
+            }
+            if (!preciseSelectors) {
+                target.left = 0;
+                rangeBindings_.push_back({pinfo, false, target, pinfo.fullPath(), 0, ConnectionKind::Approximate});
+                std::vector<std::string> refs;
+                for (const auto* selector : selectors)
+                    collectDependencyKeys(*selector, scopePath, refs);
+                for (const auto& ref : refs)
+                    selectorTargets_.emplace_back(ref, target);
+            }
         }
         // Validate each live mux arm in bindParts, including the promotion
         // of constants and the low ordinals that survive a narrow port.

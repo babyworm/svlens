@@ -1024,6 +1024,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         row.relationship = "not_applicable";
         row.task_limit = std::make_shared<sv_cdccheck::TaskLimit>(stop);
         if (stop.kind == "argument_order") {
+            row.dest_signal = stop.signal;
             row.rationale = "Task arguments share " + stop.signal +
                             " and at least one writes it. Evaluation order can change the sampled values. "
                             "Register writes and crossings through this call may be missing.";

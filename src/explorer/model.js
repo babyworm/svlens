@@ -26,6 +26,8 @@ const shorten = (s, size) => s.length > size ? '…' + s.slice(1 - size) : s;
 const number = n => n.toLocaleString('en-US');
 const level = f => f.category || f.severity;
 const rule = f => f.rule || f.type || 'Review';
+const taskSignal = f => f?.task_limit?.kind === 'argument_order' ? f.task_limit.signal : '';
+const taskStopLabel = f => taskSignal(f) ? 'Shared write' : 'Expansion stopped';
 const warning = f => f.category === 'INFO' && (!!f.task_limit || ['violated', 'conditional'].includes(f.hold_check?.status)
   || (f.declaration && f.hold_check?.status === 'unproven'));
 const tone = f => ({VIOLATION: 'red', ERROR: 'red', CAUTION: 'amber', WARN: 'amber',

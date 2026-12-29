@@ -548,7 +548,8 @@ comparing the traces. Click the zoom percentage to fit it again.
 If **Review INFO** lists `Setup_task`, some writes and their CDC paths
 may be missing. With `--rtl-context`, click **Task call** or **Expansion
 stopped** to see where expansion stopped. For an argument order conflict,
-the message names the shared signal. Evaluate the arguments in separate
+click **Shared write** to compare the caller and the function that writes
+the shared signal. Evaluate the arguments in separate
 blocking assignments in the intended order before calling the task.
 For an expansion limit, inspect the reported call depth or work budget.
 

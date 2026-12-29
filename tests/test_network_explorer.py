@@ -17,6 +17,7 @@ BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
 sys.path.insert(0, str(BENCH.parent / "cdc_structural"))
 from routes.fsm_influence.check_fsm import cases as fsm_influence_cases
+from tasks.bindings.effects.check_labels import order_probes
 from tasks.bounded.check_labels import cases as bounded_tasks
 
 
@@ -902,6 +903,22 @@ clock -name aclk -domain D -period 10
         self.inspector.locator("#nx-path-tab").click()
         expect(self.inspector).to_contain_text("settled D")
         expect(self.inspector).to_contain_text("glitch")
+
+    def test_order_conflict_shows_caller_and_shared_write(self):
+        rtl = next(order_probes()).rtl
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        notice, = [r for r in report["crossings"] if r["rule"] == "Setup_task"]
+        self.finding("Setup_task", notice["id"])
+        expect(self.scene.locator("[data-node]")).to_have_count(0)
+        expect(self.page.locator("#nx-empty")).to_contain_text("Argument order")
+        expect(self.page.locator("#nx-empty")).to_contain_text("top.saved")
+        expect(self.page.locator("#nx-empty [aria-current=true]")).to_contain_text("saved = a;")
+        self.inspector.get_by_role("button", name="Shared write", exact=False).click()
+        excerpts = self.inspector.locator(".nx-lines [aria-current=true]")
+        expect(excerpts).to_have_count(2)
+        expect(excerpts.first).to_contain_text("receive(pick(saved, store(p)), t)")
+        expect(excerpts.last).to_contain_text("function automatic logic store")
+        expect(self.inspector).not_to_contain_text("Task body")
 
     def test_task_limit_shows_the_call_instead_of_drawing_a_synthetic_register_path(self):
         rtl = next(case.rtl for case in bounded_tasks() if case.name == "expanding_reads")

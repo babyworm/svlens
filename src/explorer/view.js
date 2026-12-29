@@ -273,7 +273,7 @@ function inspect(state) {
         add(source,'h3','Task');
         add(source,'code',f.source);
         reference(source,'Task call',site(f,'source'));
-        reference(source,'Expansion stopped',site(f,'dest'),'dest');
+        reference(source,taskStopLabel(f),site(f,'dest'),'dest');
         add(dest,'h3','Review');
         add(dest,'p',f.recommendation);
         return;

@@ -245,6 +245,7 @@ unresolved; a selected bit does not establish timing or mode safety.
 - `task_limit` (only on `Setup_task`) identifies an automatic task call
   that could not be expanded. For `kind: "argument_order"`, `signal` names
   the shared state that one argument writes and another reads or writes.
+  `dest` names that signal and `dest_*` locates a write in the function.
   The analysis cannot choose a unique sampling order. This object has
   no numeric limit. Budget failures include a numeric `limit` and one
   of these kinds, `call_depth` (8 nested calls),

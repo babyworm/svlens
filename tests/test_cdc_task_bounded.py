@@ -59,8 +59,10 @@ class BoundedTasks(unittest.TestCase):
                     self.assertIn("order", notice["rationale"])
                     self.assertIn("separate", notice["recommendation"])
                     self.assertIn("receive(", rtl.splitlines()[notice["source_line"] - 1])
-                    self.assertEqual(notice["source_line"], notice["dest_line"])
-                    self.assertGreater(notice["dest_column"], notice["source_column"])
+                    self.assertEqual(notice["dest"], "top.saved")
+                    line = rtl.splitlines()[notice["dest_line"] - 1]
+                    self.assertIn("function automatic", line)
+                    self.assertTrue(line[notice["dest_column"] - 1:].startswith("saved = a;"))
 
     def test_crossings_and_graph_keep_the_sampled_source(self):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),

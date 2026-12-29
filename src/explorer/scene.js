@@ -160,9 +160,10 @@ function drawGraph(state) {
     if (f?.task_limit) {
       const panel = $('empty'), loc = site(f,'dest');
       panel.replaceChildren();
-      badge(panel,'Task expansion stopped','var(--amber)');
-      add(panel,'h3',f.source);
-      add(panel,'p',fmtSite(loc));
+      const shared = taskSignal(f);
+      badge(panel,shared ? 'Argument order conflict' : 'Task expansion stopped','var(--amber)');
+      add(panel,'h3',shared || f.source);
+      add(panel,'p',(shared ? 'Shared write · ' : '') + fmtSite(loc));
       if (rtl && loc.file) renderExcerpt(add(panel,'div',null,'nx-lines'),loc);
       $('hint').textContent = 'No register path available for this call';
       return;

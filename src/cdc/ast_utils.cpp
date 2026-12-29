@@ -2124,7 +2124,9 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     };
     // Argument evaluation is unordered. Allow effects in a complete call
     // expression only when no sibling depends on the same mutable value.
-    using Accesses = std::unordered_map<const ValueSymbol*, bool>; // true if written
+    // An entry without a write site is a read. Retain a writer even if
+    // a later argument only reads it, for the RTL panel and JSON report.
+    using Accesses = std::unordered_map<const ValueSymbol*, std::optional<slang::SourceLocation>>;
     Accesses* current = nullptr;
     auto bindActual = [&](auto&& bind, const Expression& arg, unsigned depth, Accesses& siblings,
                           bool allowWrites) -> Expression* {
@@ -2137,15 +2139,20 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         if (!result)
             return nullptr;
         const ValueSymbol* conflict = nullptr;
-        for (const auto& [signal, writes] : actual) {
-            const auto [prev, added] = siblings.emplace(signal, writes);
-            if (!added && (writes || prev->second) &&
-                (!conflict || signal->getHierarchicalPath() < conflict->getHierarchicalPath()))
+        slang::SourceLocation site;
+        for (const auto& [signal, write] : actual) {
+            const auto [prev, added] = siblings.emplace(signal, write);
+            if (!added && (write || prev->second) &&
+                (!conflict || signal->getHierarchicalPath() < conflict->getHierarchicalPath())) {
                 conflict = signal;
-            if (parent)
-                (*parent)[signal] |= writes;
+                site = write ? *write : *prev->second;
+            }
+            if (parent && write)
+                (*parent)[signal] = write;
+            else if (parent)
+                parent->try_emplace(signal);
         }
-        return conflict ? expansion.unordered(*conflict, arg.sourceRange.start()) : result;
+        return conflict ? expansion.unordered(*conflict, site) : result;
     };
     auto bind = [&](auto&& self, const Expression& e, unsigned depth, bool underlying = false,
                     bool allowWrites = false) -> Expression* {
@@ -2174,7 +2181,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         if (ref) {
             if (current && instanceSignal(ref->symbol))
-                current->try_emplace(&ref->symbol, false);
+                current->try_emplace(&ref->symbol);
             if (const auto it = locals.find(&ref->symbol); it != locals.end())
                 return reuse(it->second, e);
             for (size_t i = 0; i < formals.size(); ++i)
@@ -2303,7 +2310,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 if (!value || !lhs->type->isEquivalent(*value->type))
                     return false;
                 if (shared && current)
-                    (*current)[&lhs->symbol] = true;
+                    (*current)[&lhs->symbol] = lhs->sourceRange.start();
                 save(*lhs, {value, before - expansion.expressions - 1});
                 return true;
             });
@@ -2381,7 +2388,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     conflict = &ref;
             }));
             if (conflict)
-                return expansion.unordered(conflict->symbol, conflict->sourceRange.start());
+                return expansion.unordered(conflict->symbol, *siblings.at(&conflict->symbol));
         }
     }
 

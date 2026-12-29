@@ -65,3 +65,7 @@ or without `--trace` must preserve the three intervals separately.
 
 [Signed port cases](signed_ports/README.md) distinguish numeric changes
 from field packing at 21 receivers, with an exhaustive Icarus check.
+
+[Packed field selection](check_bits/README.md) pairs a SystemVerilog
+function with its direct concatenation equivalent. Yosys checks both
+the reduced receiver and the original command checker.

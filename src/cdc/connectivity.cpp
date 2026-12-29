@@ -2,6 +2,7 @@
 #include "instance_members.h"
 #include "logic_paths.h"
 #include "PackedOperands.h"
+#include "packed_projection.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/connectivity.h"
 #include "sv-cdccheck/ast_utils.h"
@@ -336,10 +337,7 @@ void appendSignalReads(SignalBits signal, const slang::ast::Expression& expr, st
     std::move(signal).emitRows([&](SignalBits&& row) { reads.push_back(std::move(row)); });
 }
 
-struct FieldCopy {
-    BitRange input;
-    BitRange output;
-};
+} // namespace
 
 // Prove a packed field extractor from its writes, including code that
 // reduces unused input bits into a separate local. No control flow, calls,
@@ -371,7 +369,7 @@ std::vector<FieldCopy> packedProjection(const slang::ast::CallExpression& call) 
         return {};
     std::vector<FieldCopy> copies;
     if (direct)
-        copies.push_back({result->bits, {0, widthOf(call)}});
+        copies.push_back({result->bits.lo, 0, widthOf(call)});
     std::unordered_set<const ValueSymbol*> locals;
     if (list) {
         for (const auto* item : list->list) {
@@ -401,30 +399,32 @@ std::vector<FieldCopy> packedProjection(const slang::ast::CallExpression& call) 
             if (dst->symbol == result->symbol) {
                 if (src->bits.hi - src->bits.lo != dst->bits.hi - dst->bits.lo)
                     return {};
-                copies.push_back({src->bits, dst->bits});
+                copies.push_back({src->bits.lo, dst->bits.lo, dst->bits.hi - dst->bits.lo});
             }
         }
     }
-    std::ranges::sort(copies, {}, [](const FieldCopy& copy) { return copy.output.lo; });
+    std::ranges::sort(copies, {}, &FieldCopy::to);
     int64_t end = 0;
     for (const auto& copy : copies) {
-        if (copy.output.lo != end)
+        if (copy.to != end || copy.from < 0 || copy.width <= 0 ||
+            copy.width > widthOf(*call.arguments().front()) - copy.from)
             return {};
-        end = copy.output.hi;
+        end += copy.width;
     }
     if (end != widthOf(call))
         return {};
     return copies;
 }
 
+namespace {
 bool projectCall(const slang::ast::CallExpression& call, BitRange want, const auto& emit) {
     const auto copies = packedProjection(call);
     if (copies.empty())
         return false;
     for (const auto& copy : copies) {
-        const auto part = intersect(want, copy.output);
+        const auto part = intersect(want, {copy.to, copy.to + copy.width});
         if (!part.empty())
-            emit(*call.arguments().front(), shifted(part, copy.input.lo - copy.output.lo), part);
+            emit(*call.arguments().front(), shifted(part, copy.from - copy.to), part);
     }
     return true;
 }

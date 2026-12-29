@@ -12,6 +12,7 @@ BIN = Path(sys.argv.pop(1)).resolve()
 HERE = Path(__file__).resolve().parents[1] / "bench/conn_arrays"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "cdc_structural/routes"))
+from check_bits.check_bits import cases as check_bit_cases
 from decode.check_decode import cases as decode_cases
 from gaps.check_gaps import DESTS as GAP_DESTS
 from gaps.check_gaps import cases as gap_cases
@@ -193,6 +194,25 @@ endmodule"""
                                 ("Sign", ("s_wider", "s_same_wider", "via_signed", "raw_via_signed"))]
             for name in names
         })
+
+    def test_packed_function_in_request(self):
+        self.check_request("check_bits", (case for case in check_bit_cases() if case[0] not in {"1", "3", "8", "9"}), 13)
+
+    def test_field_copies_reject_an_incomplete_or_conditional_result(self):
+        rtl = (HERE / "check_bits/check_bits.sv").read_text()
+        field = "result.kind = req.meta.kind;"
+        for replacement in ("", "if (req.spare) " + field,
+                            field + " result.kind = req.meta.reserved;",
+                            "result.kind = req.meta.kind ^ req.spare;"):
+            with self.subTest(replacement=replacement):
+                doc, _ = self.analyze(rtl.replace(field, replacement), "top", "-GMODE=6")
+                self.assertGreater(doc["summary"]["bit_flow_gap_count"], 0)
+                for edge in doc["connections"]:
+                    if edge["source"] == "top.tx.q[12:0]" and edge["dest"] == "top.rx.d":
+                        self.assertNotEqual(edge["kind"], "direct")
+
+    def test_unsigned_size_cast_keeps_group_offsets_at_packed_port(self):
+        self.check_request("check_bits", (case for case in check_bit_cases() if case[0] in {"1", "3", "8", "9"}), 13)
 
     def test_explicit_extension_in_a_port_preserves_padding_and_neighboring_pins(self):
         for signed in ("", "signed"):

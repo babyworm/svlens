@@ -1,5 +1,6 @@
 #include "ConnectionExtractor.h"
 #include "PackedOperands.h"
+#include "cdc/packed_projection.h"
 #include "StyleSyntaxScanner.h"
 
 #include <slang/ast/Expression.h>
@@ -2192,6 +2193,31 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                     return true;
                 }
                 controls.resize(before);
+            }
+        }
+        if (sourceSide && current->kind == EK::Call && current->type->isIntegral()) {
+            const auto& call = current->as<slang::ast::CallExpression>();
+            const auto args = call.arguments();
+            if (!call.isSystemCall() && args.size() == 1 && args.front() && args.front()->type->isStruct() &&
+                args.front()->type->isIntegral()) {
+                relevant = true;
+                const auto& actual = *args.front();
+                const auto width = actual.type->getBitWidth();
+                const auto copies = sv_cdccheck::packedProjection(call);
+                if (!copies.empty() && width <= kMaxMappedWidth) {
+                    if (const auto wire = resolveWireRange(actual, scopePath, width)) {
+                        const auto step = wire->left >= wire->right ? 1 : -1;
+                        for (const auto& copy : copies) {
+                            auto field = *wire;
+                            field.right += step * copy.from;
+                            field.left = field.right + step * (copy.width - 1);
+                            parts.push_back(
+                                {std::move(field), &actual, offset + uint32_t(copy.to), uint32_t(copy.width), true});
+                        }
+                        return true;
+                    }
+                }
+                recordGap(copies.empty() ? "unresolved_packed_function" : "unresolved_source_range");
             }
         }
         if (sourceSide && current->kind == EK::Call &&

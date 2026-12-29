@@ -1,0 +1,17 @@
+name,range,index,offsets,addr,mapped_data,proc_data
+open,3:0,addr,0 1 2 3,0 1,0 1 2 3,0 1 2 3
+and_low,3:0,addr & 2'b01,0 1 0 1,0,0 1,0 1 2 3
+or_high,3:0,addr | 2'b10,2 3 2 3,0,2 3,0 1 2 3
+and_even,3:0,addr & 2'b10,0 0 2 2,1,0 2,0 1 2 3
+or_odd,3:0,2'b01 | addr,1 1 3 3,1,1 3,0 1 2 3
+concat_even,3:0,"{addr[1],1'b0}",0 0 2 2,1,0 2,0 1 2 3
+inverted,3:0,~addr,3 2 1 0,0 1,0 1 2 3,0 1 2 3
+inverted_mask,3:0,~(addr & 2'b01),3 2 3 2,0,2 3,0 1 2 3
+widen,3:0,2'(addr[1]),0 0 1 1,1,0 1,0 1 2 3
+narrow,3:0,1'(addr),0 1 0 1,0,0 1,0 1 2 3
+signextend,3:0,$unsigned(2'($signed(addr[1]))),0 0 3 3,1,0 1 2 3,0 1 2 3
+forced_low,3:0,addr & 2'b00,0 0 0 0,,0,0
+forced_high,3:0,addr | 2'b11,3 3 3 3,,3,3
+ascending,0:3,addr & 2'b01,3 2 3 2,0,2 3,0 1 2 3
+shift_left,3:0,addr << 1,0 2 0 2,0,0 2,0 1 2 3
+literal,3:0,2'd3,3 3 3 3,,3,3

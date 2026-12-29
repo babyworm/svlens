@@ -10,6 +10,11 @@ The [packed mux cases](mux/README.md) check that a selected lane reaches
 the receiver with the correct data and control inputs. They also check
 for unrelated launch FFs left in the graph as informational crossings.
 
+The [index mask examples](index_masks/README.md) distinguish attached
+shift inputs, mapped mux paths and binary output changes for 32 designs.
+The [bus permutation examples](bit_maps/README.md) check every retained
+range and the intermediate signals on otherwise identical mappings.
+
 The [case selector fields](case_fields/README.md) compare the bits used by
 synthesized comparisons with the inputs that can change the RTL output.
 They include first-match priority, ascending ranges and Z wildcards.

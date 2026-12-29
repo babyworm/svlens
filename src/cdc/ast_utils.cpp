@@ -1251,16 +1251,35 @@ const slang::ast::Expression* selectedOperand(const slang::ast::Expression& sele
     return part;
 }
 
-const slang::ast::SubroutineSymbol* localAutomaticTask(const slang::ast::CallExpression& call) {
+const slang::ast::SubroutineSymbol* localAutomaticRoutine(const slang::ast::CallExpression& call,
+                                                          slang::ast::SubroutineKind kind) {
     using namespace slang::ast;
     const auto* sub = moduleCallee(call);
-    if (!sub || sub->subroutineKind != SubroutineKind::Task || call.thisClass() ||
+    if (!sub || sub->subroutineKind != kind || call.thisClass() ||
         sub->defaultLifetime != VariableLifetime::Automatic || (sub->flags & ~MethodFlags::Static))
         return nullptr;
     // A hierarchical call would bind the callee's register in the caller's instance.
     const auto* invocation = call.syntax ? call.syntax->as_if<slang::syntax::InvocationExpressionSyntax>() : nullptr;
     const auto* name = invocation ? invocation->left.get() : call.syntax;
     return name && name->kind == slang::syntax::SyntaxKind::IdentifierName ? sub : nullptr;
+}
+
+const slang::ast::SubroutineSymbol* localAutomaticTask(const slang::ast::CallExpression& call) {
+    return localAutomaticRoutine(call, slang::ast::SubroutineKind::Task);
+}
+
+// Inspect the whole body. A summary of just the returned value could
+// conceal a write to the caller, even if the result itself is constant.
+const slang::ast::Expression* directReturn(const slang::ast::Statement& stmt, const slang::ast::SubroutineSymbol& fn) {
+    using namespace slang::ast;
+    if (const auto* ret = stmt.as_if<ReturnStatement>())
+        return ret->expr;
+    const auto* effect = stmt.as_if<ExpressionStatement>();
+    const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
+    if (!write || write->isCompound() || write->isNonBlocking() || write->timingControl ||
+        namedSignal(write->left()) != fn.returnValVar)
+        return nullptr;
+    return &write->right();
 }
 
 // The output actual is an lvalue assignment in slang. Do not skip a
@@ -2168,6 +2187,35 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 return nodes.emplace<ConversionExpression>(*e.type, ConversionKind::Explicit, *value, e.sourceRange);
             return nullptr;
         }
+        if (const auto* fn = e.as_if<CallExpression>(); fn && !singleUse) {
+            const auto* callee = localAutomaticRoutine(*fn, SubroutineKind::Function);
+            if (!callee || !callee->returnValVar || !e.type->isSimpleBitVector())
+                return nullptr;
+            const auto ports = callee->getArguments();
+            const auto inputs = fn->arguments();
+            const auto* result = directReturn(callee->getBody(), *callee);
+            if (!result || inputs.size() != ports.size())
+                return nullptr;
+
+            // Validate every actual, including the ones the result ignores.
+            // Evaluate in the caller's frame before installing the new bindings.
+            std::vector<Local> copies;
+            for (size_t i = 0; i < inputs.size(); ++i) {
+                if (!inputs[i] || ports[i]->direction != ArgumentDirection::In || locals.contains(ports[i]))
+                    return nullptr;
+                const auto before = expansion.expressions;
+                auto* arg = self(self, *inputs[i], depth + 1);
+                if (!arg || !ports[i]->getType().isEquivalent(*arg->type))
+                    return nullptr;
+                copies.push_back({arg, before - expansion.expressions - 1});
+            }
+            for (size_t i = 0; i < ports.size(); ++i)
+                locals.emplace(ports[i], copies[i]);
+            auto* value = self(self, *result, depth + 1);
+            for (const auto* port : ports)
+                locals.erase(port);
+            return value && value->type->isEquivalent(*e.type) ? value : nullptr;
+        }
         if (const auto* op = e.as_if<UnaryExpression>(); op && !OpInfo::isLValue(op->op)) {
             // Keep one or two inversions because ~~Z evaluates to X.
             while (op->op == UnaryOperator::BitwiseNot && expansion.expressions >= 2) {
@@ -2211,6 +2259,19 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         return nullptr;
     };
+
+    // A function evaluated at the task entry can use the same projection
+    // as one in the body. Keep the single-use fallback for opaque calls.
+    if (singleUse && args[0]->kind == ExpressionKind::Call) {
+        const auto saved = expansion;
+        singleUse = false;
+        if (auto* value = bind(bind, *args[0], 0))
+            locals.emplace(formals[0], Local{value, saved.expressions - expansion.expressions - 1});
+        else {
+            singleUse = true;
+            expansion = saved;
+        }
+    }
 
     // Only adjacent unconditional writes to an automatic local can be
     // skipped here. A scheduled assignment between them samples its input.

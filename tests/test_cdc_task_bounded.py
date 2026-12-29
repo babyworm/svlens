@@ -18,7 +18,7 @@ from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 class BoundedTasks(unittest.TestCase):
     def test_crossings_and_graph_keep_the_sampled_source(self):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),
-                          bindings("packing"), bindings("casts"), boundary("aliases"),
+                          bindings("packing"), bindings("casts"), bindings("functions"), boundary("aliases"),
                           (c for c in bindings("locals") if c.name in ("if_direct", "ternary"))):
             if case.limit:
                 continue

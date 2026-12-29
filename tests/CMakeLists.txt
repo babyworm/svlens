@@ -214,6 +214,8 @@ add_test(NAME cdc_data_hold_labels
     COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/data_hold/test_labels.py)
 add_test(NAME cdc_route_evidence
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_routes.py $<TARGET_FILE:svlens>)
+add_test(NAME cdc_task_bounded
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_task_bounded.py $<TARGET_FILE:svlens>)
 add_test(NAME cdc_boundaries
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_boundaries.py $<TARGET_FILE:svlens>)
 

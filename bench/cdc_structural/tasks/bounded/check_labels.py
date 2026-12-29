@@ -40,13 +40,18 @@ def design(row):
     task = "mix"
     wrappers = []
     data = "v = r;"
-    if form in ("forward", "forward_xor", "swap", "branched"):
+    if form in ("forward", "forward_xor", "swap", "branched", "block_swap", "invert_call", "deep_receiver"):
         if form in ("branched", "forward_xor"):
             data += " v = v ^ l;"
+        elif form == "deep_receiver":
+            data = "v = " + " ^ ".join("rl" * 9) + ";"
         for index in range(count):
-            call = f"{task}(b, a);" if form == "swap" else f"{task}(a, b);"
+            args = "b, a" if form in ("swap", "block_swap") else "~a, b" if form == "invert_call" else "a, b"
+            call = f"{task}({args});"
             if form == "branched":
                 call = f"if (b) {call} else q <= a;"
+            elif form == "block_swap":
+                call = f"begin {call} end"
             task = f"outer_{index}"
             wrappers.append(f"task automatic {task}(input logic a,b); {call} endtask")
     elif form in ("repeat", "last", "snapshot"):
@@ -99,9 +104,9 @@ def design(row):
     return task, "\n".join(lines + ["endmodule", ""])
 
 
-def cases():
+def cases(*, boundaries=False):
     names = set()
-    with (HERE / "labels.csv").open() as stream:
+    with (HERE / ("boundaries.csv" if boundaries else "labels.csv")).open() as stream:
         for row in csv.DictReader(stream):
             if row["name"] in names or row["second"] not in ("0", "1"):
                 raise ValueError(f"Duplicate or invalid case: {row}")
@@ -201,9 +206,10 @@ def check_sat(case, observed, tmp):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sat", action="store_true", help="also check binary launch states with Yosys")
+    parser.add_argument("--boundaries", action="store_true", help="replay the forwarding boundary set")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        for example in cases():
+        for example in cases(boundaries=args.boundaries):
             observed = replay(example, tmp)
             if args.sat:
                 check_sat(example, observed, tmp)

@@ -661,7 +661,7 @@ TEST_CASE("taskRegisterWrites: nested calls share limits and bind only pure inpu
             CHECK(body == sv_cdccheck::taskRegisterWrites(call));
             if (name == "fold4") {
                 CHECK(body);
-            } else if (name == "hop7" || name == "many42" || name == "swapped") {
+            } else if (name == "hop7" || name == "hop8" || name == "many42" || name == "swapped") {
                 REQUIRE(body);
                 std::vector<const AssignmentExpression*> writes;
                 collectAssignmentExprs(*body, writes);

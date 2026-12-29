@@ -1,0 +1,8 @@
+name,form,count,value,snapshot,second,limit
+swap_block,block_swap,11,t,,0,
+swap_before,swap,123,t,,0,
+swap_exact,swap,124,p,,0,
+swap_over,swap,125,t,,0,statements
+swap_exhaust,swap,128,p,,0,statements
+computed_actual,invert_call,11,not_p,,0,call_depth
+receiver_limit,deep_receiver,12,xor,,0,expression_depth

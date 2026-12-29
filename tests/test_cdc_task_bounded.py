@@ -1,0 +1,63 @@
+"""Check automatic task expansion against independently simulated FF-pair labels."""
+
+import sys
+import unittest
+from itertools import chain
+from pathlib import Path
+
+BIN = Path(sys.argv.pop(1)).resolve()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from bench.cdc_structural.score.route_pairs import observe
+from bench.cdc_structural.score.score import analyze
+from bench.cdc_structural.tasks.bounded.check_labels import cases
+
+
+class BoundedTasks(unittest.TestCase):
+    def test_crossings_and_graph_keep_the_sampled_source(self):
+        for case in chain(cases(), cases(boundaries=True)):
+            if case.limit:
+                continue
+            rule, category = ("Ac_cdc01", "VIOLATION")
+            if case.second:
+                rule, category = ("Ac_cdc02", "CAUTION") if case.logic else ("Ac_cdc01", "INFO")
+            pairs = [("top." + src, "top." + dst) for dst, sources in case.sources.items() for src in sources]
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(case=case.name, options=options):
+                    rows, net = analyze(BIN, case.rtl, options, graph=True)
+                    self.assertCountEqual(
+                        [(r["source"], r["dest"], r["rule"], r["category"], r["sync_type"]) for r in rows],
+                        [(*pair, rule, category, "two_ff" if case.second else "none") for pair in pairs],
+                    )
+                    graph = observe(net)
+                    expected = pairs + ([("top.q", "top.qq")] if case.second else [])
+                    self.assertCountEqual(list(graph), expected)
+                    for routes in graph.values():
+                        route, = routes
+                        self.assertTrue(route["path"])
+                        self.assertEqual(route["role"], "data")
+                        self.assertEqual(route["lanes"], [{"kind": "aligned", "source": [0, 1], "dest": [0, 1]}])
+
+    def test_unreduced_work_still_warns_without_returning_a_prefix(self):
+        for case in chain(cases(), cases(boundaries=True)):
+            if not case.limit:
+                continue
+            kind, limit = case.limit
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(case=case.name, options=options):
+                    rows, net = analyze(BIN, case.rtl, options, graph=True)
+                    row, = rows
+                    self.assertEqual((row["rule"], row["category"], row["source"]),
+                                     ("Setup_task", "INFO", "top." + case.task))
+                    self.assertEqual(row["task_limit"], {"kind": kind, "limit": limit})
+                    self.assertIn(case.task + "(p, t)", case.rtl.splitlines()[row["source_line"] - 1])
+                    self.assertEqual(Path(row["dest_file"]).name, "top.sv")
+                    self.assertGreater(row["dest_line"], 0)
+                    self.assertGreater(row["dest_column"], 0)
+                    self.assertLess(row["dest_line"], row["source_line"])
+                    if case.name == "swap_exhaust":
+                        self.assertIn("task automatic mix", case.rtl.splitlines()[row["dest_line"] - 1])
+                    self.assertFalse(net.edges)
+
+
+if __name__ == "__main__":
+    unittest.main()

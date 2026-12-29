@@ -12,6 +12,8 @@ on PATH. Add `--sat` to cross-check the binary states with Yosys.
 
 ```sh
 python3 -B bench/cdc_structural/tasks/bounded/check_labels.py --sat
+python3 -B bench/cdc_structural/tasks/bounded/check_labels.py --boundaries --sat
+python3 -B tests/test_cdc_task_bounded.py build-release/svlens
 ```
 
 [check_labels.py](check_labels.py) generates the RTL from [labels.csv](labels.csv).
@@ -68,3 +70,26 @@ gap. It gives no credit for detecting the eight real dependencies.
 
 The labels describe the generated RTL and this diagnostic policy.
 They establish neither metastability behavior nor protocol safety.
+
+## Forwarding boundaries
+
+`cases(boundaries=True)` reads [boundaries.csv](boundaries.csv). The
+seven additional designs include three recoverable and four over-budget
+calls. Their eight active remote pairs include five that still need
+coverage notices. The comparison checks the JSON diagnostics and the
+interactive report's FF edges in both normal and extended modes.
+
+* `swap_block` surrounds each of 11 swaps with a sequential block.
+  Only `t` reaches the receiver.
+* `swap_before` and `swap_exact` use 123 and 124 forwarding calls. The
+  receiver also needs four statements for the list, declaration, local
+  copy and nonblocking assignment. With 125 calls, `swap_over` reaches
+  the 128-statement limit before scheduling the assignment.
+* `swap_exhaust` uses all 128 statements before entering the receiver.
+  When its implicit statement list has no source location, the notice
+  must still identify the receiver's declaration and the outer call.
+* `computed_actual` passes a bitwise inversion at each call. It reaches
+  the depth limit because the arguments require computation.
+  `receiver_limit` passes its inputs unchanged and reaches the depth
+  limit inside the final XOR expression. Both need the original caller
+  and the actual stop location.

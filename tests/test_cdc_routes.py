@@ -30,6 +30,7 @@ from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
 from syndrome.check_syndrome import cases as syndrome_cases
 from syndrome.check_syndrome import pressure as syndrome_pressure
+from tasks.bounded.check_labels import cases as bounded_tasks
 from tasks.rewrite.check_labels import cases as task_updates
 from tasks.rewrite.limits import cases as task_limits
 
@@ -111,16 +112,24 @@ endmodule""")
                 row, = [r for r in rows if r["source"] == "top.src"]
                 self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
 
-    def test_task_expansion_limits_explain_missing_receivers_at_the_call_site(self):
-        for rtl, task, kind, limit, data in task_limits():
+    def test_task_wrappers_and_local_rewrites_fit_after_folding(self):
+        for rtl, _, kind, limit, data in task_limits():
+            expected = ("p", "t") if data == "xor" else ("p",)
             for options in ((), ("--extended-checks",)):
                 with self.subTest(kind=kind, limit=limit, options=options):
                     rows, _ = self.run_case(rtl, *options)
-                    if not limit:
-                        expected = ("p", "t") if data == "xor" else ("p",)
-                        self.assertCountEqual([(r["source"], r["dest"], r["category"]) for r in rows],
-                                              [("top." + name, "top.q", "VIOLATION") for name in expected])
-                        continue
+                    self.assertCountEqual([(r["source"], r["dest"], r["category"]) for r in rows],
+                                          [("top." + name, "top.q", "VIOLATION") for name in expected])
+
+    def test_task_expansion_limits_explain_missing_receivers_at_the_call_site(self):
+        for case in bounded_tasks():
+            if not case.limit:
+                continue
+            task, rtl = case.task, case.rtl
+            kind, limit = case.limit
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(kind=kind, limit=limit, options=options):
+                    rows, _ = self.run_case(rtl, *options)
                     self.assertEqual(len(rows), 1)
                     row = rows[0]
                     self.assertEqual((row["rule"], row["category"], row["source"]),
@@ -134,7 +143,7 @@ endmodule""")
                     self.assertIn("may be missing", row["rationale"])
 
     def test_reused_task_expansion_reports_each_call_site_once(self):
-        rtl, *_ = list(task_limits())[-1]
+        rtl = next(case.rtl for case in bounded_tasks() if case.name == "expanding_reads")
         rtl = rtl.replace("mix(p, t);", "begin mix(p, t); mix(t, p); end")
         rows, _ = self.run_case(rtl)
         self.assertEqual([r["rule"] for r in rows], ["Setup_task", "Setup_task"])

@@ -16,6 +16,7 @@ from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes
 from repeat.compare import Network
+from tasks.bindings.check_labels import cases as bindings
 from tasks.bounded.check_labels import cases as bounded
 from tasks.priority.check_labels import cases as priority
 from tasks.rewrite.check_labels import cases as rewrites
@@ -96,6 +97,12 @@ def cases():
         # Preserve the original short/long pair names for comparisons.
         case.notice = task, kind, None
         yield case
+
+    for call in bindings():
+        # Preserve mux arms that disappear when tied selectors settle.
+        graph = [(s, d, role) for d, reads in call.pin_roles.items() for s, role in reads.items()]
+        alerts = [(s, d, "absent" if r == "absent" else "raw") for s, d, r in graph]
+        yield Case("tasks/bindings/" + call.family, call.name, call.rtl, alerts, graph)
 
     for base, samples in (("bounded", bounded()), ("bounded", bounded(boundaries=True)), ("priority", priority())):
         for work in samples:

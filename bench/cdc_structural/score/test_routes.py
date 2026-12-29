@@ -63,7 +63,7 @@ class RouteScores(unittest.TestCase):
             cases.add(key)
             counts[case.family] += len(case.alerts)
             kinds.update(role for _, _, role in case.graph)
-        self.assertEqual(kinds, {"data": 233, "control": 88, "both": 31, "absent": 169})
+        self.assertEqual(kinds, {"data": 314, "control": 99, "both": 34, "absent": 236})
         self.assertEqual(
             counts,
             {
@@ -77,12 +77,24 @@ class RouteScores(unittest.TestCase):
                 "tasks/rewrite/sync": 16,
                 "tasks/rewrite/in_budget": 8,
                 "tasks/rewrite/over_budget": 8,
+                "tasks/bindings/formals": 32,
+                "tasks/bindings/packing": 32,
+                "tasks/bindings/casts": 32,
+                "tasks/bindings/locals": 22,
+                "tasks/bindings/guards": 16,
+                "tasks/bindings/functions": 28,
                 "tasks/bounded/folded": 56,
                 "tasks/bounded/pressure": 10,
                 "tasks/priority/writes": 44,
                 "tasks/priority/pressure": 8,
             },
         )
+
+    def test_repeated_selector_pin_paths_survive_settled_independence(self):
+        for name in ("repeat_true", "repeat_false", "repeat_control"):
+            case = next(c for c in routes.cases() if c.family == "tasks/bindings/guards" and c.name == name)
+            self.assertIn(("t", "q", "both"), case.graph)
+            self.assertIn(("t", "q", "raw"), case.alerts)
 
     def test_empty_report_does_not_earn_live_pairs(self):
         alerts, graph = evaluate({"nodes": [], "edges": []}, [])

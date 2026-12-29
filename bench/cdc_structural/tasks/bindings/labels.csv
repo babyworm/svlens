@@ -1,0 +1,56 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+formals,direct_copy,t_i,absent,data,p_i,data,absent
+formals,replace_input,t_i,absent,data,p_i,data,absent
+formals,swap_inputs,p_i,data,absent,t_i,absent,data
+formals,update_input,p_i ^ t_i,data,data,p_i,data,absent
+formals,independent_copies,1'b0,absent,absent,p_i,data,absent
+formals,save_before_write,t_i,absent,data,p_i,data,absent
+formals,nested_input,t_i,absent,data,p_i,data,absent
+formals,caller_unchanged,t_i,absent,data,p_i,data,absent
+packing,packed_actual,p_i,data,absent,t_i,absent,data
+packing,concat_descending,p_i,data,absent,t_i,absent,data
+packing,concat_ascending,t_i,absent,data,p_i,data,absent
+packing,concat_swapped,t_i,absent,data,p_i,data,absent
+packing,replicate,t_i,absent,data,t_i,absent,data
+packing,truncate_concat,p_i,data,absent,t_i,absent,data
+packing,write_lanes,p_i,data,absent,t_i,absent,data
+packing,replace_lane,p_i,data,absent,t_i,absent,data
+casts,signed_formal,p_i,data,absent,t_i,absent,data
+casts,unsigned_formal,1'b0,absent,absent,t_i,absent,data
+casts,ascending_formal,p_i,data,absent,t_i,absent,data
+casts,as_signed,p_i,data,absent,t_i,absent,data
+casts,as_unsigned,1'b0,absent,absent,t_i,absent,data
+casts,ascending_signed,p_i,data,absent,t_i,absent,data
+casts,size_cast,p_i,data,absent,t_i,absent,data
+casts,signed_actual,p_i,data,absent,t_i,absent,data
+locals,if_direct,(t_i === 1'b1) ? p_i : 1'b0,data,control,,,
+locals,if_local,(t_i === 1'b1) ? p_i : 1'b0,data,control,,,
+locals,if_default,(t_i === 1'b1) ? p_i : 1'b0,data,control,,,
+locals,ternary,t_i ? p_i : 1'b0,data,control,,,
+locals,read_before_if,p_i,data,absent,(t_i === 1'b1) ? 1'b0 : p_i,data,control
+locals,read_after_if,(t_i === 1'b1) ? 1'b0 : p_i,data,control,p_i,data,absent
+locals,case_direct,(t_i === 1'b1) ? p_i : 1'b0,data,control,,,
+locals,case_local,(t_i === 1'b1) ? p_i : 1'b0,data,control,,,
+locals,casez_direct,(t_i === 1'b1 || t_i === 1'bz) ? p_i : 1'b0,data,control,,,
+guards,equal_arms,p_i,data,absent,,,
+guards,alias_t,p_i,data,absent,,,
+guards,alias_p,t_i,absent,data,,,
+guards,fixed_false,t_i,absent,data,,,
+guards,fixed_true,p_i,data,absent,,,
+guards,repeat_true,p_i,data,absent,,,
+guards,repeat_false,p_i,data,absent,,,
+guards,repeat_control,(t_i === 1'b1) ? p_i : 1'b0,data,control,,,
+functions,first_inner,p_i,data,absent,,,
+functions,first_actual,p_i,data,absent,,,
+functions,last_inner,t_i,absent,data,,,
+functions,last_actual,t_i,absent,data,,,
+functions,xor_inner,p_i ^ t_i,data,data,,,
+functions,xor_actual,p_i ^ t_i,data,data,,,
+functions,constant_inner,1'b0,absent,absent,,,
+functions,constant_actual,1'b0,absent,absent,,,
+functions,global_inner,t_i,absent,data,,,
+functions,global_actual,t_i,absent,data,,,
+functions,global_xor_inner,p_i ^ t_i,data,data,,,
+functions,global_xor_actual,p_i ^ t_i,data,data,,,
+functions,global_mux_inner,t_i ? p_i : 1'b0,data,control,,,
+functions,global_mux_actual,t_i ? p_i : 1'b0,data,control,,,

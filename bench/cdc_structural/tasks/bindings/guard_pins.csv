@@ -1,0 +1,4 @@
+name,source,dest,pin_role,outer,inner
+repeat_true,t,q,both,1,0
+repeat_false,t,q,both,0,1
+repeat_control,t,q,both,1,0

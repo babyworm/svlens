@@ -261,6 +261,23 @@ FIFO Gray assertion, write/read FIFO no-step assertions, a req/ack contract,
 and a source-to-destination data-hold contract (6/6 references). All 975 SoC
 assert labels must link to JSON. None is a CDC safety verdict.
 
+## Check the I²C and word selection pins
+
+Run the following on the pinned Earlgrey CDC graph from `--network-json`.
+An interactive `cdc_report.html` with the same graph also works.
+
+```sh
+python3 -B bench/opentitan/score_pins.py path/to/cdc_network.json --strict
+```
+
+The independent references cover 1,050 I²C and 27,136 word selection Q/D
+bit pairs. Missing graph edges stay in the denominator. Missing registers,
+partial traces and incomplete mappings invalidate the measurement.
+`--strict` also fails on any extra or missing pin. These counts measure
+structural control paths. See the [word selection cases](word_index/README.md)
+for the separate tests of settled data influence and the limits of pin
+connectivity for CDC diagnosis.
+
 ## Quick Start
 
 ```bash

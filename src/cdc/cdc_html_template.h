@@ -199,9 +199,9 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     $('unused-phases').hidden = false;
   }
 
-  let selectedId = null;
-  function showDetail(crossing) {
-    selectedId = crossing.id;
+  let selected = null;
+  function showDetail(crossing, row) {
+    selected = crossing;
     $('detail-title').textContent = crossing.id + ' · ' + crossing.category;
     const meta = $('detail-meta');
     meta.replaceChildren();
@@ -281,28 +281,37 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     renderTrace('detail-periodic-trace', periodic?.trace);
     $('detail-rationale').textContent = crossing.rationale || '';
     $('detail-recommendation').textContent = crossing.recommendation || '';
-    document.querySelectorAll('#crossing-list tr').forEach(row =>
-      row.classList.toggle('selected', row.dataset.id === selectedId));
+    document.querySelectorAll('#crossing-list tr').forEach(item => item.classList.toggle('selected', item === row));
   }
-  function render() {
-    const module = $('module-filter').value;
-    const category = $('category-filter').value;
-    const query = $('search-input').value.trim().toLowerCase();
-    const visible = crossings.filter(c => {
-      const inModule = !module || [c.source, c.dest].some(path =>
-        String(path || '').startsWith(module + '.'));
-      const inCategory = !category || c.category === category;
-      const inSearch = !query || [c.source, c.dest, c.rule, c.id, c.source_domain, c.dest_domain,
-                                  c.clock_phase?.id, ...(c.timing_review || [])]
-        .some(value => String(value || '').toLowerCase().includes(query));
-      return inModule && inCategory && inSearch;
-    });
+  function render(preferred) {
+    // Keep every filter that still admits the chosen graph finding.
+    let module = $('module-filter').value;
+    let category = $('category-filter').value;
+    let query = $('search-input').value.trim().toLowerCase();
+    const inModule = c => !module || [c.source, c.dest].some(path => String(path || '').startsWith(module + '.'));
+    const inCategory = c => !category || c.category === category;
+    const inSearch = c => !query || [c.source, c.dest, c.rule, c.id, c.source_domain, c.dest_domain,
+                                      c.clock_phase?.id, ...(c.timing_review || [])]
+      .some(value => String(value || '').toLowerCase().includes(query));
+    if (preferred) {
+      if (!inModule(preferred)) module = $('module-filter').value = '';
+      if (!inCategory(preferred)) category = $('category-filter').value = '';
+      if (!inSearch(preferred)) query = $('search-input').value = '';
+    }
+    const visible = crossings.filter(c => inModule(c) && inCategory(c) && inSearch(c));
     $('stat-visible').textContent = visible.length;
     $('trace-panel').hidden = !visible.length;
     const list = $('crossing-list');
     list.replaceChildren();
     // Avoid constructing hundreds of thousands of off-screen table rows.
-    for (const c of visible.slice(0, 500)) {
+    const page = visible.slice(0, 500);
+    const active = preferred || (selected && visible.includes(selected) ? selected : visible[0]);
+    const pinned = active && !page.includes(active);
+    if (pinned) {
+      page.pop();
+      page.unshift(active);
+    }
+    for (const c of page) {
       const row = document.createElement('tr');
       row.dataset.id = c.id;
       const badge = document.createElement('span');
@@ -318,14 +327,15 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
         cell.textContent = value || '—';
         row.append(cell);
       }
-      row.addEventListener('click', () => showDetail(c));
-      if (c.id === selectedId) row.classList.add('selected');
+      row.addEventListener('click', () => showDetail(c, row));
+      if (c === active) row.classList.add('selected');
       list.append(row);
     }
     if (visible.length > 500) {
       const cell = list.insertRow().insertCell();
       cell.colSpan = 5;
-      cell.textContent = 'Showing the first 500 crossings. Refine the filters or page through the network list.';
+      cell.textContent = (pinned ? 'Showing the selected crossing and the first 499.' : 'Showing the first 500 crossings.') +
+        ' Refine the filters or page through the network list.';
     }
     if (!visible.length) {
       const row = document.createElement('tr');
@@ -336,11 +346,13 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       row.append(cell);
       list.append(row);
     }
-    if (visible.length && !visible.slice(0, 500).some(c => c.id === selectedId)) showDetail(visible[0]);
+    const row = list.querySelector('.selected');
+    if (row && active !== selected) showDetail(active,row);
+    if (row && preferred) row.scrollIntoView({block:'nearest'});
   }
   for (const id of ['module-filter', 'category-filter', 'search-input'])
-    $(id).addEventListener(id === 'search-input' ? 'input' : 'change', render);
-  render();
+    $(id).addEventListener(id === 'search-input' ? 'input' : 'change', () => render());
+  return render;
   };
 })();
 </script>

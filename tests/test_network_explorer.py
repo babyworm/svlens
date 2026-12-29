@@ -1170,9 +1170,62 @@ clock -name aclk -domain D -period 10
         expect(self.inspector).to_contain_text("Periodic search limits")
         expect(self.inspector).to_contain_text("--data-hold-depth")
         self.page.locator("#nx-report").click()
-        self.page.locator(f'#crossing-list tr[data-id="{row["id"]}"]').click()
+        expect(self.page.locator("#detail-title")).to_contain_text(row["id"])
         expect(self.page.locator("#detail-periodic")).to_contain_text("Peak rounds: 5.")
         expect(self.page.locator("#detail-hold")).not_to_contain_text("--data-hold-depth")
+
+    def test_full_report_keeps_a_crossing_outside_the_first_page_and_respects_filters(self):
+        rtl = """module top(input logic a,b, input logic [511:0] d, output logic [511:0] q);
+          for (genvar i=0; i<512; ++i) begin : bank
+            logic send, take;
+            always_ff @(posedge a) send <= d[i];
+            always_ff @(posedge b) take <= send;
+            assign q[i]=take;
+          end
+        endmodule"""
+        rows = self.open_report("cdc", "top", rtl=rtl)["crossings"]
+        self.assertEqual(len(rows), 512)
+        search = self.page.locator("#search-input")
+        for index in (510, 511, 0):
+            target = rows[index]
+            self.finding(target["source"], target["id"])
+            if index == 510:
+                self.scene.locator(f'[data-node="{target["dest"]}"]').click()
+            self.page.locator("#nx-report").click()
+            selected = self.page.locator("#crossing-list tr.selected")
+            expect(selected).to_have_attribute("data-id", target["id"])
+            expect(selected).to_be_in_viewport()
+            expect(self.page.locator("#detail-title")).to_contain_text(target["id"])
+            expect(self.page.locator("#crossing-list tr[data-id]")).to_have_count(500)
+            expect(self.page.locator("#category-filter")).to_have_value("" if index == 510 else target["category"])
+            expect(search).to_have_value("")
+            self.page.locator("#category-filter").select_option(target["category"])
+            search.fill(rows[1]["source"])
+            expect(selected).to_have_attribute("data-id", rows[1]["id"])
+            self.page.locator("#nx-open").click()
+
+    def test_full_report_follows_an_open_connection_and_returns_to_that_issue(self):
+        rows = self.open_report("conn", "open_pins", path=BENCH.parent / "conn_open/pins.sv")["issues"]
+        for index in (1, 0, 3):
+            issue = rows[index]
+            self.finding(issue["port"], str(index))
+            self.page.locator("#nx-report").click()
+            focus = self.page.locator('#pane-details [aria-current="true"]')
+            expect(focus).to_be_in_viewport()
+            expect(focus).to_contain_text(issue["port"])
+            expect(focus).to_contain_text(issue["severity"])
+            focus.get_by_role("button", name="Trace in network").click()
+            expect(self.inspector).to_contain_text(issue["port"])
+            expect(self.page.locator("#nx-list [aria-current=true]")).to_have_attribute("data-finding", str(index))
+
+    def test_full_report_from_results_keeps_the_last_inspected_pin(self):
+        rows = self.open_report("conn", "open_pins", "--gui", path=BENCH.parent / "conn_open/pins.sv")["issues"]
+        issue = rows[1]
+        with self.page.expect_popup() as opened:
+            self.finding(issue["port"], "1")
+        opened.value.close()
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator('#pane-details [aria-current=true]')).to_contain_text(issue["port"])
 
     def test_evidence_separates_a_step_cost_from_the_retry_limit(self):
         rtl = """module transfer(input logic a, b, rst_n, en, input logic [8191:0] data,

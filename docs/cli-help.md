@@ -453,10 +453,13 @@ and diagnostic evidence. Share it with the same care as the RTL.
    click the percentage to fit. With the graph focused, use `+`, `-` and
    `0`. Use Alt+Left or Alt+Right to revisit up to 120 selections, including
    the active evidence tab, filters and graph depth. Esc exits the expanded canvas.
-4. **Full report** opens the existing tables. **Network explorer** returns
-   to the graph. In the CDC report, **Trace in network** opens the selected
-   crossing. The table shows the first 500 matching crossings. The explorer
-   pages through all matches, 60 at a time.
+4. **Full report** opens the active finding, including the one behind a
+   graph walk or the selected results window. CDC filters that still match
+   stay in effect. The table keeps up to 500 rows and pins a selection
+   outside this range above the first 499 rows. The explorer pages through
+   all matches, 60 at a time. For a connection issue, **Details** expands
+   the matching module and highlights the issue. **Trace in network**
+   returns to that finding. **Network explorer** restores the graph view.
 
 ### RTL excerpts
 

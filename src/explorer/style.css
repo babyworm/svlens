@@ -188,7 +188,8 @@ body.nx-active > :not(#nx) { display: none !important; }
 #nx.nx-expanded { grid-template-columns: 1fr; }
 #nx.nx-expanded #nx-nav, #nx.nx-expanded #nx-inspector { display:none; }
 #nx.nx-expanded #nx-main { grid-template-rows:45px auto minmax(0,1fr); }
-#nx-open { margin-left:auto; cursor:pointer; border:1px solid #3d6376; color:#78ebd3; font-weight:600; background:#182f40; border-radius:5px; padding:7px 12px; }
+#nx-open { margin-left:auto; }
+#nx-open, #trace-path button, .detail-issue-item button { cursor:pointer; border:1px solid #3d6376; color:#78ebd3; font-weight:600; background:#182f40; border-radius:5px; padding:7px 12px; }
 @media(max-width:940px) {
   #nx #nx-totals, #nx-guide, #nx-toolbar label { display:none; }
   #nx .nx-columns { grid-template-columns:1fr; gap:10px; }

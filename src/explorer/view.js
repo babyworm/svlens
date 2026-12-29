@@ -743,7 +743,7 @@ if (reviews) {
   const info = add($('totals'),'span',number(reviews)+' INFO to review');
   info.style.color = 'var(--amber)';
 }
-let loaded = false;
+let showReport;
 view.openNetwork = crossing => {
   root.hidden = false;
   document.body.classList.add('nx-active');
@@ -767,7 +767,11 @@ if (child) {
   $('report').onclick = () => {
     root.hidden = true;
     document.body.classList.remove('nx-active');
-    if (!loaded) { window.openFullReport(); loaded = true; }
+    showReport ??= window.openFullReport();
+    const entry = current();
+    const i = overview ? $('list').querySelector('[aria-current=true]')?.dataset.row :
+      entry.index ?? entry.origin ?? entry.anchor;
+    showReport(findings[i],i);
   };
   const opener = button(document.querySelector(cdc?'header':'#header'),'Network explorer',()=> {
     view.openNetwork();

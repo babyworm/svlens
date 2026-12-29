@@ -467,6 +467,8 @@ body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background
 .detail-issue-item.sev-ERROR { border-left-color: var(--accent-red); }
 .detail-issue-item.sev-WARN { border-left-color: var(--accent-orange); }
 .detail-issue-item.sev-INFO { border-left-color: var(--accent-blue); }
+.detail-issue-item[aria-current] { outline: 1px solid #78ebd3; overflow-wrap: anywhere; line-height: 1.6; }
+.detail-issue-item button { margin-left: 12px; }
 
 /* Scrollbar styling */
 ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -1668,11 +1670,11 @@ function initGraph() {
 
   // Build issue lookup per instance
   var issuesByInstance = {};
-  DATA.issues.forEach(function(iss) {
+  DATA.issues.forEach(function(iss, index) {
     var parts = iss.port.split('.');
     var inst = parts.slice(0, -1).join('.');
     if (!issuesByInstance[inst]) issuesByInstance[inst] = [];
-    issuesByInstance[inst].push(iss);
+    issuesByInstance[inst].push(index);
   });
 
   var sorted = analysis.module_health.slice().sort(function(a, b) { return a.score - b.score; });
@@ -1724,8 +1726,9 @@ function initGraph() {
     var modIssues = issuesByInstance[inst];
     if (modIssues && modIssues.length > 0) {
       h += '<div class="detail-issues"><h4>Issues (' + modIssues.length + ')</h4>';
-      modIssues.forEach(function(iss) {
-        h += '<div class="detail-issue-item sev-' + iss.severity + '">';
+      modIssues.forEach(function(index) {
+        var iss = DATA.issues[index];
+        h += '<div data-issue="' + index + '" class="detail-issue-item sev-' + iss.severity + '">';
         h += '<strong>' + iss.severity + '</strong> ' + iss.type.replace(/_/g, ' ') + ' &mdash; ' + esc(iss.detail);
         h += '</div>';
       });
@@ -1751,6 +1754,30 @@ function initGraph() {
 if (document.querySelector('.tab-btn.active').dataset.tab === 'graph') {
   if (typeof vis !== 'undefined') { try { initGraph(); } catch(e) {} }
 }
+const details = document.getElementById('pane-details');
+const trace = document.createElement('button');
+trace.textContent = 'Trace in network';
+return (issue, index) => {
+  if (!issue) return;
+  document.querySelector('.tab-btn[data-tab="details"]').click();
+  details.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  details.querySelector('[data-unmapped]')?.remove();
+  let entry = details.querySelector('[data-issue="' + index + '"]');
+  if (entry) {
+    entry.closest('.module-card').classList.add('open');
+  } else {
+    // The analysis can omit module health for an unresolved endpoint.
+    entry = document.createElement('div');
+    entry.className = 'detail-issue-item sev-' + issue.severity;
+    entry.dataset.unmapped = '';
+    entry.textContent = [issue.severity, issue.type, issue.port, issue.detail].filter(Boolean).join(' · ');
+    details.prepend(entry);
+  }
+  entry.setAttribute('aria-current','true');
+  trace.onclick = () => window.openNetwork(issue);
+  entry.append(trace);
+  entry.scrollIntoView({block:'nearest'});
+};
 };
 </script>
 <script id="network-data" type="application/json">{{NETWORK_DATA}}</script>

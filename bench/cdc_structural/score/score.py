@@ -99,7 +99,7 @@ def add_route(result, case, rows, net):
         task, kind, limit = case.notice
         expected = [("top." + task, "INFO", {"kind": kind, "limit": limit})] if limit else []
         seen = [(r["source"], r["category"], r.get("task_limit")) for r in rows if r["rule"] == "Setup_task"]
-        result.setdefault("coverage", {})[kind] = {
+        result.setdefault("coverage", {})[case.name] = {
             "expected": expected,
             "observed": seen,
             "match": seen == expected,

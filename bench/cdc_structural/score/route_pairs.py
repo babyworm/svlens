@@ -16,6 +16,7 @@ from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes
 from repeat.compare import Network
+from tasks.bounded.check_labels import cases as bounded
 from tasks.rewrite.check_labels import cases as rewrites
 from tasks.rewrite.limits import cases as limits
 
@@ -91,8 +92,23 @@ def cases():
     for rtl, task, kind, limit, data in limits():
         family = "tasks/rewrite/" + ("over_budget" if limit else "in_budget")
         case = raw(kind, rtl, family, inputs(data), "q")
-        case.notice = task, kind, limit
+        # Preserve the original short/long pair names for comparisons.
+        case.notice = task, kind, None
         yield case
+
+    for boundary in (False, True):
+        for work in bounded(boundaries=boundary):
+            family = "tasks/bounded/" + ("pressure" if work.limit else "folded")
+            expected = ("logic" if work.logic else "copy") if work.second else "raw"
+            alerts, graph = [], []
+            for dst, active in work.sources.items():
+                for src in ("p", "t"):
+                    alerts.append((src, dst, expected if src in active else "absent"))
+                    graph.append((src, dst, "data" if src in active else "absent"))
+            if work.second:
+                graph.append(("q", "qq", "data"))
+            notice = (work.task, *(work.limit or (None, None)))
+            yield Case(family, work.name, work.rtl, alerts, graph, notice)
 
 
 def empty():

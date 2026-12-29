@@ -73,9 +73,11 @@ the stated policies and provide no estimate of chip-level error rates.
 ## Additional route and alert checks
 
 Each family in `routes` has two views. Their populations overlap. Do
-not add their totals. The nine in-budget families have 266 alert labels
-and 388 graph labels. The task-limit stress tests contribute another
-eight labels in each view, reported separately.
+not add their totals. The nine original in-budget families have 266 alert labels
+and 388 graph labels. Long calls in the original task suite add eight
+labels to each. Folded task cases add 42 alert and 47 graph labels.
+Pressure cases add another 16 per view. Count the 13 active pairs in
+those cases as misses when only a coverage notice is available.
 
 * `alerts` follows the same policy as `datasets`. `observed` is a row
   histogram by rule, category and severity. Duplicate rows still score
@@ -115,6 +117,8 @@ python3 -B "$d/routes/cone/check_cone.py"
 (cd "$d/routes" && python3 -B -c 'from check_project import verify_roles; verify_roles()')
 python3 -B "$d/tasks/rewrite/check_labels.py"
 python3 -B "$d/tasks/rewrite/limits.py"
+python3 -B "$d/tasks/bounded/check_labels.py" --sat
+python3 -B "$d/tasks/bounded/check_labels.py" --sat --boundaries
 ```
 
 * [Enable](../routes/enable/README.md) checks the crossing from `src`
@@ -132,7 +136,12 @@ python3 -B "$d/tasks/rewrite/limits.py"
   XOR expects `Ac_cdc03` CAUTION for both crossings. A surviving copy
   expects `Ac_cdc01` INFO for both.
 * `tasks/rewrite/in_budget` and `tasks/rewrite/over_budget` describe
-  paired calls with the same RTL transfer. `coverage` checks for the
-  expected `Setup_task` notice, task name, category and limit. A correct
-  notice still leaves any missing active pair as an FN. Report these
-  stress cases explicitly whenever quoting the in-budget results.
+  paired calls with the same RTL transfer. Both should complete. The
+  family names retain the original budgets for comparison with old builds.
+* [Bounded tasks](../tasks/bounded/README.md) include launch candidates
+  for every receiver, including snapshots, and the local edge of each
+  two-stage circuit. `coverage` is keyed by case. A folded case should
+  complete without a stop. Each pressure case expects one `Setup_task`
+  notice with the correct task name, category and limit. Identical
+  limits in different cases count separately. A correct notice still
+  leaves any missing active pair as an FN.

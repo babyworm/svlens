@@ -10,7 +10,7 @@ else:
     import score
 
 
-def row(dest, category="VIOLATION", rule="Ac_cdc01", sync="none"):
+def row(dest, category="VIOLATION", rule="Ac_cdc01", sync="none") -> dict[str, object]:
     return {"source": "top.src", "dest": "top." + dest, "category": category, "rule": rule, "sync_type": sync}
 
 

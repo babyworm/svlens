@@ -1,0 +1,17 @@
+name,declaration,kind,selector,items
+exact_word,[3:0],case,src,4'b1010: q <= 1'b1;
+casez_word,[3:0],casez,src,4'b1010: q <= 1'b1;
+exact_slice_up,[0:3],case,src[1:2],2'b01: q <= 1'b1;
+high_down,[3:0],casez,src,4'b10??: q <= 1'b1;
+high_up,[0:3],casez,src,4'b10??: q <= 1'b1;
+sparse_down,[3:0],casez,src,4'b?1?0: q <= 1'b1;
+sparse_up,[0:3],casez,src,4'b?1?0: q <= 1'b1;
+slice_down,[3:0],casez,src[2:0],3'b1?0: q <= 1'b1;
+slice_up,[0:3],casez,src[0:2],3'b1?0: q <= 1'b1;
+multi_key,[3:0],casez,src,"4'b1?0?, 4'b0??1: q <= 1'b1;"
+early_default,[3:0],casez,src,4'b1???: q <= 1'b0; 4'b?1??: q <= 1'b1;
+late_default,[3:0],casez,src,4'b?1??: q <= 1'b1; 4'b1???: q <= 1'b0;
+disjoint_default,[3:0],casez,src,4'b1?0?: q <= 1'b0; 4'b01??: q <= 1'b1;
+exact_group,[3:0],case,src,"4'b1010, 4'b1011: q <= 1'b1;"
+mask_cover,[3:0],casez,src,"4'b1?0?, 4'b0?0?: q <= 1'b1;"
+all_zero,[3:0],casez,src,4'b?10?: q <= 1'b0;

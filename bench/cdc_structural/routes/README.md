@@ -10,6 +10,10 @@ The [packed mux cases](mux/README.md) check that a selected lane reaches
 the receiver with the correct data and control inputs. They also check
 for unrelated launch FFs left in the graph as informational crossings.
 
+The [case selector fields](case_fields/README.md) compare the bits used by
+synthesized comparisons with the inputs that can change the RTL output.
+They include first-match priority, ascending ranges and Z wildcards.
+
 The [indexed records](pages/README.md) check fields reached through multiple
 dynamic indices, including gaps between banks and partial writes.
 

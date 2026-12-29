@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 if __package__:
     from . import score
@@ -53,6 +54,21 @@ def evaluate(net, rows, expected="data"):
 
 
 class RouteScores(unittest.TestCase):
+    def test_graph_only_export_reads_the_requested_file(self):
+        def analyze(cmd, cwd, **kwargs):
+            self.assertEqual(cmd[cmd.index("--format") + 1], "json")
+            self.assertEqual(cmd.count("--network-json"), 1)
+            Path(cwd, "cdc_report.json").write_text(json.dumps({
+                "summary": {"violations": 1, "cautions": 0}, "crossings": [crossing()],
+            }))
+            Path(cwd, "cdc_network.json").write_text(json.dumps(network()))
+            return score.subprocess.CompletedProcess(cmd, 1)
+
+        with patch.object(score.subprocess, "run", side_effect=analyze):
+            rows, net = score.analyze("svlens", "", ["--network-json"], graph=True)
+        self.assertEqual(rows, [crossing()])
+        self.assertEqual(net.names, ["top.s", "top.q"])
+
     def test_fixed_populations(self):
         counts = Counter()
         kinds = Counter()

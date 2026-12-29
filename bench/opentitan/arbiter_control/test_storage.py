@@ -1,11 +1,15 @@
 """Exercise interval parsing and the mask-to-storage score with synthetic reports."""
 
+import json
 import unittest
+from unittest.mock import patch
 
 if __package__:
-    from .compare_storage import score
+    from . import compare_storage
 else:
-    from compare_storage import score
+    import compare_storage
+
+score = compare_storage.score
 
 
 def fixture():
@@ -32,6 +36,25 @@ def fixture():
 
 
 class StorageScore(unittest.TestCase):
+    def test_json_network_with_and_without_the_rdc_check(self):
+        def run(cmd, cwd, **kwargs):
+            self.assertIn("--network-json", cmd)
+            self.assertEqual(cmd[cmd.index("--format") + 1], "json")
+            report, graph = fixture()
+            for item in graph["bit_maps"]:
+                item.update(count=2, alternate=dict(item["primary"], dest=[107, 212]))
+            (cwd / "cdc_network.json").write_text(json.dumps(graph))
+            if "--extended-checks" in cmd:
+                (cwd / "cdc_report.json").write_text(json.dumps(report))
+
+        with (patch.object(compare_storage, "stage_cut", return_value=["top.sv"]),
+              patch.object(compare_storage, "executable", return_value="svlens"),
+              patch.object(compare_storage.subprocess, "run", side_effect=run)):
+            for graph_only in (False, True):
+                with self.subTest(graph_only=graph_only):
+                    result = compare_storage.compare(".", network_json=True, graph_only=graph_only)
+                    self.assertEqual((result["tp"], result["tn"]), (5460, 52))
+
     def test_exact(self):
         result = score(*fixture())
         self.assertEqual((result["tp"], result["tn"], result["fp"], result["fn"]), (5460, 52, 0, 0))

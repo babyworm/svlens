@@ -16,7 +16,11 @@ The CLI prints JSON. `extra` and `missing` list each pin as `[socket, mask bit, 
 
 ## Independent graph and RDC checks
 
-`--graph-only` runs ordinary CDC analysis, reads the embedded
+Add `--network-json` to either check to read `cdc_network.json` directly.
+The Python option is `compare(checkout, svlens, network_json=True)`.
+The default reads the graph embedded in the HTML report for older builds.
+
+`--graph-only` runs ordinary CDC analysis, reads the
 [register network](../../../docs/schema/cdc_network.md) and decodes every
 retained control range. A pair of equally wide spans with `aligned` set
 contributes only corresponding positions. The checker rejects missing

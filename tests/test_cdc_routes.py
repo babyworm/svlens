@@ -70,13 +70,12 @@ class RouteEvidence(unittest.TestCase):
     def run_case(self, rtl, *args):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "top.sv").write_text(rtl)
-            cmd = [BINARY, "cdc", "--top", "top", "top.sv", "--strict", "--format", "all", "-q", "-o", ".", *args]
+            cmd = [BINARY, "cdc", "--top", "top", "top.sv", "--strict", "--format", "json",
+                   "--network-json", "-q", "-o", ".", *args]
             run = subprocess.run(cmd, check=False, cwd=tmp, capture_output=True, text=True, timeout=30)
             self.assertIn(run.returncode, range(255), run.stderr)
             report = json.loads(Path(tmp, "cdc_report.json").read_text())
-            html = Path(tmp, "cdc_report.html").read_text()
-        tag = '<script id="network-data" type="application/json">'
-        net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
+            net = json.loads(Path(tmp, "cdc_network.json").read_text())
         return report["crossings"], net
 
     def test_shared_path_examples_do_not_merge_distinct_bus_mappings(self):

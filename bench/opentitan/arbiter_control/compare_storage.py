@@ -132,19 +132,27 @@ def score(report, network) -> dict:
                 "extra": sorted(actual - expected), "missing": sorted(expected - actual)}
 
 
-def compare(checkout, svlens="svlens", *, graph_only=False):
+def compare(checkout, svlens="svlens", *, graph_only=False, network_json=False):
     """Run a release binary against the same hashed RTL cut used by the independent checker."""
     with TemporaryDirectory() as scratch:
         tmp = Path(scratch)
         sources = stage_cut(Path(checkout), tmp)
         cmd = [executable(str(svlens)), "cdc", "--single-unit", "--top", "branch", *sources, "-q", "-o", "."]
-        cmd += ["--format", "html"] if graph_only else ["--extended-checks", "--format", "all"]
+        if not graph_only:
+            cmd.append("--extended-checks")
+        if network_json:
+            cmd += ["--network-json", "--format", "json"]
+        else:
+            cmd += ["--format", "html" if graph_only else "all"]
         subprocess.run(cmd, cwd=tmp, check=True, timeout=120, stdout=subprocess.DEVNULL)
-        html = (tmp / "cdc_report.html").read_text()
-        tag = '<script id="network-data" type="application/json">'
-        if html.count(tag) != 1:
-            raise ValueError("Expected one embedded FF network")
-        network = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
+        if network_json:
+            network = json.loads((tmp / "cdc_network.json").read_text())
+        else:
+            html = (tmp / "cdc_report.html").read_text()
+            tag = '<script id="network-data" type="application/json">'
+            if html.count(tag) != 1:
+                raise ValueError("Expected one embedded FF network")
+            network = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return score(None if graph_only else json.loads((tmp / "cdc_report.json").read_text()), network)
 
 
@@ -153,10 +161,11 @@ if __name__ == "__main__":
     parser.add_argument("--checkout", type=Path, default=HERE.parent / ".ot-src")
     parser.add_argument("--svlens", default="svlens")
     parser.add_argument("--graph-only", action="store_true", help="Use the ordinary CDC graph without RDC text")
+    parser.add_argument("--network-json", action="store_true", help="Read the standalone CDC graph")
     parser.add_argument("--strict", action="store_true", help="Fail if a pin is missing or extra")
     args = parser.parse_args()
     try:
-        result = compare(args.checkout, args.svlens, graph_only=args.graph_only)
+        result = compare(args.checkout, args.svlens, graph_only=args.graph_only, network_json=args.network_json)
     except (OSError, ValueError, LookupError, TypeError, subprocess.SubprocessError) as error:
         parser.error(str(error))
     print(json.dumps(result))

@@ -17,6 +17,10 @@ exit count stops the run. Only completed analyses are suitable for comparison.
 The original 424 alert labels stay in `datasets`. The additional cases
 use `--format all` and appear under `routes`, with separate counts for
 the JSON alerts and the directed graph embedded in the HTML report.
+For builds with a standalone graph, add `--network-json` to either command.
+This runs the route cases with `--format json --network-json` and reads
+`cdc_network.json` alongside `cdc_report.json`. Both inputs are required.
+The score schema and reference population are the same for both exports.
 
 ## Reference
 

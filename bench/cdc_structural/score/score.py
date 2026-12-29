@@ -170,7 +170,8 @@ def add(result, case, labels, rows):
 def analyze(binary, rtl, options, graph=False):
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, "top.sv").write_text(rtl)
-        fmt = "all" if graph else "json"
+        standalone = "--network-json" in options
+        fmt = "all" if graph and not standalone else "json"
         cmd = [binary, "cdc", "--top", "top", "top.sv", "--strict", "--format", fmt, "-o", ".", "-q", *options]
         run = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=30, check=False)
         report = Path(tmp, "cdc_report.json")
@@ -183,7 +184,8 @@ def analyze(binary, rtl, options, graph=False):
         if not isinstance(data["crossings"], list):
             raise TypeError("expected a list of crossings")
         if graph:
-            return data["crossings"], route_pairs.Network(Path(tmp, "cdc_report.html"))
+            path = Path(tmp, "cdc_network.json" if standalone else "cdc_report.html")
+            return data["crossings"], route_pairs.Network(path)
         return data["crossings"]
 
 
@@ -197,6 +199,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("svlens", type=Path)
     parser.add_argument("--extended-checks", action="store_true")
+    parser.add_argument("--network-json", action="store_true", help="Read the standalone graph for route cases")
     parser.add_argument("--json", type=Path, help="write JSON here instead of stdout")
     args = parser.parse_args()
     binary = args.svlens.resolve(strict=True)
@@ -219,6 +222,8 @@ def main():
               len(data["wrong_rule"]), len(data["omitted"]), file=summary)
     routes = defaultdict(route_empty)
     options = ["--extended-checks"] if args.extended_checks else []
+    if args.network_json:
+        options.append("--network-json")
     for case in route_pairs.cases():
         if (case.family, case.name) in seen:
             raise ValueError(f"Repeated design {case.family}/{case.name}")

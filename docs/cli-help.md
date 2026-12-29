@@ -551,6 +551,9 @@ stopped** to see where expansion stopped. For an argument order conflict,
 click **Shared write** to compare the caller and the function that writes
 the shared signal. Evaluate the arguments in separate
 blocking assignments in the intended order before calling the task.
+For a **Local value unknown** notice, click **Local value** to find a
+read or a conditional update that needs a previous value. Check every
+read slice and every branch, including the path that skips the update.
 For an expansion limit, inspect the reported call depth or work budget.
 
 When branches reach the same FF, use the route selector next to

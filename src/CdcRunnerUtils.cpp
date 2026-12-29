@@ -1023,6 +1023,14 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         row.dest_signal = "task expansion";
         row.relationship = "not_applicable";
         row.task_limit = std::make_shared<sv_cdccheck::TaskLimit>(stop);
+        if (stop.kind == "local_value") {
+            row.dest_signal = stop.signal;
+            row.rationale = "Could not establish the previous value of every required bit of " + stop.signal +
+                            ". Register writes and crossings through this call may be missing.";
+            row.recommendation = "[Setup_task] Check for unwritten slices or a skipped assignment. Assign every used "
+                                 "bit on all paths before reading it. Use explicit state if the value must persist.";
+            continue;
+        }
         if (stop.kind == "argument_order") {
             row.dest_signal = stop.signal;
             row.rationale = "Task arguments share " + stop.signal +

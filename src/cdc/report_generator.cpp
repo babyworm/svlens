@@ -1970,7 +1970,7 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
 
         if (const auto& stop = c.task_limit) {
             out << ", \"task_limit\": {\"kind\": \"" << jsonEscape(stop->kind) << "\"";
-            if (stop->kind == "argument_order")
+            if (!stop->signal.empty())
                 out << ", \"signal\": \"" << jsonEscape(stop->signal) << "\"";
             else
                 out << ", \"limit\": " << stop->limit;

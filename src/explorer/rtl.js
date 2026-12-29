@@ -68,7 +68,7 @@ function rtlTab(state, tab, box) {
   }
   group(a,'source',f?.task_limit ? 'Caller' : drivers.length ? 'Driver A' : b?'Source':'Signal');
   if (drivers.length>1) group(a,'dest','Driver B');
-  else if (!drivers.length) group(b,'dest',taskSignal(f) ? 'Shared write' : f?.task_limit ? 'Task body':'Destination');
+  else if (!drivers.length) group(b,'dest',taskSignal(f) ? taskStopLabel(f) : f?.task_limit ? 'Task body':'Destination');
   if (!groups.length) return;
   const rtlButton = tab('RTL',()=>{
     const panels = add(box,'div',null,'nx-rtl');

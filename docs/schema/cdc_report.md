@@ -246,8 +246,12 @@ unresolved; a selected bit does not establish timing or mode safety.
   that could not be expanded. For `kind: "argument_order"`, `signal` names
   the shared state that one argument writes and another reads or writes.
   `dest` names that signal and `dest_*` locates a write in the function.
-  The analysis cannot choose a unique sampling order. This object has
-  no numeric limit. Budget failures include a numeric `limit` and one
+  The analysis cannot choose a unique sampling order.
+  For `kind: "local_value"`, `signal` and `dest` identify the local whose
+  required bits do not all have a known prior assignment. The destination
+  location points to the read or to an update that implicitly keeps the
+  previous value on its untaken branch. Both signal-based notices omit
+  `limit`. Budget failures include a numeric `limit` and one
   of these kinds, `call_depth` (8 nested calls),
   `forwarding` (128 pure forwarding calls per expansion), `statements` (128
   including blocks), `expression_depth` (8 levels) and `expressions`

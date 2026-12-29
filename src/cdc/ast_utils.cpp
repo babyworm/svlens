@@ -1842,18 +1842,15 @@ struct TaskExpansion {
     size_t limit = 0;
 
     slang::SourceLocation stopped_at;
-    const slang::ast::ValueSymbol* conflict = nullptr;
+    const slang::ast::ValueSymbol* stopped_signal = nullptr;
 
-    std::nullptr_t unordered(const slang::ast::ValueSymbol& signal, slang::SourceLocation site) {
-        conflict = &signal;
-        return stop("argument_order", 0, site);
-    }
-
-    std::nullptr_t stop(const char* reason, size_t maximum, slang::SourceLocation site) {
+    std::nullptr_t stop(const char* reason, size_t maximum, slang::SourceLocation site,
+                        const slang::ast::ValueSymbol* signal = nullptr) {
         if (!kind) {
             kind = reason;
             limit = maximum;
             stopped_at = site;
+            stopped_signal = signal;
         }
         return nullptr;
     }
@@ -2310,7 +2307,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             else if (parent)
                 parent->try_emplace(signal);
         }
-        return conflict ? expansion.unordered(*conflict, site) : result;
+        return conflict ? expansion.stop("argument_order", 0, site, conflict) : result;
     };
     auto bind = [&](auto&& self, const Expression& e, unsigned depth, bool underlying = false,
                     bool allowWrites = false) -> Expression* {
@@ -2374,8 +2371,11 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         if (ref) {
             if (current && instanceSignal(ref->symbol))
                 current->try_emplace(&ref->symbol);
-            if (const auto it = locals.find(&ref->symbol); it != locals.end())
+            if (const auto it = locals.find(&ref->symbol); it != locals.end()) {
+                if (!it->second.value)
+                    return expansion.stop("local_value", 0, e.sourceRange.start(), &ref->symbol);
                 return reuse(it->second, e);
+            }
             for (size_t i = 0; i < formals.size(); ++i)
                 if (&ref->symbol == formals[i] && args[i]->type->isEquivalent(*e.type)) {
                     ++uses;
@@ -2580,7 +2580,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     conflict = &ref;
             }));
             if (conflict)
-                return expansion.unordered(conflict->symbol, *siblings.at(&conflict->symbol));
+                return expansion.stop("argument_order", 0, *siblings.at(&conflict->symbol), &conflict->symbol);
         }
     }
 
@@ -2819,7 +2819,8 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
         if (!destination && !result && expansion.kind)
             g_subroutine_cache->task_limits.push_back(
                 {entry->getHierarchicalPath(), expansion.kind, expansion.limit, expr.sourceRange.start(),
-                 expansion.stopped_at, expansion.conflict ? expansion.conflict->getHierarchicalPath() : ""});
+                 expansion.stopped_at,
+                 expansion.stopped_signal ? expansion.stopped_signal->getHierarchicalPath() : ""});
     }
     return result;
 }

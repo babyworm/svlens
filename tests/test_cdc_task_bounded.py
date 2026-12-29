@@ -17,6 +17,8 @@ from bench.cdc_structural.tasks.bindings.actuals.designs import order_probe
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
     cases as boundary,
 )
+from bench.cdc_structural.tasks.bindings.boundaries.check_labels import undriven
+from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
 from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
 from bench.cdc_structural.tasks.bindings.predecessors import (
@@ -44,6 +46,27 @@ class BoundedTasks(unittest.TestCase):
                         route, = paths
                         self.assertEqual(route["role"], "data", pair)
                         self.assertTrue(route["path"], pair)
+
+    def test_local_value_gaps_identify_the_call_and_the_first_missing_input(self):
+        for rtl, token in (
+            (undriven().rtl, "v[1]"),
+            (Task("logic [2:0] v; logic [2:0] w; v[2] = r; v[0] = l; w = v; q <= w[1];").render(), "v; q"),
+            (Task("logic v; if (l) v = r; q <= v;").render(), "v = r"),
+        ):
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(token=token, options=options):
+                    rows, net = analyze(BIN, rtl, options, graph=True)
+                    self.assertFalse(net.edges)
+                    row, = rows
+                    self.assertEqual((row["rule"], row["category"]), ("Setup_task", "INFO"))
+                    self.assertEqual(row["task_limit"], {"kind": "local_value", "signal": "top.receive.v"})
+                    self.assertEqual((row["source"], row["dest"]), ("top.receive", "top.receive.v"))
+                    self.assertIn("receive(p, t)", rtl.splitlines()[row["source_line"] - 1])
+                    line = rtl.splitlines()[row["dest_line"] - 1]
+                    self.assertTrue(line[row["dest_column"] - 1:].startswith(token), line)
+                    self.assertIn("top.receive.v", row["rationale"])
+                    self.assertIn("crossings", row["rationale"])
+                    self.assertIn("every", row["recommendation"])
 
     def test_conflicting_arguments_do_not_pick_a_schedule(self):
         for rtl in [order_probe(), *(item.rtl for item in effects.order_probes())]:

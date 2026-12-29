@@ -2239,7 +2239,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             conv &&
             (conv->isImplicit() || (conv->conversionKind == ConversionKind::Explicit && e.type->isSimpleBitVector() &&
                                     conv->operand().type->isSimpleBitVector()))) {
-            if (auto* operand = self(self, conv->operand(), depth + 1)) {
+            if (auto* operand = self(self, conv->operand(), depth + 1, false, allowWrites)) {
                 if (operand == &conv->operand())
                     return const_cast<Expression*>(&e);
                 return nodes.emplace<ConversionExpression>(*e.type, conv->conversionKind, *operand, e.sourceRange);
@@ -2249,7 +2249,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             cast && cast->isSystemCall() && cast->arguments().size() == 1 &&
             (cast->getSubroutineName() == "$signed" || cast->getSubroutineName() == "$unsigned")) {
             // Preserve the sign change until the enclosing width conversion.
-            if (auto* value = self(self, *cast->arguments()[0], depth + 1);
+            if (auto* value = self(self, *cast->arguments()[0], depth + 1, false, allowWrites);
                 value && value->type->isIntegral() && value->type->getBitWidth() == e.type->getBitWidth())
                 return nodes.emplace<ConversionExpression>(*e.type, ConversionKind::Explicit, *value, e.sourceRange);
             return nullptr;

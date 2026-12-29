@@ -16,6 +16,7 @@
 #include "TestHelpersCdc.h"
 #include "sv-cdccheck/ast_utils.h"
 
+#include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/InstanceSymbols.h"
@@ -510,6 +511,7 @@ TEST_CASE("taskRegisterWrites: a function argument must be evaluated once before
             always @(posedge clk) unused(step(d));
             always @(posedge clk) guarded($unsigned(step(d)));
             always @(posedge clk) fanout(step(d));
+            always @(posedge clk) twice(d ? step(d) : d);
         endmodule
     )";
     auto compiled = testutils::cdc::compileInlineSV(source, "task_once");
@@ -520,11 +522,33 @@ TEST_CASE("taskRegisterWrites: a function argument must be evaluated once before
             const auto& stmt = block.getBody().as<TimedStatement>().stmt;
             const auto& call = stmt.as<ExpressionStatement>().expr.as<CallExpression>();
             CAPTURE(call.getSubroutineName());
-            CHECK((sv_cdccheck::taskRegisterWrites(call) != nullptr) == (call.getSubroutineName() == "once"));
+            const auto* body = sv_cdccheck::taskRegisterWrites(call);
+            if (call.arguments()[0]->kind == ExpressionKind::ConditionalOp) {
+                CHECK_FALSE(body);
+                ++checked;
+                continue;
+            }
+            REQUIRE(body);
+            std::vector<const AssignmentExpression*> writes;
+            collectAssignmentExprs(*body, writes);
+            REQUIRE(writes.size() == (call.getSubroutineName() == "fanout" ? 3 : 2));
+            const auto* commit = writes.back();
+            CHECK_FALSE(commit->isNonBlocking());
+            CHECK(sv_cdccheck::extractSignalName(commit->left()) == "state");
+            CHECK(sv_cdccheck::extractSignalName(commit->right()) == "d");
+            for (const auto* write : writes)
+                if (write != commit)
+                    CHECK(write->isNonBlocking());
+            // The task can use the result zero or many times. No reference
+            // may evaluate step a second time, even after short circuiting.
+            size_t calls = 0;
+            body->visit(makeVisitor([&](auto&, const CallExpression&) { ++calls; }));
+            CHECK(calls == 0);
+            CHECK_FALSE(sv_cdccheck::taskRegisterCopy(call));
             ++checked;
         }
     }
-    CHECK(checked == 6);
+    CHECK(checked == 7);
 }
 
 TEST_CASE("taskRegisterWrites: local copies bind each call in statement order", "[cdc][ast_utils][subroutine]") {
@@ -588,7 +612,8 @@ TEST_CASE("taskRegisterWrites: local copies bind each call in statement order", 
     CHECK(checked == 5);
 }
 
-TEST_CASE("taskRegisterWrites: nested calls share limits and bind only pure inputs", "[cdc][ast_utils][subroutine]") {
+TEST_CASE("taskRegisterWrites: nested tasks share limits and keep effects at the outer call site",
+          "[cdc][ast_utils][subroutine]") {
     using namespace slang::ast;
     std::string source = R"(
         module dut(input logic clk, d, aux, output logic q);
@@ -659,7 +684,17 @@ TEST_CASE("taskRegisterWrites: nested calls share limits and bind only pure inpu
             CAPTURE(name);
             const auto* body = sv_cdccheck::taskRegisterWrites(call);
             CHECK(body == sv_cdccheck::taskRegisterWrites(call));
-            if (name == "fold4") {
+            if (name == "outer_effect") {
+                REQUIRE(body);
+                std::vector<const AssignmentExpression*> writes;
+                collectAssignmentExprs(*body, writes);
+                REQUIRE(writes.size() == 2);
+                CHECK(writes[0]->isNonBlocking());
+                CHECK_FALSE(writes[1]->isNonBlocking());
+                CHECK(sv_cdccheck::extractSignalName(writes[0]->left()) == "q");
+                CHECK(sv_cdccheck::extractSignalName(writes[1]->left()) == "state");
+                CHECK(&writes[0]->right() == &writes[1]->right());
+            } else if (name == "fold4") {
                 CHECK(body);
             } else if (name == "hop7" || name == "hop8" || name == "many42" || name == "swapped") {
                 REQUIRE(body);

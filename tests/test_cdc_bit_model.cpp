@@ -2223,6 +2223,42 @@ TEST_CASE("BitModel: the bit that a register copies", "[cdc][bit_model]") {
           std::vector{1, 2, 0, 2, 1, -1, -1, -2});
 }
 
+TEST_CASE("BitModel: an ordered function updates the state seen by the next reader", "[cdc][bit_model]") {
+    const Design design(R"(
+        module top(input logic [1:0] d);
+            logic hidden, from_g, called_hidden, old, current;
+            function automatic logic g(logic x); hidden = x; return x; endfunction
+            function automatic logic f3(logic x); return hidden ^ x; endfunction
+            function automatic logic swap(logic x); swap = hidden; hidden = x; endfunction
+            always_comb begin
+                hidden = 1'b0;
+                from_g = g(d[0]);
+                called_hidden = f3(d[0]);
+                old = swap(d[1]);
+                current = f3(d[0]);
+            end
+        endmodule)");
+    BitModel model(*design.result.compilation);
+    const auto a = model.value(design["from_g"])[0];
+    const auto b = model.value(design["called_hidden"])[0];
+    const auto old = model.value(design["old"])[0];
+    const auto current = model.value(design["current"])[0];
+    const auto saved = model.value(design["hidden"])[0];
+    const auto* d = &design["d"];
+    for (bool x : {false, true}) {
+        for (bool y : {false, true}) {
+            CAPTURE(x, y);
+            const auto values = valuesOf(model.graph, {{{d, 0}, x}, {{d, 1}, y}});
+            auto read = [&](Bit bit) { return int(values[bit >> 1]) ^ int(bit & 1); };
+            CHECK(read(a) == x);
+            CHECK(read(b) == 0);
+            CHECK(read(old) == x);
+            CHECK(read(current) == (x ^ y));
+            CHECK(read(saved) == y);
+        }
+    }
+}
+
 TEST_CASE("BitModel: what is not modelled can take any value", "[cdc][bit_model]") {
     const Design design(R"(
         primitive udp (output o, input a, b); table 0 0 : 0; 1 1 : 1; endtable endprimitive
@@ -2290,7 +2326,8 @@ TEST_CASE("BitModel: what is not modelled can take any value", "[cdc][bit_model]
             always @(d[0] iff en) gated = d[0];
             task set(input logic x); tasked <= x; endtask
             always_ff @(posedge clk) set(d[0]);
-            function automatic logic g(logic x); hidden = x; return x; endfunction
+            // A conditional effect needs a path-sensitive caller state.
+            function automatic logic g(logic x); if (en) hidden = x; return x; endfunction
             logic from_g; always_comb begin hidden = 1'b0; from_g = g(d[0]); end
             logic [3:0] count; always_ff @(posedge clk) stepped <= count++ == 4'd3;
             always_ff @(posedge clk) begin mixed = d[0]; if (en) mixed <= d[1]; end

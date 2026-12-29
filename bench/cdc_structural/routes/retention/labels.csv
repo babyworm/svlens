@@ -1,0 +1,5 @@
+name,mode_status_sel_offsets,enable_offsets
+pins,k,k
+ascending,46-k,46-k
+crossed,46-k,k
+shared,k,all_from_zero

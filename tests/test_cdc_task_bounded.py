@@ -10,6 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench.cdc_structural.score.route_pairs import observe
 from bench.cdc_structural.score.score import analyze
 from bench.cdc_structural.tasks.bindings.actuals.check_labels import cases as actuals
+from bench.cdc_structural.tasks.bindings.actuals.check_labels import (
+    controls as actual_controls,
+)
+from bench.cdc_structural.tasks.bindings.actuals.designs import order_probe
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
     cases as boundary,
 )
@@ -21,12 +25,8 @@ from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
 class BoundedTasks(unittest.TestCase):
     def test_ordered_effects_keep_the_input_snapshot_and_update_the_caller(self):
-        for case in chain(effects.cases(), effects.controls()):
-            if case.name not in ("captured_plain", "captured_explicit", "captured_hidden_read", "read_sandwich",
-                                 "late_caller_write", "two_exchanges", "nested_read_first", "nested_write_first",
-                                 "exchange_pt", "exchange_tp", "exchange_alias", "reverse_exchanges",
-                                 "read_live_wire", "write_before_receive", "keep_first_schedule",
-                                 "read_only_nested_sites", "reuse_first_read", "ignored_pure_call"):
+        for case in chain(effects.cases(), effects.controls(), actual_controls()):
+            if case.name == "task_twice_plain":
                 continue
             expected = {("top." + src, "top." + dst) for dst, inputs in case.pin_roles.items()
                         for src, role in inputs.items() if role != "absent"}
@@ -43,6 +43,14 @@ class BoundedTasks(unittest.TestCase):
                         route, = paths
                         self.assertEqual(route["role"], "data", pair)
                         self.assertTrue(route["path"], pair)
+
+    def test_conflicting_arguments_do_not_pick_a_schedule(self):
+        for rtl in [order_probe(), *(item.rtl for item in effects.order_probes())]:
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(rtl=rtl, options=options):
+                    rows, net = analyze(BIN, rtl, options, graph=True)
+                    self.assertFalse([r for r in rows if r["dest"] in ("top.q", "top.snapshot")])
+                    self.assertFalse([pair for pair in observe(net) if pair[1] in ("top.q", "top.snapshot")])
 
     def test_crossings_and_graph_keep_the_sampled_source(self):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),

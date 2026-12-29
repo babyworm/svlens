@@ -1268,20 +1268,6 @@ const slang::ast::SubroutineSymbol* localAutomaticTask(const slang::ast::CallExp
     return localAutomaticRoutine(call, slang::ast::SubroutineKind::Task);
 }
 
-// Inspect the whole body. A summary of just the returned value could
-// conceal a write to the caller, even if the result itself is constant.
-const slang::ast::Expression* directReturn(const slang::ast::Statement& stmt, const slang::ast::SubroutineSymbol& fn) {
-    using namespace slang::ast;
-    if (const auto* ret = stmt.as_if<ReturnStatement>())
-        return ret->expr;
-    const auto* effect = stmt.as_if<ExpressionStatement>();
-    const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
-    if (!write || write->isCompound() || write->isNonBlocking() || write->timingControl ||
-        namedSignal(write->left()) != fn.returnValVar)
-        return nullptr;
-    return &write->right();
-}
-
 // The output actual is an lvalue assignment in slang. Do not skip a
 // conversion or a side effect on either side of the call boundary.
 const slang::ast::NamedValueExpression* taskArgument(const slang::ast::FormalArgumentSymbol& formal,
@@ -1971,6 +1957,28 @@ bool sameTaskCopy(const slang::ast::Statement& a, const slang::ast::Statement& b
     return x && y && sameTaskSignal(x->left(), y->left()) && sameTaskSignal(x->right(), y->right());
 }
 
+// Only the final statement may return early. Keep every preceding
+// assignment, including writes made after assigning the function result.
+template <typename Visit>
+bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansion, Visit&& visit, bool last = true) {
+    using namespace slang::ast;
+    if (!expansion.remaining) {
+        expansion.stop("statements", TaskExpansion::maxStatements, stmt.sourceRange.start());
+        return false;
+    }
+    --expansion.remaining;
+    if (const auto* block = stmt.as_if<BlockStatement>())
+        return block->blockKind == StatementBlockKind::Sequential &&
+               walkFunctionBody(block->body, expansion, visit, last);
+    if (const auto* list = stmt.as_if<StatementList>()) {
+        for (size_t i = 0; i < list->list.size(); ++i)
+            if (!walkFunctionBody(*list->list[i], expansion, visit, last && i + 1 == list->list.size()))
+                return false;
+        return true;
+    }
+    return visit(stmt, last);
+}
+
 const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level,
                                         const slang::ast::NamedValueExpression* destination = nullptr) {
     using namespace slang::ast;
@@ -1996,7 +2004,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     if (args.size() != formals.size())
         return nullptr;
     std::vector<size_t> pending;
-    for (size_t i = 0; i < args.size(); ++i) {
+    for (size_t i = 0; !destination && i < args.size(); ++i) {
         // An actual is evaluated once, before the task. Never duplicate
         // side effects or move them inside a branch.
         if (!args[i] || formals[i]->direction != ArgumentDirection::In)
@@ -2108,7 +2116,31 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         expansion.expressions -= saved.children;
         return saved.value;
     };
-    auto bind = [&](auto&& self, const Expression& e, unsigned depth, bool underlying = false) -> Expression* {
+    // Argument evaluation is unordered. Allow effects in a complete call
+    // expression only when no sibling depends on the same mutable value.
+    using Accesses = std::unordered_map<const ValueSymbol*, bool>; // true if written
+    Accesses* current = nullptr;
+    auto bindActual = [&](auto&& bind, const Expression& arg, unsigned depth, Accesses& siblings,
+                          bool allowWrites) -> Expression* {
+        if (!allowWrites)
+            return bind(bind, arg, depth);
+        Accesses actual;
+        auto* parent = std::exchange(current, &actual);
+        auto* result = bind(bind, arg, depth, false, allowWrites);
+        current = parent;
+        if (!result)
+            return nullptr;
+        for (const auto& [signal, writes] : actual) {
+            const auto [prev, added] = siblings.emplace(signal, writes);
+            if (!added && (writes || prev->second))
+                return nullptr;
+            if (parent)
+                (*parent)[signal] |= writes;
+        }
+        return result;
+    };
+    auto bind = [&](auto&& self, const Expression& e, unsigned depth, bool underlying = false,
+                    bool allowWrites = false) -> Expression* {
         if (depth > TaskExpansion::maxDepth)
             return expansion.stop("expression_depth", TaskExpansion::maxDepth, e.sourceRange.start());
         if (!expansion.expressions)
@@ -2133,6 +2165,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             }
         }
         if (ref) {
+            if (current && instanceSignal(ref->symbol))
+                current->try_emplace(&ref->symbol, false);
             if (const auto it = locals.find(&ref->symbol); it != locals.end())
                 return reuse(it->second, e);
             for (size_t i = 0; i < formals.size(); ++i)
@@ -2206,27 +2240,68 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 return nullptr;
             const auto ports = callee->getArguments();
             const auto inputs = fn->arguments();
-            const auto* result = directReturn(callee->getBody(), *callee);
-            if (!result || inputs.size() != ports.size())
+            if (inputs.size() != ports.size())
                 return nullptr;
-
-            // Validate every actual, including the ones the result ignores.
-            // Evaluate in the caller's frame before installing the new bindings.
+            // Even a discarded argument can write the caller's state.
+            Accesses siblings;
             std::vector<Local> copies;
             for (size_t i = 0; i < inputs.size(); ++i) {
                 if (!inputs[i] || ports[i]->direction != ArgumentDirection::In || locals.contains(ports[i]))
                     return nullptr;
                 const auto before = expansion.expressions;
-                auto* arg = self(self, *inputs[i], depth + 1);
+                auto* arg = bindActual(self, *inputs[i], depth + 1, siblings, allowWrites);
                 if (!arg || !ports[i]->getType().isEquivalent(*arg->type))
                     return nullptr;
                 copies.push_back({arg, before - expansion.expressions - 1});
             }
-            for (size_t i = 0; i < ports.size(); ++i)
+
+            // Bind the return and every shared assignment in source order.
+            // Install the frame after evaluating the inputs, so f(f(x)) works.
+            if (!locals.try_emplace(callee->returnValVar).second)
+                return nullptr;
+            std::vector<const ValueSymbol*> frame{callee->returnValVar};
+            for (size_t i = 0; i < ports.size(); ++i) {
                 locals.emplace(ports[i], copies[i]);
-            auto* value = self(self, *result, depth + 1);
-            for (const auto* port : ports)
-                locals.erase(port);
+                frame.push_back(ports[i]);
+            }
+            const bool ok = walkFunctionBody(callee->getBody(), expansion, [&](const Statement& stmt, bool last) {
+                if (const auto* ret = stmt.as_if<ReturnStatement>()) {
+                    if (!last || !ret->expr)
+                        return false;
+                    auto* value = self(self, *ret->expr, depth + 1, false, allowWrites);
+                    locals.at(callee->returnValVar).value = value;
+                    return value != nullptr;
+                }
+                if (const auto* decl = stmt.as_if<VariableDeclStatement>()) {
+                    const auto& local = decl->symbol;
+                    if (last || local.lifetime != VariableLifetime::Automatic || !declaredIn(local, *callee) ||
+                        !local.getType().isSimpleBitVector() || local.getInitializer())
+                        return false;
+                    frame.push_back(&local);
+                    return locals.try_emplace(&local).second;
+                }
+                const auto* effect = stmt.as_if<ExpressionStatement>();
+                const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
+                if (!write || write->isNonBlocking() || write->isCompound() || write->timingControl)
+                    return false;
+                const auto* lhs = write->left().as_if<NamedValueExpression>();
+                if (!lhs || !lhs->type->isSimpleBitVector())
+                    return false;
+                const bool shared = instanceSignal(lhs->symbol);
+                if (shared ? !allowWrites : !locals.contains(&lhs->symbol))
+                    return false;
+                const auto before = expansion.expressions;
+                auto* value = self(self, write->right(), depth + 1, false, allowWrites);
+                if (!value || !lhs->type->isEquivalent(*value->type))
+                    return false;
+                if (shared && current)
+                    (*current)[&lhs->symbol] = true;
+                save(*lhs, {value, before - expansion.expressions - 1});
+                return true;
+            });
+            auto* value = ok ? locals.at(callee->returnValVar).value : nullptr;
+            for (const auto* local : frame)
+                locals.erase(local);
             return value && value->type->isEquivalent(*e.type) ? value : nullptr;
         }
         if (const auto* op = e.as_if<UnaryExpression>(); op && !OpInfo::isLValue(op->op)) {
@@ -2273,19 +2348,32 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         return nullptr;
     };
 
-    // Reuse the pure-function binder for any actual. Every call must
-    // pass, even if the task ignores its result. A lone opaque expression
-    // can retain its original evaluation point on one unconditional use.
+    // A lone opaque expression can retain its original evaluation point
+    // on one unconditional use, provided no effects have been substituted.
+    Accesses siblings;
     for (const auto i : pending) {
         const auto saved = expansion;
-        auto* value = bind(bind, *args[i], 0);
+        auto* value = bindActual(bind, *args[i], 0, siblings, !level);
         if (value && value->type->isEquivalent(formals[i]->getType()))
             locals.emplace(formals[i], Local{value, saved.expressions - expansion.expressions - 1});
-        else if (!level && !destination && args.size() == 1) {
+        else if (!level && args.size() == 1 && effects.empty()) {
             singleUse = true;
             expansion = saved;
         } else {
             return nullptr;
+        }
+    }
+    if (!effects.empty()) {
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (locals.contains(formals[i]))
+                continue;
+            bool conflict = false;
+            args[i]->visit(makeVisitor([&](auto&, const ValueExpressionBase& ref) {
+                if (auto it = siblings.find(&ref.symbol); it != siblings.end() && it->second)
+                    conflict = true;
+            }));
+            if (conflict)
+                return nullptr;
         }
     }
 
@@ -2361,7 +2449,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
-            if (destination || branch->conditions.size() != 1 || branch->conditions[0].pattern)
+            if (branch->conditions.size() != 1 || branch->conditions[0].pattern)
                 return nullptr;
             const auto* condition = bind(bind, *branch->conditions[0].expr, 0);
             const auto* yes = self(self, branch->ifTrue, true);
@@ -2376,7 +2464,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         const auto* effect = stmt.as_if<ExpressionStatement>();
         if (effect && effect->expr.kind == ExpressionKind::Call) {
-            if (singleUse || destination)
+            if (singleUse)
                 return nullptr;
             // Resolve the child's locals first, then substitute the caller's
             // arguments. Charge both passes to the same statement budget.
@@ -2396,10 +2484,9 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             // Inputs are copies. Evaluate the RHS before shadowing the
             // call-site value, even when two formals share one actual.
             const bool shared = instanceSignal(target->symbol);
-            const bool returned = destination && &target->symbol == sub->returnValVar;
-            if ((shared || returned) && (!lhs || level || singleUse || !target->type->isSimpleBitVector()))
+            if (shared && (!lhs || level || singleUse || !target->type->isSimpleBitVector()))
                 return nullptr;
-            if (!shared && !returned && !locals.contains(&target->symbol) &&
+            if (!shared && !locals.contains(&target->symbol) &&
                 (!target->type->isSimpleBitVector() ||
                  !std::ranges::any_of(formals, [&](const auto* port) { return port == &target->symbol; })))
                 return nullptr;
@@ -2418,8 +2505,6 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             }
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
-        if (destination)
-            return nullptr;
         auto* value = bind(bind, write->right(), 0);
         if (!lhs || !instanceSignal(lhs->symbol) || !value || (singleUse && uses != 1))
             return nullptr;
@@ -2428,15 +2513,16 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                                                          expr.sourceRange);
         return nodes.emplace<ExpressionStatement>(*copy, expr.sourceRange);
     };
-    const auto* body = expand(expand, sub->getBody(), false);
-    if (!body || (!destination && effects.empty()))
-        return body;
+    const Statement* body = nullptr;
     if (destination) {
-        const auto result = locals.find(sub->returnValVar);
-        if (result == locals.end() || !result->second.value ||
-            !destination->type->isEquivalent(*result->second.value->type))
+        auto* value = bind(bind, *call, 0, false, true);
+        if (!value || !destination->type->isEquivalent(*value->type))
             return nullptr;
-        save(*destination, result->second);
+        save(*destination, {value});
+    } else {
+        body = expand(expand, sub->getBody(), false);
+        if (!body || effects.empty())
+            return body;
     }
     // Bound expressions refer to the call-entry state. Commit all blocking
     // results together so first = exchange(first) can still read old first.

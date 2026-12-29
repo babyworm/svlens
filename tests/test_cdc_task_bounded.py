@@ -18,6 +18,7 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
     cases as boundary,
 )
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import undriven
+from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
 from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
@@ -33,6 +34,25 @@ from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
 
 class BoundedTasks(unittest.TestCase):
+    def check_branch_cases(self, family):
+        for case in branches.cases(family):
+            expected = {("top." + src, "top." + dst): role for dst, inputs in case.pin_roles.items()
+                        for src, role in inputs.items() if role != "absent"}
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=case.name, args=args):
+                    rows, net = analyze(BIN, case.rtl, (*args, "--network-json"), graph=True)
+                    self.assertCountEqual([(r["source"], r["dest"], r["rule"], r["category"]) for r in rows],
+                                          [(*key, "Ac_cdc01", "VIOLATION") for key in expected])
+                    found = observe(net)
+                    self.assertEqual(set(found), set(expected))
+                    for pair, routes in found.items():
+                        route, = routes
+                        self.assertEqual(route["role"], expected[pair], pair)
+                        self.assertTrue(route["path"] and route["lanes"] and route["complete"], pair)
+
+    def test_function_branches_preserve_both_result_inputs_and_other_arguments(self):
+        self.check_branch_cases("function_branches")
+
     def test_ordered_effects_keep_the_input_snapshot_and_update_the_caller(self):
         for case in chain(effects.cases(), effects.controls(), actual_controls()):
             expected = {("top." + src, "top." + dst) for dst, inputs in case.pin_roles.items()

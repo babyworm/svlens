@@ -2517,12 +2517,16 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     frame.push_back(&local);
                     return locals.try_emplace(&local).second;
                 }
-                const auto* effect = stmt.as_if<ExpressionStatement>();
+                // Reuse the task's four-state if semantics. The synthesized
+                // choice binds each arm without allowing conditional effects.
+                const auto* branch = stmt.as_if<ConditionalStatement>();
+                const auto* update = branch && branch->ifFalse ? localChoice(nodes, stmt, *callee) : &stmt;
+                const auto* effect = update ? update->as_if<ExpressionStatement>() : nullptr;
                 const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
                 if (!write || write->isNonBlocking() || write->isCompound() || write->timingControl)
                     return false;
                 const auto* lhs = write->left().as_if<NamedValueExpression>();
-                if (!lhs || !lhs->type->isSimpleBitVector())
+                if (!lhs || !lhs->type->isSimpleBitVector() || (branch && references.contains(&lhs->symbol)))
                     return false;
                 if (auto alias = references.find(&lhs->symbol); alias != references.end()) {
                     if (!instanceSignal(alias->second->symbol))

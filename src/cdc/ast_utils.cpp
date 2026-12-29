@@ -2170,11 +2170,21 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     auto formals = sub->getArguments();
     if (args.size() != formals.size())
         return nullptr;
+    // A reference names a variable throughout the call. Copying its
+    // entry value would miss later writes through a different alias.
+    std::unordered_map<const ValueSymbol*, const NamedValueExpression*> references;
+    auto addReference = [&](const FormalArgumentSymbol& port, const Expression& arg) {
+        if (port.direction != ArgumentDirection::Ref || (port.flags & VariableFlags::RefStatic))
+            return false;
+        const auto* name = arg.as_if<NamedValueExpression>();
+        return name && name->type->isSimpleBitVector() && port.getType().isMatching(*name->type) &&
+               references.emplace(&port, name).second;
+    };
     std::vector<size_t> pending;
     for (size_t i = 0; !destination && i < args.size(); ++i) {
         // An actual is evaluated once, before the task. Never duplicate
         // side effects or move them inside a branch.
-        if (!args[i] || formals[i]->direction != ArgumentDirection::In)
+        if (!args[i] || (formals[i]->direction != ArgumentDirection::In && !addReference(*formals[i], *args[i])))
             return nullptr;
         bool needsBinding = false;
         args[i]->visit(makeVisitor([&](auto&, const AssignmentExpression&) { needsBinding = true; },
@@ -2197,7 +2207,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     // task that does actual work. Keep the call site for diagnostics.
     std::vector<const Expression*> forwarded;
     std::unordered_set<const SubroutineSymbol*> wrappers;
-    while (!destination && pending.empty() && expansion.remaining && args.size() <= expansion.expressions) {
+    while (!destination && references.empty() && pending.empty() && expansion.remaining &&
+           args.size() <= expansion.expressions) {
         const auto& body = sub->getBody();
         const auto* block = body.as_if<BlockStatement>();
         if (block && block->blockKind != StatementBlockKind::Sequential)
@@ -2375,6 +2386,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             }
         }
         if (ref) {
+            if (auto alias = references.find(&ref->symbol); alias != references.end())
+                return self(self, *alias->second, depth + 1);
             if (current && instanceSignal(ref->symbol))
                 current->try_emplace(&ref->symbol);
             if (const auto it = locals.find(&ref->symbol); it != locals.end()) {
@@ -2462,7 +2475,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             Accesses siblings;
             std::vector<Local> copies;
             for (size_t i = 0; i < inputs.size(); ++i) {
-                if (!inputs[i] || ports[i]->direction != ArgumentDirection::In || locals.contains(ports[i]))
+                if (!inputs[i] || locals.contains(ports[i]) ||
+                    (ports[i]->direction != ArgumentDirection::In && !addReference(*ports[i], *inputs[i])))
                     return nullptr;
                 const auto before = expansion.expressions;
                 auto* arg = bindActual(self, *inputs[i], depth + 1, siblings, allowWrites);
@@ -2501,7 +2515,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 if (!write || write->isNonBlocking() || write->isCompound() || write->timingControl)
                     return false;
                 const auto* lhs = write->left().as_if<NamedValueExpression>();
-                if (!lhs || !lhs->type->isSimpleBitVector())
+                if (!lhs || !lhs->type->isSimpleBitVector() || references.contains(&lhs->symbol))
                     return false;
                 const bool shared = instanceSignal(lhs->symbol);
                 if (shared ? !allowWrites : !locals.contains(&lhs->symbol))
@@ -2516,8 +2530,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 return true;
             });
             auto* value = ok ? locals.at(callee->returnValVar).value : nullptr;
-            for (const auto* local : frame)
+            for (const auto* local : frame) {
                 locals.erase(local);
+                references.erase(local);
+            }
             return value && value->type->isEquivalent(*e.type) ? value : nullptr;
         }
         if (const auto* op = e.as_if<UnaryExpression>(); op && !OpInfo::isLValue(op->op)) {
@@ -2727,6 +2743,11 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             const auto* target = lhs ? lhs : packedTaskBase(write->left());
             if (guarded || !target || (!lhs && write->isCompound()))
                 return nullptr;
+            if (const auto alias = references.find(&target->symbol); alias != references.end()) {
+                if (!lhs || !instanceSignal(alias->second->symbol))
+                    return nullptr;
+                lhs = target = alias->second;
+            }
             // Inputs are copies. Evaluate the RHS before shadowing the
             // call-site value, even when two formals share one actual.
             const bool shared = instanceSignal(target->symbol);

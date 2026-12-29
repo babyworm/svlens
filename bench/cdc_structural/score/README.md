@@ -106,7 +106,7 @@ cases as misses when only a coverage notice is available.
 
 [route_pairs.py](route_pairs.py) expands fixed inputs before reading any
 report. To reproduce the labels, run the following from the repository
-root with Yosys, its Slang plugin and Icarus Verilog on PATH.
+root with Yosys, its Slang plugin, Icarus Verilog and Verilator on PATH.
 
 ```sh
 d=bench/cdc_structural
@@ -125,6 +125,7 @@ python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/effects/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/predecessors/check_labels.py" --sat
+python3 -B "$d/tasks/bindings/references/check_labels.py" --sat
 ```
 
 * [Enable](../routes/enable/README.md) checks the crossing from `src`

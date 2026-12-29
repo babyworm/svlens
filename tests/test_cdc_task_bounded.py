@@ -24,6 +24,7 @@ from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
 from bench.cdc_structural.tasks.bindings.predecessors import (
     check_labels as predecessors,
 )
+from bench.cdc_structural.tasks.bindings.references import check_labels as references
 from bench.cdc_structural.tasks.bindings.temporaries.check_labels import (
     cases as temporary_cases,
 )
@@ -111,6 +112,7 @@ class BoundedTasks(unittest.TestCase):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),
                           bindings("packing"), bindings("casts"), bindings("functions"), boundary("aliases"), actuals(),
                           predecessors.cases(), predecessors.controls(), bindings("locals"), boundary("case_keys"),
+                          references.cases(), references.controls(),
                           (c for c in boundary("selectors") if c.name != "complementary_if"),
                           boundary("slices"), (c for c in boundary("lanes") if c.name != "xor_lane")):
             if case.limit:

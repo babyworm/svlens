@@ -31,6 +31,7 @@ const std::unordered_set<std::string>& cdcValueOptions() {
                                                              "--data-hold-vcd",
                                                              "--data-hold-direct",
                                                              "--data-hold-extra-steps",
+                                                             "--data-hold-max-steps",
                                                              "--data-hold-depth",
                                                              "--data-hold-bdd-nodes",
                                                              "--emit-sva"};
@@ -115,6 +116,8 @@ void cdccli::printCdcUsage() {
         "  --cdc-config <file>     YAML config with sync_cells / glitch_free_mux_cells lists\n"
         "  --data-hold-extra-steps <n>\n"
         "                          Share an extra pass across budget-limited data-hold checks\n"
+        "  --data-hold-max-steps <n>\n"
+        "                          Cap steps per data-hold or delivery attempt (default 16777216)\n"
         "  --data-hold-depth <n>   Limit data-hold reachability rounds (default 4096)\n"
         "  --data-hold-bdd-nodes <n>\n"
         "                          Limit nodes per large data-hold decision diagram (default 1048576)\n"
@@ -254,8 +257,9 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             } else if (name == "--cdc-config") {
                 opts.cdcConfigFile = value;
             } else if (name == "--data-hold-extra-steps" || name == "--data-hold-depth" ||
-                       name == "--data-hold-bdd-nodes") {
+                       name == "--data-hold-max-steps" || name == "--data-hold-bdd-nodes") {
                 int& limit = name == "--data-hold-depth"       ? opts.holdDepth
+                             : name == "--data-hold-max-steps" ? opts.holdMaxSteps
                              : name == "--data-hold-bdd-nodes" ? opts.holdBddNodes
                                                                : opts.holdExtraSteps;
                 auto error = commoncli::parseIntValue(arg, value, 1, limit);

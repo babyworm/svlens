@@ -61,14 +61,15 @@ run hold_help 0 --help
 has hold_help out "--data-hold-periodic"
 has hold_help out "noncoincident, continuously running clocks"
 has hold_help out "diagnostic only"
-for suffix in depth bdd-nodes extra-steps vcd; do
+for suffix in depth bdd-nodes extra-steps max-steps vcd; do
     has hold_help out "--data-hold-$suffix"
     run hold_alias_dup 255 "${TWO[@]}" --hold-"$suffix" 1 --data-hold-"$suffix"=2
     has hold_alias_dup err "--data-hold-$suffix given more than once"
     run hold_alias_dup 255 "${TWO[@]}" --data-hold-"$suffix" 1 --hold-"$suffix"=2
     has hold_alias_dup err "--hold-$suffix given more than once"
 done
-for flag in --data-hold-depth --data-hold-bdd-nodes --data-hold-extra-steps --hold-depth --hold-bdd-nodes; do
+for flag in --data-hold-depth --data-hold-bdd-nodes --data-hold-extra-steps --hold-depth --hold-bdd-nodes \
+    --data-hold-max-steps --hold-max-steps; do
     run hold_missing 255 "${TWO[@]}" -o "$W/o" "$flag"
     has hold_missing err "$flag requires a value"
     run hold_dup 255 "${TWO[@]}" -o "$W/o" "$flag" 1 "$flag=2"
@@ -81,11 +82,11 @@ for flag in --data-hold-depth --data-hold-bdd-nodes --data-hold-extra-steps --ho
     has hold_overflow err "$flag '2147483648' is out of range"
 done
 "$BIN" all "${TWO[@]}" -o "$W/limits_all" -q --cdc-format json --conn-format json \
-    --cdc-hold-depth 8192 --cdc-hold-bdd-nodes=2097152 --cdc-hold-extra-steps 500000000
+    --cdc-hold-depth 8192 --cdc-hold-bdd-nodes=2097152 --cdc-hold-extra-steps 500000000 --cdc-hold-max-steps 40000000
 file_has "$W/limits_all/cdc/cdc_report.json" "two_ff_sync"
 "$BIN" all "${TWO[@]}" -o "$W/data_limits_all" -q --cdc-format json --conn-format json \
     --cdc-data-hold-depth 8192 --cdc-data-hold-bdd-nodes=2097152 --cdc-data-hold-extra-steps 500000000 \
-    --cdc-data-hold-vcd "$W/data_waves" --cdc-data-hold-periodic
+    --cdc-data-hold-vcd "$W/data_waves" --cdc-data-hold-periodic --cdc-data-hold-max-steps=2147483647
 file_has "$W/data_limits_all/cdc/cdc_report.json" "two_ff_sync"
 [ -d "$W/data_waves" ] || fail "missing data-hold waveform directory"
 

@@ -28,7 +28,7 @@ class DeliverySearch {
     BitModel& model_;
     DeliveryCheck& report_;
     size_t depth_;
-    Effort effort_{MaxHoldEffort, false};
+    Effort effort_;
     Bdd bdd_;
     Bit source_, dest_, reset_;
     std::map<Bit, bool> fixed_, resets_;
@@ -582,9 +582,10 @@ class DeliverySearch {
 
 public:
     DeliverySearch(slang::ast::Compilation& compilation, const ClockDatabase& clocks, BitModel& model,
-                   DeliveryCheck& report, int depth, int nodes)
+                   DeliveryCheck& report, int depth, int nodes, int steps)
         : compilation_(compilation), clocks_(clocks), model_(model), report_(report),
-          depth_(depth ? depth : HoldQuery{}.max_depth), bdd_(effort_, nodes ? nodes : HoldQuery{}.bdd_nodes) {}
+          depth_(depth ? depth : HoldQuery{}.max_depth), effort_{steps ? steps : DefaultHoldMaxSteps, false},
+          bdd_(effort_, nodes ? nodes : HoldQuery{}.bdd_nodes) {}
 
     static DeliveryCheck::Liveness eventual() {
         return {.status = "proven",
@@ -707,7 +708,7 @@ public:
 
 void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& clocks,
                     const std::vector<DeliveryContract>& contracts, const std::string& top, int maxDepth, int nodeLimit,
-                    bool missingMode, std::vector<CrossingReport>& crossings) {
+                    int maxSteps, bool missingMode, std::vector<CrossingReport>& crossings) {
     BitModel model(compilation);
     const auto qualify = [&](std::string path) {
         std::ranges::replace(path, '/', '.');
@@ -767,10 +768,10 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
             auto contract = *check;
             if (returning) {
                 DeliveryOutcome& outcome = *check;
-                outcome = DeliverySearch(compilation, clocks, model, *check, maxDepth, nodeLimit)
+                outcome = DeliverySearch(compilation, clocks, model, *check, maxDepth, nodeLimit, maxSteps)
                               .liveness(row.source_signal, row.dest_signal);
             } else {
-                DeliverySearch(compilation, clocks, model, *check, maxDepth, nodeLimit)
+                DeliverySearch(compilation, clocks, model, *check, maxDepth, nodeLimit, maxSteps)
                     .run(row.source_signal, row.dest_signal);
             }
             if (progress && check->status == "proven") {
@@ -780,7 +781,7 @@ void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& c
                 // the independently established finite deadline violation.
                 auto& live = check->liveness.emplace();
                 try {
-                    live = DeliverySearch(compilation, clocks, model, contract, maxDepth, nodeLimit)
+                    live = DeliverySearch(compilation, clocks, model, contract, maxDepth, nodeLimit, maxSteps)
                                .liveness(row.source_signal, row.dest_signal);
                 } catch (const GiveUp& e) {
                     live.reason = e.reason;

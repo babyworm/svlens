@@ -404,23 +404,23 @@ struct Logic {
 
 } // namespace
 
-HoldRetryPlan holdRetryEffort(size_t total, size_t pending) {
+HoldRetryPlan holdRetryEffort(size_t total, size_t pending, size_t maxSteps) {
     if (!pending || pending >= total)
         return {};
     const size_t previous = TotalEffort / total;
-    const size_t next = std::min(MaxHoldEffort, TotalEffort / pending);
+    const size_t next = std::min(maxSteps, TotalEffort / pending);
     if (next <= previous)
         return {};
     // Reserve half only if the first retry can still double the original
     // share. Equal halves prevent rounding from triggering an identical pass.
     const size_t half = TotalEffort / 2 / pending;
-    if (next < MaxHoldEffort && half && half >= 2 * previous)
+    if (next < maxSteps && half && half >= 2 * previous)
         return {half, TotalEffort / 2};
     return {next, 0};
 }
 
-size_t holdExtraEffort(size_t extraSteps, size_t pending, size_t previous) {
-    const auto next = pending ? std::min(MaxHoldEffort, extraSteps / pending) : 0;
+size_t holdExtraEffort(size_t extraSteps, size_t pending, size_t previous, size_t maxSteps) {
+    const auto next = pending ? std::min(maxSteps, extraSteps / pending) : 0;
     return next > previous ? next : 0;
 }
 
@@ -715,6 +715,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
     };
     HoldQuery query;
     query.collect_order = hold_periodic_;
+    query.max_steps = hold_max_steps_;
     query.max_depth = hold_depth_;
     query.bdd_nodes = hold_bdd_nodes_;
     std::optional<BitModel> original;
@@ -937,7 +938,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
                     auto check = logic.checkSource(source, query, answer.check);
                     // A reachable counterexample takes priority over a receiver invariant.
                     if (!check && !answer.direct_copy && !directLane &&
-                        (retry || !answer.check.step_limit || query.effort == MaxHoldEffort))
+                        (retry || !answer.check.step_limit || query.effort == hold_max_steps_))
                         check = receiverInvariant(model, query, logic.inputs);
                     if (check)
                         answer = HoldResult{.check = std::move(*check), .direct_copy = answer.direct_copy};
@@ -969,7 +970,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
     }
     // A count, not a time, so that a verdict never depends on the machine.
     if (!rows.empty())
-        query.effort = std::min(MaxHoldEffort, TotalEffort / rows.size());
+        query.effort = std::min(hold_max_steps_, TotalEffort / rows.size());
 
     const auto settle = [&](CrossingReport& row, HoldCheck check) {
         row.sync_type = SyncType::MuxSync;
@@ -1008,7 +1009,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
     for (size_t i = 0; i < rows.size() + pending.size(); ++i) {
         const bool retry = i >= rows.size();
         if (i == rows.size()) {
-            const auto plan = holdRetryEffort(rows.size(), pending.size());
+            const auto plan = holdRetryEffort(rows.size(), pending.size(), hold_max_steps_);
             retrySteps = plan.steps;
             reserve = plan.reserve;
             nextPass = i + (retrySteps ? pending.size() : 0);
@@ -1017,13 +1018,13 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
         // Any user-supplied budget is independent of the default reserve.
         if (retry && i == nextPass && reserve) {
             const auto left = rows.size() + pending.size() - i;
-            retrySteps = holdExtraEffort(reserve, left, query.effort);
+            retrySteps = holdExtraEffort(reserve, left, query.effort, hold_max_steps_);
             reserve = 0;
             if (retrySteps)
                 nextPass += left;
         }
         if (retry && i == nextPass)
-            retrySteps = holdExtraEffort(extraSteps, rows.size() + pending.size() - i, query.effort);
+            retrySteps = holdExtraEffort(extraSteps, rows.size() + pending.size() - i, query.effort, hold_max_steps_);
         auto& row = retry ? *pending[i - rows.size()].row : *rows[i];
         const bool claimed = row.hold_check.has_value();
         query.classify_direct = !claimed;
@@ -1058,7 +1059,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
             }
         } else if (named) {
             result = search(*source->second, *dest->second);
-            if (query.effort < MaxHoldEffort && result.check.status == HoldCheck::Status::Unproven &&
+            if (query.effort < hold_max_steps_ && result.check.status == HoldCheck::Status::Unproven &&
                 result.check.step_limit && !result.no_condition) {
                 pending.push_back({&row, std::move(result)});
                 continue;
@@ -1208,7 +1209,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
             hold->periodic = periodic(item, effort);
     };
     if (!rechecks.empty()) {
-        const auto share = std::min(MaxHoldEffort, TotalEffort / rechecks.size());
+        const auto share = std::min(hold_max_steps_, TotalEffort / rechecks.size());
         std::vector<const Recheck*> limited;
         for (const auto& item : rechecks) {
             recheck(item, std::max(share, item.effort));
@@ -1217,7 +1218,8 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
                 limited.push_back(&item);
         }
         for (const auto* item : limited)
-            if (const auto more = holdExtraEffort(TotalEffort, limited.size(), std::max(share, item->effort)))
+            if (const auto more =
+                    holdExtraEffort(TotalEffort, limited.size(), std::max(share, item->effort), hold_max_steps_))
                 recheck(*item, more);
     }
 
@@ -1233,7 +1235,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
     if (rows.empty())
         return {};
     models = 0;
-    query.effort = MaxHoldEffort / rows.size();
+    query.effort = hold_max_steps_ / rows.size();
     query.classify_direct = query.diagnose_direct = query.collect_order = true;
     std::vector<std::pair<size_t, HoldCheck>> diagnostics;
     for (auto* row : rows) {

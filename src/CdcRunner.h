@@ -23,6 +23,7 @@ struct CdcCliOptions {
     std::string holdVcdDir;
     std::string holdDirect;
     int holdExtraSteps = 0;
+    int holdMaxSteps = 0;
     int holdDepth = 0; // Zero keeps the verifier default.
     int holdBddNodes = 0;
     bool holdPeriodic = false;

@@ -57,7 +57,7 @@ class Search {
 public:
     Search(BitModel& model, const HoldQuery& query, HoldInputs& inputs)
         : model_(model), g_(model.graph), query_(query), inputs_(inputs),
-          effort_{query.effort, query.effort < MaxHoldEffort} {
+          effort_{query.effort, query.effort < query.max_steps} {
         auto isEndpoint = [&](Bit bit) {
             const Bit base = bit & ~Bit(1);
             return contains(query_.payload, base) || contains(query_.capture, base);
@@ -1765,7 +1765,7 @@ private:
                     e.resource, phase_, e.limit, query_.effort, spent(), tracked_.size(), peak_rings_);
             if (e.requested)
                 out.check.step_limit = std::make_shared<HoldCheck::StepLimit>(
-                    phase_, query_.effort, query_.effort - effort_.left, e.requested, tracked_.size(), peak_rings_);
+                    phase_, query_.effort, spent(), e.requested, tracked_.size(), peak_rings_, query_.max_steps);
         }
         out.no_condition = no_condition_;
         return out;
@@ -5366,8 +5366,8 @@ private:
                 (first ? " Fanout Sensitivity stopped. " : " Initial State Reachability stopped. ") + e.reason;
             if (e.requested)
                 check.step_limit = std::make_shared<HoldCheck::StepLimit>(
-                    first ? "fanout_sensitivity" : "initial_state_reachability", query_.effort,
-                    query_.effort - effort_.left, e.requested, probe ? probe->regs.size() : 0);
+                    first ? "fanout_sensitivity" : "initial_state_reachability", query_.effort, spent(), e.requested,
+                    probe ? probe->regs.size() : 0, std::nullopt, query_.max_steps);
         }
     }
 
@@ -7387,8 +7387,8 @@ std::optional<HoldCheck> sourceInvariant(BitModel& model, const HoldQuery& query
         return completion.completionInvariant();
     } catch (const GiveUp& e) {
         if (failure && !failure->step_limit && e.requested) {
-            failure->step_limit =
-                std::make_shared<HoldCheck::StepLimit>("completion", query.effort, completion.spent(), e.requested, 0);
+            failure->step_limit = std::make_shared<HoldCheck::StepLimit>("completion", query.effort, completion.spent(),
+                                                                         e.requested, 0, std::nullopt, query.max_steps);
             failure->reason += " The completion proof also ran out of steps.";
         }
         return {};

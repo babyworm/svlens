@@ -53,6 +53,7 @@ public:
     void setRequiredStages(int n) { required_stages_ = n; }
 
     void setHoldDepth(size_t rounds) { hold_depth_ = rounds; }
+    void setHoldMaxSteps(size_t steps) { hold_max_steps_ = steps; }
     void setHoldBddNodes(size_t nodes) { hold_bdd_nodes_ = nodes; }
     void setHoldPeriodic(bool enabled) { hold_periodic_ = enabled; }
 
@@ -320,6 +321,7 @@ private:
     std::vector<std::string> detector_ids_; // crossing ids as analyze() received them, by index
     int required_stages_ = 2;
     size_t hold_depth_ = 4096;
+    size_t hold_max_steps_ = DefaultHoldMaxSteps;
     size_t hold_bdd_nodes_ = 1 << 20;
     bool hold_periodic_ = false;
     bool extended_checks_ = false;

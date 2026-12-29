@@ -18,22 +18,19 @@
 
 namespace sv_cdccheck {
 
-/// The steps of one search, a few seconds at most. All the crossings of OpenTitan and
-/// PULP that a search can decide need fewer.
-constexpr size_t MaxHoldEffort = size_t(1) << 24;
-
 struct HoldRetryPlan {
     size_t steps = 0;   // per row in the next pass
     size_t reserve = 0; // shared by the rows that still hit the limit
 };
-HoldRetryPlan holdRetryEffort(size_t total, size_t pending);
-size_t holdExtraEffort(size_t extraSteps, size_t pending, size_t previous);
+HoldRetryPlan holdRetryEffort(size_t total, size_t pending, size_t maxSteps = DefaultHoldMaxSteps);
+size_t holdExtraEffort(size_t extraSteps, size_t pending, size_t previous, size_t maxSteps = DefaultHoldMaxSteps);
 
 struct HoldQuery {
     Word payload; // the launching flop
     Word capture; // the capturing flop
     int sync_stages = 2;
-    size_t effort = MaxHoldEffort; // steps before giving up
+    size_t max_steps = DefaultHoldMaxSteps;
+    size_t effort = max_steps; // share assigned to this attempt
     /// Whether a bit of a top-level input is named or declared as a reset that is active at this level.
     std::function<bool(const slang::ast::ValueSymbol&, uint32_t, bool)> is_reset;
     /// Whether it is named as a test pin, which is inactive while the design works.

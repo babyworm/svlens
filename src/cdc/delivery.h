@@ -11,6 +11,6 @@ namespace sv_cdccheck {
 
 void reviewDelivery(slang::ast::Compilation& compilation, const ClockDatabase& clocks,
                     const std::vector<DeliveryContract>& contracts, const std::string& top, int maxDepth, int nodeLimit,
-                    bool missingMode, std::vector<CrossingReport>& crossings);
+                    int maxSteps, bool missingMode, std::vector<CrossingReport>& crossings);
 
 } // namespace sv_cdccheck

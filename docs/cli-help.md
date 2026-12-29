@@ -1176,7 +1176,7 @@ error. A search limit can leave this ordering unknown.
 The CDC data-hold check tests whether data stays stable through capture.
 Static timing analysis checks the physical hold time separately.
 The earlier `--hold-*` and `--cdc-hold-*` spellings remain aliases for
-`depth`, `bdd-nodes`, `extra-steps` and `vcd`. Use one spelling per option.
+`depth`, `bdd-nodes`, `extra-steps`, `max-steps` and `vcd`. Use one spelling per option.
 
 Choose the limit that stopped the search. These options take a positive
 integer through 2147483647. A larger allowance can cost more time and
@@ -1189,6 +1189,12 @@ memory. An exhausted search leaves the data-hold check unproven.
   diagram (BDD) may contain, including the terminal. The default is
   1048576. Word and auxiliary diagrams retain smaller local limits.
   This count does not bound the process's memory use in bytes.
+- `--data-hold-max-steps N` caps the work per search attempt, including
+  periodic checks and delivery properties. The default is 16777216.
+  A step pays for logic or state operations. A single clock edge can
+  cost many steps. Direct diagnostics split this allowance across
+  matching senders. A low cap can stop ordinary classification before
+  the direct diagnostic becomes eligible.
 
 Use [`--data-hold-vcd DIR`](schema/cdc_report.md#data-hold-waveforms)
 to save logical counterexamples. With `svlens all`, use `--cdc-data-hold-vcd`.
@@ -1201,11 +1207,17 @@ Use `svlens cdc --data-hold-extra-steps 500000000` with the usual design
 arguments for one optional pass on budget-limited data-hold checks.
 Only checks still at the step limit
 after the default passes share this allowance. Each receives the same
-number of search steps, capped at 16777216. Settled checks keep their verdicts.
+number of search steps, subject to the per-attempt cap. Settled checks keep their verdicts.
 By default, the checker can split its retry budget between two passes
 when the first half still doubles the initial per-row allowance and
 the full share would be below the cap. With `svlens all` use
-`--cdc-data-hold-extra-steps`.
+`--cdc-data-hold-extra-steps` and `--cdc-data-hold-max-steps`.
+
+Check `hold_check.step_limit` in the JSON report. When `budget` equals
+`max_steps`, a larger shared pool alone cannot increase that attempt.
+For example, `--data-hold-max-steps 33554432 --data-hold-extra-steps 536870912`
+lets up to 16 remaining rows use the larger allowance. If a retry also
+reports `resource_limit`, address that stop first.
 
 ### Synchronizer and clock-mux cells
 

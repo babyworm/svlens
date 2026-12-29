@@ -961,6 +961,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     verifier.analyze(&compilation);
     if (opts.holdDepth)
         verifier.setHoldDepth(opts.holdDepth);
+    if (opts.holdMaxSteps)
+        verifier.setHoldMaxSteps(opts.holdMaxSteps);
     if (opts.holdBddNodes)
         verifier.setHoldBddNodes(opts.holdBddNodes);
     verifier.setHoldPeriodic(opts.holdPeriodic);
@@ -1037,7 +1039,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         const bool missingMode = inputs.sdc && clockDb.clock_case_analysis.empty() &&
                                  (!inputs.sdc->case_analysis.empty() || !inputs.sdc->sgdc_case_analysis.empty());
         sv_cdccheck::reviewDelivery(compilation, clockDb, inputs.deliveries, opts.topModule, opts.holdDepth,
-                                    opts.holdBddNodes, missingMode, crossings);
+                                    opts.holdBddNodes, opts.holdMaxSteps, missingMode, crossings);
     }
 
     // Each phase numbers the records it makes or reclassifies, so a crossing

@@ -2138,8 +2138,8 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                         << ", \"peak_rings\": " << stop->peak_rings << "}";
                 if (const auto& limit = result.step_limit) {
                     out << ", \"step_limit\": {\"phase\": \"" << limit->phase << "\", \"budget\": " << limit->budget
-                        << ", \"spent\": " << limit->spent << ", \"requested\": " << limit->requested
-                        << ", \"tracked_bits\": " << limit->tracked_bits;
+                        << ", \"max_steps\": " << limit->max_steps << ", \"spent\": " << limit->spent
+                        << ", \"requested\": " << limit->requested << ", \"tracked_bits\": " << limit->tracked_bits;
                     if (limit->peak_rings)
                         out << ", \"peak_rings\": " << *limit->peak_rings;
                     out << "}";

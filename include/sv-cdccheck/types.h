@@ -539,6 +539,8 @@ struct DeclarationRecord {
     ViolationCategory original_category = ViolationCategory::Violation;
 };
 
+inline constexpr size_t DefaultHoldMaxSteps = size_t(1) << 24;
+
 // Whether the source holds a payload captured under a synchronized enable.
 struct HoldCheck {
     enum class Status { Unproven, Violated, Proven, Conditional } status = Status::Unproven;
@@ -550,6 +552,7 @@ struct HoldCheck {
         const char* phase;
         size_t budget, spent, requested, tracked_bits;
         std::optional<size_t> peak_rings = {}; // absent on auxiliary probes
+        size_t max_steps = DefaultHoldMaxSteps; // before sharing the pass budget
     };
     std::shared_ptr<const StepLimit> step_limit;
     struct ResourceLimit {

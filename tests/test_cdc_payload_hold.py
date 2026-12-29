@@ -2831,6 +2831,36 @@ endmodule
                     for part in ("transfer.phase to 1", "transfer.aux_n", "transfer.rst_n", "together"):
                         self.assertIn(part, " ".join(check["assumptions"]))
 
+    def test_max_steps_bounds_each_hold_attempt_including_optional_passes(self):
+        for ceiling in (1, 64):
+            for extra in ((), ("--data-hold-extra-steps", "2147483647")):
+                with self.subTest(ceiling=ceiling, extra=extra):
+                    _, (row,) = self.payload("run_bit", "--data-hold-max-steps", str(ceiling), *extra)
+                    check = row["hold_check"]
+                    self.assertEqual(check["status"], "unproven")
+                    self.assertFalse(check["trace"])
+                    stop = check["step_limit"]
+                    self.assertEqual(stop["budget"], ceiling)
+                    self.assertEqual(stop["max_steps"], ceiling)
+                    self.assertLessEqual(stop["spent"], ceiling)
+                    self.assertGreater(stop["spent"] + stop["requested"], ceiling)
+                    self.assertNotIn("smaller --top", check["reason"])
+        baseline = self.payload("run_bit")
+        self.assertEqual(baseline[1][0]["hold_check"]["status"], "violated")
+        for ceiling in ("16777216", "33554432", "2147483647"):
+            self.assertEqual(self.payload("run_bit", "--hold-max-steps", ceiling), baseline)
+        # The optional check runs only after ordinary classification identifies a direct copy.
+        for ceiling, direct, expected in ((1, False, "unproven"), (128, True, "unproven"), (16384, True, "violated")):
+            with self.subTest(usb=ceiling):
+                _, rows = self.crossings("usb_startup", "--sgdc", STARTUP / "open.sgdc",
+                                         "--data-hold-max-steps", str(ceiling), "--data-hold-direct",
+                                         "usb_startup.stage1", rtl=[STARTUP / "usb_startup.sv"])
+                hold, = [r["hold_check"] for r in rows if "hold_check" in r]
+                self.assertEqual(hold.get("direct_diagnostic", False), direct)
+                self.assertEqual(hold["status"], expected)
+                if expected == "unproven":
+                    self.assertEqual(hold["step_limit"]["budget"], ceiling)
+
     def test_optional_hold_effort_preserves_a_completed_check(self):
         top = "run_flush"
         extra = "--hold-extra-steps"

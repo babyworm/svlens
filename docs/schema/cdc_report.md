@@ -834,7 +834,7 @@ has the path of that port: `top.bus.tx.valid`.
     the number of transitions checked nor a physical clock duration.
   * `step_limit` is present when the next operation would exceed a data-hold
     search's work budget. The initial pass divides 67,108,864 steps equally
-    among eligible rows, up to 16,777,216 per row. The default retry has
+    among eligible rows, up to 16,777,216 per row by default. The default retry has
     another 67,108,864 steps for unresolved conditional captures that hit
     the step limit. Gated copies can retry. Unconditional captures skip
     retries. When the full retry share is below the cap and half the pool
@@ -845,8 +845,10 @@ has the path of that port: `top.bus.tx.valid`.
     pass with N steps shared equally among rows still at the step limit
     after the default passes. The eligible set is frozen before that pass.
     Rows already settled or stopped for another reason keep their results. Shares
-    that would not increase the prior limit are skipped. The per-search
-    cap stays at 16,777,216. `budget` counts steps allocated in the
+    that would not increase the prior limit are skipped. `max_steps`
+    gives the ceiling set by `--data-hold-max-steps` before sharing.
+    Raising it leaves the size of the shared pools unchanged.
+    `budget` counts steps allocated in the
     reported attempt. `spent` counts steps before the refused operation, and
     `requested` is the cost of that operation. It may exceed the remaining
     allowance even when `spent` is below `budget`. `tracked_bits` counts
@@ -1755,7 +1757,8 @@ exit code are preserved. A direct copy alone gives no protocol guarantee.
 The added `hold_check` has `direct_diagnostic: true` and its `reason`
 starts with `Direct capture diagnostic.`
 The same label appears in periodic evidence and waveform comments.
-The direct search shares a separate 16,777,216-step allowance among
+The direct search shares a separate allowance set by
+`--data-hold-max-steps` (default 16,777,216) among
 matching source words after the ordinary searches and retries. It uses
 the configured depth and BDD limits. With `--data-hold-periodic`,
 each violated direct check gets another search with the same share.
@@ -1809,7 +1812,7 @@ not verify delivery.
   the larger of its original allowance
   and an equal share of 67,108,864 steps. Rows still at the step limit
   share one further pool of that size when it increases the allowance.
-  Each attempt remains capped at 16,777,216 steps.
+  Each attempt respects `--data-hold-max-steps` (default 16,777,216).
 - `proven` applies only under the listed `assumptions`. A `violated` result
   includes `edges` and `trace` for the scheduled counterexample. Each result
   has a `reason`. The primary trace remains in `hold_check.trace`.

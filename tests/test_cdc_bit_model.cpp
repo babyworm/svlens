@@ -268,7 +268,7 @@ TEST_CASE("Payload hold: share a bounded retry among inconclusive rows", "[cdc][
     CHECK(holdRetryEffort(2000, 0).steps == 0);
     CHECK(holdRetryEffort(2000, 2000).steps == 0);
     CHECK(holdRetryEffort(3, 1).steps == 0);
-    CHECK(holdRetryEffort(2000, 1).steps == MaxHoldEffort);
+    CHECK(holdRetryEffort(2000, 1).steps == DefaultHoldMaxSteps);
     // A dense retry set still needs the full budget to gain a useful step.
     CHECK(holdRetryEffort(2000, 750).steps == total / 750);
     CHECK(holdRetryEffort(2000, 750).reserve == 0);
@@ -280,7 +280,7 @@ TEST_CASE("Payload hold: share a bounded retry among inconclusive rows", "[cdc][
     CHECK(second > first);
     CHECK(first * 137 + second * 18 <= total);
     CHECK(holdExtraEffort(reserve, 137, first) == 0);
-    CHECK(holdExtraEffort(reserve, 1, first) == MaxHoldEffort);
+    CHECK(holdExtraEffort(reserve, 1, first) == DefaultHoldMaxSteps);
 }
 
 TEST_CASE("Payload hold: extra steps are opt-in and respect both limits", "[cdc][bit_model]") {
@@ -288,8 +288,13 @@ TEST_CASE("Payload hold: extra steps are opt-in and respect both limits", "[cdc]
     CHECK(holdExtraEffort(300, 0, 100) == 0);
     CHECK(holdExtraEffort(300, 3, 100) == 0);
     CHECK(holdExtraEffort(305, 3, 100) == 101);
-    CHECK(holdExtraEffort(MaxHoldEffort * 5, 3, 100) == MaxHoldEffort);
-    CHECK(holdExtraEffort(MaxHoldEffort * 5, 3, MaxHoldEffort) == 0);
+    CHECK(holdExtraEffort(DefaultHoldMaxSteps * 5, 3, 100) == DefaultHoldMaxSteps);
+    CHECK(holdExtraEffort(DefaultHoldMaxSteps * 5, 3, DefaultHoldMaxSteps) == 0);
+    CHECK(holdRetryEffort(2000, 1, DefaultHoldMaxSteps * 2).steps == DefaultHoldMaxSteps * 2);
+    CHECK(holdRetryEffort(2000, 1, 8000).steps == 0);
+    CHECK(holdExtraEffort(DefaultHoldMaxSteps * 5, 3, DefaultHoldMaxSteps, DefaultHoldMaxSteps * 2) ==
+          DefaultHoldMaxSteps * 5 / 3);
+    CHECK(holdExtraEffort(DefaultHoldMaxSteps * 5, 1, 8, 9) == 9);
 }
 
 TEST_CASE("Payload hold: a fixed word enable is shared only within one mode", "[cdc][bit_model]") {
@@ -567,7 +572,7 @@ TEST_CASE("Payload hold: a persistent completion crosses before data is used", "
     const auto initial = stopped.step_limit;
     CHECK_FALSE(sourceInvariant(model, query, inputs, &stopped));
     CHECK(stopped.step_limit == initial);
-    query.effort = MaxHoldEffort;
+    query.effort = DefaultHoldMaxSteps;
     query.sync_stages = 3;
     CHECK_FALSE(sourceInvariant(model, query, inputs));
     query.sync_stages = 2;
@@ -820,7 +825,7 @@ TEST_CASE("Payload hold: a wide receiver must not starve sender induction", "[cd
     CHECK(proof->reset_invariant);
     CHECK(proof->reason.find("130 register bits") != std::string::npos);
     query.case_assumptions.clear();
-    query.effort = MaxHoldEffort;
+    query.effort = DefaultHoldMaxSteps;
     CHECK_FALSE(sourceInvariant(model, query, inputs));
 }
 
@@ -901,7 +906,7 @@ TEST_CASE("Payload hold: induction follows the live supports of a disabled write
     CHECK(proof->assumptions.front().find("rn_n") == std::string::npos);
 
     // A dropped predecessor must invalidate the next stage and the sender.
-    query.effort = MaxHoldEffort;
+    query.effort = DefaultHoldMaxSteps;
     query.case_assumptions.clear();
     CHECK_FALSE(sourceInvariant(model, query, inputs));
     query.case_assumptions.push_back({model.value(design["enable"])[0], false, "enable"});
@@ -1048,7 +1053,7 @@ TEST_CASE("Payload hold: startup reachability keeps a partial trace out of the v
     CHECK(stopped.step_limit->tracked_bits == 8);
     CHECK(stopped.step_limit->spent + stopped.step_limit->requested > query.effort);
 
-    query.effort = MaxHoldEffort;
+    query.effort = DefaultHoldMaxSteps;
     const auto check = searchHold(model, query, inputs).check;
     REQUIRE(check.status == HoldCheck::Status::Conditional);
     REQUIRE(check.initial_state_reachability);
@@ -1092,7 +1097,7 @@ TEST_CASE("Payload hold: split samples require a complete replay within budget",
     CHECK(stopped.step_limit->tracked_bits == 8);
     CHECK(stopped.step_limit->spent + stopped.step_limit->requested > query.effort);
 
-    query.effort = MaxHoldEffort;
+    query.effort = DefaultHoldMaxSteps;
     const auto check = searchHold(model, query, inputs).check;
     CHECK(check.status == HoldCheck::Status::Unproven);
     CHECK_FALSE(check.step_limit);

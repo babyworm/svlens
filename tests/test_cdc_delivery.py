@@ -112,6 +112,7 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.check(constraints=no_period)["status"], "unsupported")
         self.assertEqual(self.check("--data-hold-depth", "1")["status"], "unproven")
         self.assertEqual(self.check("--data-hold-bdd-nodes", "4")["status"], "unproven")
+        self.assertEqual(self.check("--data-hold-max-steps", "1")["status"], "unproven")
         free = CONTRACT.replace("periodic", "free")
         self.assertEqual(self.check(constraints=no_period, contract=free)["status"], "violated")
 

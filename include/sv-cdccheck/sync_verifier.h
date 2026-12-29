@@ -35,7 +35,8 @@ public:
     /// caller can attach them after grading, declarations and waivers.
     std::vector<std::pair<size_t, HoldCheck>> reviewPayloadHold(slang::ast::Compilation& compilation,
                                                                 bool collectWaveforms = false, size_t extraSteps = 0,
-                                                                std::string_view directDestination = {});
+                                                                std::string_view directDestination = {},
+                                                                std::string_view focusDestination = {});
 
     bool matchedAuxiliarySignal(const std::string& pattern) const { return auxiliary_patterns_.contains(pattern); }
 

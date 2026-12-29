@@ -680,7 +680,8 @@ std::vector<BitRoute> SyncVerifier::copiedBits(const FFNode& source, const FFNod
 
 std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang::ast::Compilation& compilation,
                                                                           bool collectWaveforms, size_t extraSteps,
-                                                                          std::string_view directDestination) {
+                                                                          std::string_view directDestination,
+                                                                          std::string_view focusDestination) {
     using Block = HoldQuery::Block;
     Logic logic{compilation, clock_db_};
     collectScalarCaseLevels(compilation, clock_db_, logic.scalar_levels);
@@ -1007,6 +1008,10 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
     };
     std::vector<Recheck> rechecks;
     size_t retrySteps = 0, nextPass = 0, reserve = 0;
+    auto matchesFocus = [&](const CrossingReport& row) {
+        return focusDestination.empty() || row.dest_signal == focusDestination;
+    };
+    std::shared_ptr<const HoldCheck::FocusedRetry> focused;
     for (size_t i = 0; i < rows.size() + pending.size(); ++i) {
         const bool retry = i >= rows.size();
         if (i == rows.size()) {
@@ -1024,8 +1029,17 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
             if (retrySteps)
                 nextPass += left;
         }
-        if (retry && i == nextPass)
-            retrySteps = holdExtraEffort(extraSteps, rows.size() + pending.size() - i, query.effort, hold_max_steps_);
+        if (retry && i == nextPass) {
+            // Only the optional pass is targeted. Earlier retries must
+            // retain the same allowance even at unrelated receivers.
+            auto count = rows.size() + pending.size() - i;
+            if (!focusDestination.empty())
+                count = std::ranges::count_if(std::span(pending).last(count),
+                                              [&](const Pending& p) { return matchesFocus(*p.row); });
+            retrySteps = holdExtraEffort(extraSteps, count, query.effort, hold_max_steps_);
+            if (!focusDestination.empty() && retrySteps)
+                focused = std::make_shared<HoldCheck::FocusedRetry>(query.effort, retrySteps, count);
+        }
         auto& row = retry ? *pending[i - rows.size()].row : *rows[i];
         const bool claimed = row.hold_check.has_value();
         query.classify_direct = !claimed;
@@ -1036,7 +1050,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
         HoldResult result;
         if (retry) {
             result = std::move(pending[i - rows.size()].first);
-            if (retrySteps) {
+            if (retrySteps && (i < nextPass || matchesFocus(row))) {
                 query.effort = retrySteps;
                 auto next = search(*source->second, *dest->second, true);
                 if ((reserve || extraSteps) && i < nextPass && next.check.status == HoldCheck::Status::Unproven &&
@@ -1057,6 +1071,8 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
                         std::to_string(result.check.step_limit->budget) + " steps. " + next.check.reason;
                     result.check.resource_limit = std::move(next.check.resource_limit);
                 }
+                if (focused)
+                    result.check.focused_retry = focused;
             }
         } else if (named) {
             result = search(*source->second, *dest->second);

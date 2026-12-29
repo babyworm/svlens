@@ -812,6 +812,11 @@ has the path of that port: `top.bus.tx.valid`.
     respectively for the exact bits. A scalar select is an empty string.
     The nested search skips trace replay. Check the dependent crossing
     separately for a confirmed violation and trace.
+  * `focused_retry` is present when `--data-hold-focus` actually ran
+    an extra search for this transfer. `previous_budget` and `budget`
+    count the steps allowed per attempt before and during the retry.
+    `rows` counts the checks at this destination that shared the extra
+    pass. An attempt may use fewer steps or stop on another limit.
   * `clock_replay` explains why a candidate from the free-clock search
     remains `unproven`. For `kind` equal to `internal_clock`, the search
     cannot establish when a generated or gated clock ticks. For
@@ -865,7 +870,9 @@ has the path of that port: `top.bus.tx.valid`.
     still at the step limit share the second pool. Otherwise the checker
     uses one retry pool. `--data-hold-extra-steps N` allows one further
     pass with N steps shared equally among rows still at the step limit
-    after the default passes. The eligible set is frozen before that pass.
+    after the default passes. `--data-hold-focus` limits only this last
+    pool to checks at the exact destination FF path. The eligible set is
+    frozen before that pass.
     Rows already settled or stopped for another reason keep their results. Shares
     that would not increase the prior limit are skipped. `max_steps`
     gives the ceiling set by `--data-hold-max-steps` before sharing.

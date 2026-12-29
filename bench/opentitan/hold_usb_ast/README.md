@@ -98,3 +98,41 @@ external OTP and LC initialization responses, ROM response and lack of
 independent reset requests. The timed run holds jitter enable at its
 zero reset value and assumes no USB reference pulses. It checks that
 no frame or CSR write invalidates those assumptions during operation.
+
+## Inspect the same receiver in the full design
+
+Run from the repository root with the same OpenTitan checkout. The
+released SGDC permits VBUS changes. The extra search targets FF1. All
+other receivers keep their ordinary search budgets.
+
+```sh
+b=bench/opentitan
+out=$(mktemp -d)
+python3 -B "$b/hold_release.py" --emit >"$out/released.sgdc"
+rc=0
+build-release/svlens cdc --single-unit --top top_earlgrey \
+  -F "$b/filelists/top_earlgrey.f" \
+  --declare "$b/cdc_audit/top-earlgrey-declarations.yaml" \
+  --sgdc "$out/released.sgdc" --data-hold-max-steps 268435456 \
+  --data-hold-extra-steps 2147483647 \
+  --data-hold-focus top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o \
+  --format json -q -o "$out" || rc=$?
+test "$rc" -eq 254
+python3 - "$out/cdc_report.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1]) as f:
+    for row in json.load(f)["crossings"]:
+        check = row.get("hold_check", {})
+        if "focused_retry" in check:
+            print(row["source"], row["dest"], check["status"])
+            print(check["focused_retry"], check.get("clock_replay"))
+PY
+```
+
+Exit 254 reflects findings across the design. At this revision the USB
+check remains `unproven`. The optional retry raises the per-check budget
+from 1,118,481 to 268,435,456 steps. The 28-round candidate tracks 69
+register bits, but the checker cannot replay the internal IO/4 divider
+edge. The Icarus scenarios above have their own clock and startup
+assumptions and do not resolve that candidate.

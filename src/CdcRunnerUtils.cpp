@@ -579,6 +579,10 @@ bool checkCdcOptionValues(const CdcCliOptions& opts) {
         std::cerr << "svlens cdc: error: " << commoncli::invalidChoiceError("--format", opts.format, formats) << "\n";
         return false;
     }
+    if (!opts.holdFocus.empty() && !opts.holdExtraSteps) {
+        std::cerr << "svlens cdc: error: --data-hold-focus requires --data-hold-extra-steps\n";
+        return false;
+    }
     // The parser rejects these already; this guards options built in code.
     if (opts.syncStages < 2) {
         std::cerr << "svlens cdc: error: --sync-stages requires an integer >= 2, got '" << opts.syncStages << "'\n";
@@ -971,8 +975,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     if (opts.holdBddNodes)
         verifier.setHoldBddNodes(opts.holdBddNodes);
     verifier.setHoldPeriodic(opts.holdPeriodic);
-    auto direct =
-        verifier.reviewPayloadHold(compilation, !opts.holdVcdDir.empty(), opts.holdExtraSteps, opts.holdDirect);
+    auto direct = verifier.reviewPayloadHold(compilation, !opts.holdVcdDir.empty(), opts.holdExtraSteps,
+                                             opts.holdDirect, opts.holdFocus);
     verifier.reviewFifoProtocols(compilation);
     // Bind only after the data and control checks. A reset declaration
     // must not make a crossing disappear from the connectivity graph.
@@ -1184,6 +1188,15 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
 
     // Checks above append rows without reordering them. Do this before
     // filtering, and after even the declaration/waiver guidance is final.
+    if (!opts.holdFocus.empty() && !std::ranges::any_of(crossings, [](const auto& row) {
+            return row.hold_check && row.hold_check->focused_retry;
+        })) {
+        const bool found =
+            std::ranges::any_of(crossings, [&](const auto& row) { return row.dest_signal == opts.holdFocus; });
+        std::cerr << "svlens cdc: warning: --data-hold-focus '" << opts.holdFocus << "' ran no extra search. "
+                  << (found ? "Only step-limited checks with a larger allowed step budget qualify.\n"
+                            : "Use the exact destination FF path.\n");
+    }
     if (!opts.holdDirect.empty() && direct.empty()) {
         const bool checked = std::ranges::any_of(
             crossings, [&](const auto& row) { return row.dest_signal == opts.holdDirect && row.hold_check; });

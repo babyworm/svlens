@@ -2924,6 +2924,32 @@ endmodule
                 if expected == "unproven":
                     self.assertEqual(hold["step_limit"]["budget"], ceiling)
 
+    def test_focused_retry_keeps_ordinary_results_and_attempt_cap(self):
+        rtl = """
+module focused(input logic a, b, rst_n, send, input logic [7:0] d,
+               output logic [7:0] first, second);
+    run_bit u(a, b, rst_n, send, 1'b0, d, first, );
+    run_bit v(a, b, rst_n, send, 1'b0, d, second, );
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "focused.sv")
+            path.write_text(rtl)
+            for cap in (64, 16777216):
+                common = ("--data-hold-max-steps", str(cap))
+                baseline = self.crossings("focused", *common, rtl=[*RTL, path])
+                result = self.crossings("focused", *common, "--data-hold-extra-steps", "2147483647",
+                                        "--data-hold-focus", "focused.u.data_b[0]", rtl=[*RTL, path])
+                self.assertEqual(result, baseline)
+                by_dest = {r["dest"]: r["hold_check"] for r in result[1] if "hold_check" in r}
+                self.assertEqual(set(by_dest), {"focused.u.data_b[0]", "focused.v.data_b[0]"})
+                for check in by_dest.values():
+                    if cap == 64:
+                        self.assertEqual(check["step_limit"]["budget"], cap)
+                    else:
+                        self.assertEqual(check["status"], "violated")
+                    self.assertNotIn("focused_retry", check)
+
     def test_optional_hold_effort_preserves_a_completed_check(self):
         top = "run_flush"
         extra = "--hold-extra-steps"

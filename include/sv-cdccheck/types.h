@@ -573,6 +573,10 @@ struct HoldCheck {
         SamplingClock related;
     };
     std::shared_ptr<const ClockReplay> clock_replay;
+    struct FocusedRetry {
+        size_t previous_budget, budget, rows;
+    };
+    std::shared_ptr<const FocusedRetry> focused_retry;
     struct CaptureWindow {
         std::string source_bit, receiver_bit, dest_clock;
         bool copy;

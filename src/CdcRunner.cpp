@@ -30,6 +30,7 @@ const std::unordered_set<std::string>& cdcValueOptions() {
                                                              "--data-delivery",
                                                              "--data-hold-vcd",
                                                              "--data-hold-direct",
+                                                             "--data-hold-focus",
                                                              "--data-hold-extra-steps",
                                                              "--data-hold-max-steps",
                                                              "--data-hold-depth",
@@ -116,6 +117,8 @@ void cdccli::printCdcUsage() {
         "  --cdc-config <file>     YAML config with sync_cells / glitch_free_mux_cells lists\n"
         "  --data-hold-extra-steps <n>\n"
         "                          Share an extra pass across budget-limited data-hold checks\n"
+        "  --data-hold-focus <dest>\n"
+        "                          Share extra steps only at this exact destination FF path\n"
         "  --data-hold-max-steps <n>\n"
         "                          Cap steps per data-hold or delivery attempt (default 16777216)\n"
         "  --data-hold-depth <n>   Limit data-hold reachability rounds (default 4096)\n"
@@ -269,6 +272,8 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                 opts.holdVcdDir = value;
             } else if (name == "--data-hold-direct") {
                 opts.holdDirect = value;
+            } else if (name == "--data-hold-focus") {
+                opts.holdFocus = value;
             } else if (name == "--data-delivery") {
                 opts.deliveryFile = value;
             } else if (name == "--emit-sva") {

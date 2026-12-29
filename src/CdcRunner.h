@@ -22,6 +22,7 @@ struct CdcCliOptions {
     std::string svaOutputFile; // --emit-sva: optional SVA output path
     std::string holdVcdDir;
     std::string holdDirect;
+    std::string holdFocus;
     int holdExtraSteps = 0;
     int holdMaxSteps = 0;
     int holdDepth = 0; // Zero keeps the verifier default.

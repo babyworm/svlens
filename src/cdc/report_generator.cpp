@@ -422,7 +422,7 @@ const char* holdStatusToString(HoldCheck::Status status) {
 
 // A retry can exhaust a different resource. More steps alone will not
 // change that stop, even when the earlier step limit is still recorded.
-static std::string limitAdvice(const auto& check, bool sharesExtra) {
+static std::string limitAdvice(const auto& check, std::string_view extraAdvice = {}) {
     if (const auto& stop = check.resource_limit) {
         const std::string_view kind = stop->kind;
         if (kind == "depth")
@@ -436,22 +436,33 @@ static std::string limitAdvice(const auto& check, bool sharesExtra) {
     if (const auto& step = check.step_limit) {
         if (step->budget >= step->max_steps)
             return "Raise --data-hold-max-steps for this search. Shared budgets still apply.";
-        if (sharesExtra)
-            return "Check the shared --data-hold-extra-steps budget or isolate the transfer in a smaller design.";
+        if (!extraAdvice.empty())
+            return std::string(extraAdvice);
         return "Check --data-hold-max-steps and the number of transfers sharing this diagnostic.";
     }
     return {};
 }
 
 std::string holdLimitAdvice(const HoldCheck& check) {
-    return limitAdvice(check, !check.direct_diagnostic);
+    if (check.direct_diagnostic)
+        return limitAdvice(check);
+    if (check.focused_retry)
+        return limitAdvice(check, "Check --data-hold-extra-steps and the number of checks sharing this destination.");
+    return limitAdvice(check, "Use --data-hold-extra-steps with --data-hold-focus and the exact destination FF path "
+                              "to retry this receiver.");
 }
 
 static std::string holdLimitAdvice(const HoldCheck::Periodic& check) {
-    return limitAdvice(check, false);
+    return limitAdvice(check);
 }
 
 static void writeHoldLimits(std::ostream& out, const auto& check, const char* prefix) {
+    if constexpr (requires { check.focused_retry; }) {
+        if (const auto& retry = check.focused_retry)
+            out << prefix << "Focused data-hold retry with " << retry->budget << " steps per check (previously "
+                << retry->previous_budget << "). Checks at this destination sharing extra steps: " << retry->rows
+                << ".\n";
+    }
     const auto progress = [&](std::string_view phase, size_t tracked, std::optional<size_t> peak) {
         out << " Tracked register bits: " << tracked << ".";
         if (peak) {
@@ -2230,6 +2241,9 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                     out << "}";
                 }
             };
+            if (const auto& retry = hold.focused_retry)
+                out << ", \"focused_retry\": {\"previous_budget\": " << retry->previous_budget
+                    << ", \"budget\": " << retry->budget << ", \"rows\": " << retry->rows << "}";
             if (hold.direct_diagnostic)
                 out << ", \"direct_diagnostic\": true";
             const auto writeWindow = [&](const auto& result) {

@@ -1229,6 +1229,22 @@ For example, `--data-hold-max-steps 33554432 --data-hold-extra-steps 536870912`
 lets up to 16 remaining rows use the larger allowance. If a retry also
 reports `resource_limit`, address that stop first.
 
+To spend the optional pass on one receiver, copy its complete `dest`
+from the JSON report, including any indices, and add these options.
+
+```sh
+--data-hold-focus 'top.u_rx.data_q[0]' \
+--data-hold-extra-steps 268435456 --data-hold-max-steps 268435456
+```
+
+Only the extra pass is restricted. The initial checks and default retries
+still cover every eligible crossing. Step-limited checks at this exact
+destination share the extra budget equally, with the same per-attempt cap.
+Two such checks get at most 134217728 steps each in this example. The
+checker warns if no search can run with a larger allowance. The option
+requires `--data-hold-extra-steps`. Use `--cdc-data-hold-focus` with
+`svlens all`. Direct capture and periodic diagnostics keep their own budgets.
+
 If the report gives `hold_check.clock_replay`, inspect the named FF and
 its clock pin in the Evidence tab. Check the gate enable, generated clock
 source or relationship between active edges against the RTL. Increasing

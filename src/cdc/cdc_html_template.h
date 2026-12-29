@@ -144,6 +144,10 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
   };
   window.holdLimits = (hold,includePins=true) => {
     const result = [];
+    const retry = hold?.focused_retry;
+    if (retry)
+      result.push('Focused data-hold retry with ' + retry.budget + ' steps per check (previously ' +
+        retry.previous_budget + '). Checks at this destination sharing extra steps: ' + retry.rows + '.');
     const step = hold?.step_limit, resource = hold?.resource_limit;
     const progress = stop => {
       const bits = ' Tracked register bits: ' + stop.tracked_bits + '.';

@@ -61,13 +61,18 @@ run hold_help 0 --help
 has hold_help out "--data-hold-periodic"
 has hold_help out "noncoincident, continuously running clocks"
 has hold_help out "diagnostic only"
-for suffix in depth bdd-nodes extra-steps max-steps vcd; do
+for suffix in depth bdd-nodes extra-steps max-steps focus vcd; do
     has hold_help out "--data-hold-$suffix"
     run hold_alias_dup 255 "${TWO[@]}" --hold-"$suffix" 1 --data-hold-"$suffix"=2
     has hold_alias_dup err "--data-hold-$suffix given more than once"
     run hold_alias_dup 255 "${TWO[@]}" --data-hold-"$suffix" 1 --hold-"$suffix"=2
     has hold_alias_dup err "--hold-$suffix given more than once"
 done
+run focus_without_steps 255 "${TWO[@]}" --data-hold-focus two_ff_sync.q -o "$W/invalid"
+has focus_without_steps err "--data-hold-focus requires --data-hold-extra-steps"
+run focus_miss 0 "${TWO[@]}" --data-hold-focus=two_ff_sync.typo --data-hold-extra-steps 10 -o "$W/focus"
+has focus_miss err "--data-hold-focus 'two_ff_sync.typo'"
+has focus_miss err "exact destination FF path"
 for flag in --data-hold-depth --data-hold-bdd-nodes --data-hold-extra-steps --hold-depth --hold-bdd-nodes \
     --data-hold-max-steps --hold-max-steps; do
     run hold_missing 255 "${TWO[@]}" -o "$W/o" "$flag"
@@ -86,7 +91,8 @@ done
 file_has "$W/limits_all/cdc/cdc_report.json" "two_ff_sync"
 "$BIN" all "${TWO[@]}" -o "$W/data_limits_all" -q --cdc-format json --conn-format json \
     --cdc-data-hold-depth 8192 --cdc-data-hold-bdd-nodes=2097152 --cdc-data-hold-extra-steps 500000000 \
-    --cdc-data-hold-vcd "$W/data_waves" --cdc-data-hold-periodic --cdc-data-hold-max-steps=2147483647
+    --cdc-data-hold-vcd "$W/data_waves" --cdc-data-hold-periodic --cdc-data-hold-max-steps=2147483647 \
+    --cdc-data-hold-focus=two_ff_sync.q
 file_has "$W/data_limits_all/cdc/cdc_report.json" "two_ff_sync"
 [ -d "$W/data_waves" ] || fail "missing data-hold waveform directory"
 

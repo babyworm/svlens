@@ -1,0 +1,8 @@
+name,signal,observation
+read_sandwich,second,The caller never reads the function result.
+nested_read_first,second,The nested function ignores the second input.
+nested_write_first,second,The nested function ignores the second input.
+two_exchanges,first,The first exchange changes saved but the caller never uses its result.
+reverse_exchanges,first,The first exchange changes saved but the caller never uses its result.
+unused_blocking,saved,The caller writes a blocking value with no read.
+unused_nba,saved,The caller schedules a nonblocking value with no read.

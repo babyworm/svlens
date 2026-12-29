@@ -107,3 +107,9 @@ assignment as overwritten would incorrectly select the original `r`.
 [Boundary cases](boundaries/README.md) include a further 21 designs.
 They label each pin across three synthesis stages and keep one undriven
 example separate from the 58 scored pairs.
+
+## Which values require a register?
+
+The [two-edge examples](temporaries/README.md) vary the starting state
+and follow reads through functions and independent observer clocks.
+They score retained state separately from the launch-to-receiver pairs.

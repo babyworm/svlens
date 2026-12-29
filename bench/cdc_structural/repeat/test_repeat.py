@@ -48,6 +48,42 @@ class Repeat(unittest.TestCase):
                 )
             return compare.compare(a, b)
 
+    def test_plain_json_and_embedded_graph_have_the_same_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            html, data = Path(tmp, "viewer.html"), Path(tmp, "cdc_network.json")
+            net = graph()
+            html.write_text('<script id="network-data" type="application/json">' + json.dumps(net) + "</script>")
+            data.write_text(json.dumps(net, indent=2) + "\n")
+            self.assertTrue(compare.compare(html, data)["same"])
+            net["nodes"][0]["clock"] = "changed"
+            data.write_text(json.dumps(net))
+            self.assertEqual(compare.compare(data, html)["changes"], {"endpoints": 2})
+
+    def test_extra_steps_follow_their_edge_in_bit_mapping_order(self):
+        left = graph()
+        left["bit_maps"][0].update(count=4, alternate={"kind": "aligned"},
+                                   more=[{"dest": [1, 2]}, {"dest": [2, 3]}])
+        left["more_paths"] = {"0": -2}
+        right = copy.deepcopy(left)
+        right["joins"].extend([2, 3, 1, -3])
+        right["more_paths"] = {"0": [-2, -4]}
+        self.assertTrue(self.compare(left, right)["same"])
+        right["edges"].reverse()
+        right["edge_bits"].reverse()
+        right["more_paths"] = {"1": [-4, -2]}
+        self.assertTrue(self.compare(left, right)["same"])
+        for refs in ({"1": [-2, 0]}, {"1": [-2, 3]}, {}):
+            with self.subTest(refs=refs):
+                right["more_paths"] = refs
+                self.assertEqual(self.compare(left, right)["changes"], {"more_paths": 1})
+        left.pop("more_paths")
+        right["more_paths"] = {"1": [0, 0]}
+        self.assertTrue(self.compare(left, right)["same"])
+        for refs in ({"1": [-2]}, {"1": 99}, {"0": 1}, {"2": 1}, {"1": True}, {"1": [1, False]}):
+            with self.subTest(refs=refs), self.assertRaises(ValueError):
+                right["more_paths"] = refs
+                self.compare(left, right)
+
     def test_ids_order_and_join_shape_are_incidental(self):
         left, right = graph(), graph()
         for key in ("nodes", "steps", "edge_bits", "bit_maps"):

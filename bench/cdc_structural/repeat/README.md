@@ -1,6 +1,6 @@
 # Repeatability of FF path evidence
 
-[compare.py](compare.py) checks whether two svlens CDC HTML reports expose
+[compare.py](compare.py) checks whether two svlens CDC network exports expose
 the same directed FF connections and the same debugging evidence. A match
 does not establish correct detection, route completeness or data-hold safety.
 Use the same input paths, design, constraints, binary and reporting options
@@ -21,6 +21,8 @@ python3 "$d/compare.py" "$out/a/cdc_report.html" "$out/b/cdc_report.html"
 python3 -B -m unittest discover -s "$d" -v
 ```
 
+To compare the viewer with the standalone graph, add `--network-json`
+to one invocation and pass its `cdc_network.json` in place of the HTML file.
 The comparison uses the Python standard library. It returns 0 for identical
 evidence, 1 for differences and 2 for an input error. Use `--examples 10`
 to print up to ten changed pairs in the JSON summary. An example identifies
@@ -37,6 +39,10 @@ the source, destination and differing fields.
   roles and RTL location. Repeated steps and duplicate edges count.
   The alternate replaces the first matching prefix in the primary path
   and retains the suffix. A bit-only alternate uses the same steps.
+* `more_paths` compares the steps for each additional bit mapping on
+  its own edge. A shared path ID and an array of equivalent paths agree.
+  Missing steps compare equal to zero references. Losing just one of
+  several paths counts as a change.
 * Exported IDs, edge order, join grouping and JSON object field order can
   vary freely. The checker compares complete values directly. It expands
   joins iteratively and retains expanded paths only for one pair at a time.
@@ -49,7 +55,7 @@ The `changes` counters can overlap. `route_gained` or `route_lost` means
 more or fewer edges for a common pair carry examples. The global
 `path_limited` flag and the node inventory are checked separately.
 
-Only the embedded `network-data` is compared. Differences confined to
+Only network data is compared. Differences confined to
 finding text, waivers, data-hold assessments or presentation are outside
 this test. If two FFs share all exported metadata, the check can distinguish
 only the multiplicity and evidence of their displayed edges.

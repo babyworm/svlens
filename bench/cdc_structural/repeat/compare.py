@@ -1,4 +1,4 @@
-"""Compare the directed FF evidence in two svlens CDC HTML exports."""
+"""Compare the directed FF evidence in svlens CDC JSON and HTML exports."""
 
 import argparse
 import heapq
@@ -17,11 +17,14 @@ MARKER = b'<script id="network-data" type="application/json">'
 def columns(path):
     # Ignore report-data and RTL excerpts. Decode one network column at a time.
     with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        start = data.rfind(MARKER)
-        end = data.find(b"</script>", start)
-        if start < 0 or end < 0:
-            raise ValueError(f"No CDC network in {path}")
-        raw = data[start + len(MARKER) : end]
+        if path.suffix.lower() == ".json":
+            raw = data[:]
+        else:
+            start = data.rfind(MARKER)
+            end = data.find(b"</script>", start)
+            if start < 0 or end < 0:
+                raise ValueError(f"No CDC network in {path}")
+            raw = data[start + len(MARKER) : end]
     text = raw.decode().strip()
     del raw
     token = re.compile(r'\s*"([a-z_]+)"\s*:\s*')
@@ -53,37 +56,57 @@ class Network:
     def __init__(self, path):
         self.limited = None
         self.steps, self.maps, self.joins = [], [], []
-        self.bits = self.edges = self.nodes = None
+        self.extra = {}
+        sizes = []
+        bits = edges = nodes = None
         for key, rows in columns(path):
             if key == "nodes":
                 self.names = [node["name"] for node in rows]
-                self.nodes = list(map(exact, rows))
+                nodes = list(map(exact, rows))
             elif key == "edges":
-                self.edges = array("i")
+                edges = array("i")
                 for edge in rows:
                     if len(edge) not in (3, 4, 6) or 0 in edge[3:]:
                         raise ValueError("Invalid route references")
-                    self.edges.extend(edge + [0] * (6 - len(edge)))
+                    edges.extend(edge + [0] * (6 - len(edge)))
             elif key == "steps":
                 self.steps = list(map(exact, rows))
             elif key == "bit_maps":
                 self.maps = [(exact(m), "alternate" in m) for m in rows]
+                sizes = [len(m.get("more", [])) for m in rows]
+            elif key == "more_paths":
+                for edge, ids in rows.items():
+                    if str(int(edge)) != edge:
+                        raise ValueError("Invalid edge index")
+                    if type(ids) is int:
+                        self.extra[int(edge)] = ids
+                    elif isinstance(ids, list) and all(type(ref) is int for ref in ids):
+                        self.extra[int(edge)] = array("i", ids)
+                    else:
+                        raise ValueError("Invalid extra references")
             elif key == "joins":
                 self.joins = array("i", rows)
             elif key == "edge_bits":
                 if any(ref is not None and ref < 0 for ref in rows):
                     raise ValueError("Invalid bit map")
-                self.bits = array("i", (-1 if ref is None else ref for ref in rows))
+                bits = array("i", (-1 if ref is None else ref for ref in rows))
             elif key == "path_limited":
                 self.limited = rows
             del rows
-        if self.nodes is None or self.edges is None:
+        if nodes is None or edges is None:
             raise ValueError("Missing FF graph")
-        count = len(self.edges) // 6
-        if self.bits is None:
-            self.bits = array("i", [-1]) * count
+        self.nodes, self.edges = nodes, edges
+        count = len(edges) // 6
+        self.bits = bits if bits is not None else array("i", [-1]) * count
         if len(self.bits) != count or len(self.joins) % 2 or 0 in self.joins:
             raise ValueError("Misaligned network tables")
+        for edge, refs in self.extra.items():
+            key = self.bits[edge] if 0 <= edge < count else -1
+            size = sizes[key] if 0 <= key < len(sizes) else 0
+            if not size or (not isinstance(refs, int) and len(refs) != size):
+                raise ValueError("Extra paths do not match the edge's bit mappings")
+            if isinstance(refs, int):
+                self.extra[edge] = array("i", [refs]) * size
         present = sum(bool(self.edges[i]) for i in range(3, len(self.edges), 6))
         self.summary = {
             "edges": count,
@@ -133,6 +156,14 @@ class Network:
         for i in sorted(range(0, len(self.edges), 6), key=pair):
             yield pair(i), side, i
 
+    def more_paths(self, i):
+        refs = self.extra.get(i // 6, ())
+        if not any(refs):
+            return ()
+        # Different ranges often follow the same steps. Cache only within this pair.
+        unique = {ref: self.path(ref)[0] for ref in set(refs)}
+        return tuple(unique[ref] for ref in refs)
+
     def evidence(self, i):
         a, b, flags, ref, prefix, replacement = self.edges[i : i + 6]
         bits = self.bits[i // 6]
@@ -160,11 +191,11 @@ def compare(left, right, examples=3):
     }
     # Sort compact edge offsets. Keep expanded paths only for this pair.
     pairs = heapq.merge(a.pairs(0), b.pairs(1))
-    fields = ("endpoints", "flags", "bits", "primary", "alternate")
+    fields = ("endpoints", "flags", "bits", "primary", "alternate", "more_paths")
     for pair, group in itertools.groupby(pairs, itemgetter(0)):
         rows = ([], [])
         for _, side, i in group:
-            rows[side].append(graphs[side].evidence(i))
+            rows[side].append((*graphs[side].evidence(i), graphs[side].more_paths(i)))
         before, after = map(sorted, rows)
         a.summary["pairs"] += bool(before)
         b.summary["pairs"] += bool(after)

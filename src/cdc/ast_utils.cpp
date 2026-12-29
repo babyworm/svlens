@@ -1712,6 +1712,11 @@ bool copiesUnchanged(const slang::ast::Expression& target, const slang::ast::Exp
 // here. A later write inside a branch or loop may never execute.
 static bool replacesWrite(const AssignInfo& first, const AssignInfo& next) {
     using namespace slang::ast;
+    // A single statement at the call site can expand to a guarded write.
+    // The earlier value still reaches the receiver when the task skips it.
+    if (!next.guards.empty() || !next.path.empty() || !next.jumps.empty() || next.assignment->timingControl ||
+        first.assignment->timingControl)
+        return false;
     const auto* written = namedSignal(*first.target);
     if (!written || written != namedSignal(*next.target) || next.assignment->isCompound() ||
         first.target != &first.assignment->left() || next.target != &next.assignment->left() ||

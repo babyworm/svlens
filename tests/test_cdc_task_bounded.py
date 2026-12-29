@@ -19,6 +19,9 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
 )
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
 from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
+from bench.cdc_structural.tasks.bindings.predecessors import (
+    check_labels as predecessors,
+)
 from bench.cdc_structural.tasks.bounded.check_labels import cases
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
@@ -66,7 +69,7 @@ class BoundedTasks(unittest.TestCase):
 
     def test_crossings_and_graph_keep_the_sampled_source(self):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),
-                          bindings("packing"), bindings("casts"), bindings("functions"), boundary("aliases"), actuals(),
+                          bindings("packing"), bindings("casts"), bindings("functions"), boundary("aliases"), actuals(), predecessors.cases("predecessor_single"),
                           (c for c in bindings("locals") if c.name in ("if_direct", "ternary"))):
             if case.limit:
                 continue

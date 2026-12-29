@@ -1,7 +1,7 @@
 # Earlier nonblocking writes and task calls
 
 An earlier `snapshot <= p` can look like a real crossing when an analyzer
-misses the task that overwrites it. These eight examples check both the
+misses the task that overwrites it. These examples check both the
 missing paths and the stale path on the same destination clock edge.
 
 ## Run the independent checks
@@ -13,7 +13,7 @@ Omit `--sat` to run the four-state RTL checks alone.
 python3 -B bench/cdc_structural/tasks/bindings/predecessors/check_labels.py --sat
 ```
 
-[check_labels.py](check_labels.py) exports `cases()` for the eight scored
+[check_labels.py](check_labels.py) exports `cases()` for the eleven scored
 designs and `controls()` for the three separate controls. Each case holds
 standalone SystemVerilog in `rtl`, receiver expressions in `values` and
 per-source roles in `roles`, `pin_roles` and `stage_roles`. The checker uses
@@ -48,6 +48,12 @@ an ascending packed temporary with one conditional bit write, or a
 `v[1]` keeps the copy of `t`. The forced-selector proofs change only the
 guard, keeping this separate data use of `t` live.
 
+Three single-write task bodies isolate the overwrite decision.
+`pred_single_keep` schedules `q <= p` before calling a task that clears
+`q` only if `t` is 1. A single write in a task can still be conditional.
+`pred_single_swap` exchanges both sources. In `pred_single_drop` the
+unconditional task write replaces the old schedule for every input.
+
 [Controls](controls.csv) distinguish three ways an implementation can
 get the right result by accident.
 
@@ -60,12 +66,13 @@ get the right result by accident.
 ## Verification scope
 
 The reference run with Icarus 12.0 and Yosys 0.72+34 (`f91aacab1`) checked
-176 four-state RTL vectors, 132 binary SAT proofs and 132 binary netlist
-vectors across the eleven designs. All 44 pair roles stayed the same
+224 four-state RTL vectors, 160 binary SAT proofs and 168 binary netlist
+vectors across the fourteen designs. All 50 pair roles stayed the same
 after `proc -noopt`, `proc` and `proc; opt`.
 
-Each stage differed from RTL on 48 inputs containing X or Z in the scored
-set and 18 in the controls. For example, in `pred_direct`, `{p,t}=1x`
+Across the scored set, outputs differed from RTL on 56 inputs with X or Z
+after either `proc -noopt` or `proc` and on 48 after `proc; opt`. All three
+stages differed on 18 inputs in the controls. For example, in `pred_direct`, `{p,t}=1x`
 gave `{q,snapshot}=0x` in RTL, `xx` after `proc`, and `1x` after `proc; opt`.
 The checker records these differences separately. It requires exact
 four-state results for RTL and binary agreement for synthesized circuits.

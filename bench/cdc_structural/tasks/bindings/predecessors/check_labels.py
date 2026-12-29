@@ -43,6 +43,11 @@ def designs():
         yield "pred_" + name, ScheduledTask(body, guard="l")
         yield "pred_" + name + "_stale", ScheduledTask(body, guard="l", before=EARLIER)
 
+    clear = "if (GUARD) q <= 1'b0;"
+    yield "pred_single_keep", ScheduledTask(clear, guard="l", before="q <= p;")
+    yield "pred_single_swap", ScheduledTask(clear, args="t, p", guard="l", selector="p", before="q <= t;")
+    yield "pred_single_drop", ScheduledTask("q <= l;", before="q <= p;")
+
 
 def control_designs():
     yield "pred_reversed", ScheduledTask(DIRECT, guard="l", after=EARLIER)
@@ -64,10 +69,16 @@ def controls():
 def check_relations(samples, changes):
     direct = samples["pred_direct"]
     for name, observed in samples.items():
-        if observed != direct:
+        if not name.startswith("pred_single_") and observed != direct:
             raise ValueError(f"{name}: an equivalent schedule changed a receiver")
     for state, (q, _) in direct.items():
         p, t = state
+        if samples["pred_single_keep"][state] != ("0" if t == "1" else p):
+            raise ValueError(f"{state}: a single guarded update must retain the earlier value when skipped")
+        if samples["pred_single_swap"][state] != samples["pred_single_keep"][t + p]:
+            raise ValueError(f"{state}: a single guarded update must also swap roles")
+        if samples["pred_single_drop"][state] != t:
+            raise ValueError(f"{state}: an unconditional update must always win")
         if changes["pred_reversed"][state] != q + p:
             raise ValueError(f"{state}: the last caller write must win")
         if changes["pred_keep"][state] != q + ("0" if t == "1" else p):

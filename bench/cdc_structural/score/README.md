@@ -166,8 +166,8 @@ python3 -B "$d/tasks/bindings/predecessors/check_labels.py" --sat
   34 active and 30 absent pairs across 16 circuits. Score only the two
   launch FFs against the two receivers. Seven contrasts and two calls
   with competing argument effects stay outside the population.
-* [Earlier writes](../tasks/bindings/predecessors/README.md) add 32 pairs
-  across eight tasks. These include the caller assignment that a later
+* [Earlier writes](../tasks/bindings/predecessors/README.md) add 38 pairs
+  across eleven tasks. These include the caller assignment that a later
   task overwrites. Three independent controls check reversed statement
   order, a conditional overwrite and swapped launch signals.
 * [Ordered task writes](../tasks/priority/README.md) check the final

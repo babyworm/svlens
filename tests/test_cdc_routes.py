@@ -20,6 +20,8 @@ from check_stages import stages
 from check_wide import designs
 from cone.check_cone import cases as cone_cases
 from cone.check_windows import cases as window_cases
+from crowded_prefix.check_prefix import cases as prefix_cases
+from crowded_prefix.check_prefix import pressure as prefix_pressure
 from enable.check_labels import designs as enabled_stages
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
@@ -420,6 +422,44 @@ endmodule"""
                 self.assertCountEqual(observed, [
                     ("top.a", "top.whole", "aligned", [0, 2]), ("top.b", "top.whole", "aligned", [2, 4]),
                     ("top.a", "top.reduced", "dependency", [0, 1]), ("top.b", "top.reduced", "dependency", [0, 1])])
+
+    def test_prefix_budget_counts_only_active_inputs_per_capture(self):
+        for suite in (prefix_cases, prefix_pressure):
+            for name, rtl, labels in suite():
+                with self.subTest(name=name):
+                    rows, net = self.run_case(rtl, "--extended-checks", "--data-hold-depth", "1",
+                                              "--data-hold-bdd-nodes", "256")
+                    expected = {"top." + src: pairs for src, pairs in labels.items() if pairs}
+                    self.assertCountEqual([r["source"] for r in rows
+                                           if r["rule"] == "Ac_cdc01" and r["category"] == "VIOLATION"],
+                                          expected.keys())
+                    limited = name in {"wide_live", "wide_all"}
+                    self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), limited)
+                    for (a, b, flags, *steps), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                        self.assertEqual(net["nodes"][b]["name"], "top.q")
+                        self.assertTrue(steps)
+                        src = net["nodes"][a]["name"]
+                        pairs = expected.pop(src)
+                        self.assertEqual(bool(flags & 64), limited)
+                        self.assertFalse(flags & 16)
+                        bits = net["bit_maps"][ref]
+                        self.assertTrue(0 < bits["count"] <= len(pairs))
+                        if not limited:
+                            self.assertEqual(bits["count"], len(pairs))
+                        elif name == "wide_all":
+                            # Only bit 15 needs sampling. The first 15 bits
+                            # retain all their routes, plus a last-bit example.
+                            self.assertGreater(bits["count"], sum(1 for _, j in pairs if j < 15))
+                        for key in ("primary", "alternate"):
+                            if key not in bits:
+                                continue
+                            item = bits[key]
+                            self.assertEqual(item["kind"], "aligned" if src == "top.extra" else "dependency")
+                            lo, hi = item["source"]
+                            first, last = item["dest"]
+                            self.assertEqual((hi - lo, last - first), (1, 1))
+                            self.assertIn((lo, first), pairs)
+                    self.assertFalse(expected)
 
     def check_projection(self, name, rtl, labels, target):
         wanted = {"top." + src: role for src, role in labels.items() if role != "absent"}

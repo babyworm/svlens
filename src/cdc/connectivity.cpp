@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -2390,7 +2391,26 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
                             o.guard, o.logic, o.repeated, o.operation, o.path, o.fork);
         };
         count = 0;
+        size_t first = 0;
+        std::vector<BitRange> live;
         for (const auto& origin : paths) {
+            // Masked reads only prune an otherwise empty FF edge. A
+            // later slice can still select an exclusively blocked lane,
+            // so require complete coverage by this same launch FF.
+            if (!count || paths[count - 1].ff != origin.ff) {
+                first = count;
+                live.clear();
+            }
+            if (origin.inactive && origin.ff && first < count) {
+                if (live.empty() && !paths[first].inactive) {
+                    for (size_t i = first; i < count && !paths[i].inactive; ++i)
+                        live.push_back(paths[i].output);
+                    live = merged(std::move(live));
+                }
+                const auto end = std::ranges::upper_bound(live, origin.output.lo, {}, &BitRange::lo);
+                if (end != live.begin() && std::prev(end)->hi >= origin.output.hi)
+                    continue;
+            }
             if (count && origin.control && !origin.positional && !origin.broadcast &&
                 paths[count - 1].output.hi == origin.output.lo && guard(paths[count - 1]) == guard(origin)) {
                 paths[count - 1].output.hi = origin.output.hi;
@@ -2958,14 +2978,16 @@ public:
         return resolve(frame, signal, via);
     }
 
+    static constexpr int maxSplitDepth = 6;
+
     // Resolve crowded output muxes in slices. Feed storage stays in the
     // existing memo and all slices share the walk's expansion budget.
     void traceOutput(const InstanceFrame& frame, const SignalBits& read, auto&& consume) {
         auto split = [&](auto&& self, SignalBits slice, int depth) -> void {
             const auto feed = trace(frame, slice);
             const auto span = slice.bits.hi - slice.bits.lo;
-            if ((feed.incomplete.issues & TraceGap::origins) && span > 1 && !slice.uncertainSelection() && depth < 6 &&
-                expansions_ < TraceGap::maxExpansions) {
+            if ((feed.incomplete.issues & TraceGap::origins) && span > 1 && !slice.uncertainSelection() &&
+                depth < maxSplitDepth && expansions_ < TraceGap::maxExpansions) {
                 auto upper = slice;
                 upper.bits.lo = slice.bits.hi = slice.bits.lo + span / 2;
                 self(self, slice, depth + 1);
@@ -3579,13 +3601,13 @@ using KnownRoutes = std::set<std::tuple<const FFNode*, const FFNode*, BitRoute>>
 
 void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordered_map<FFNode*, size_t>& incoming,
                      std::vector<FFEdge>& edges, const std::unordered_map<std::string, FFNode*>& outputs,
-                     const LocalValues& locals, KnownRoutes& known) {
+                     const LocalValues& locals, KnownRoutes& known, HierarchyWalk& walk,
+                     std::optional<BitRange> window = {}) {
     auto target = signalBits(*assign.target);
     const auto width = std::max(dest->bitSpan(), 1);
     const auto written = target ? shifted(target->bits, -startOf(*dest, target->bits.lo)) : BitRange{};
     const bool fixed = target && target->exact && !target->stride && written.hi <= width;
-    const auto slice = fixed ? written : BitRange{0, width};
-    HierarchyWalk walk(outputs, g_extended->memo, *g_instance_facts);
+    const auto slice = fixed ? window.value_or(written) : BitRange{0, width};
     Feed feed;
     // By an index that comes from a register or a port, or by the counter of a loop that writes the
     // same bits in each pass. `y[i] <= s[i]` picks nothing.
@@ -3625,9 +3647,33 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         const int64_t offset = assign.target == shift->tail ? widthOf(*shift->pipe) : 0;
         routeReads(assign.assignment->right(), shifted(slice, offset), {slice, true}, push);
     } else {
-        const auto taken = fixed ? storedBits(assign, slice) : std::nullopt;
-        routeReads(*assign.value, taken.value_or(BitRange{}), {slice, taken.has_value()}, push);
-        if (taken && taken->hi - taken->lo < widthOf(*assign.value)) {
+        const auto taken = fixed ? storedBits(assign, written) : std::nullopt;
+        const bool whole = !window;
+        const auto want = whole ? taken.value_or(BitRange{}) : shifted(slice, -written.lo);
+        routeReads(*assign.value, want, {slice, taken.has_value()}, push);
+        // Give each group of independent destination bits the same budget
+        // as literal slice writes. Retain complete slices when another
+        // bit still needs sampling. The same memo and walk budget apply.
+        if (whole && taken && feed.incomplete.issues == TraceGap::origins && assign.guards.empty() && locals.empty() &&
+            written.hi - written.lo > 1 && written.hi - written.lo <= (1 << HierarchyWalk::maxSplitDepth) &&
+            taken->lo == 0 && taken->hi == widthOf(*assign.value) && isWholeSignal(*assign.value)) {
+            if (const auto read = signalBits(*assign.value);
+                read && read->bits == *taken && !read->uncertainSelection()) {
+                std::vector<BitRange> parts;
+                bool resolved = false, stopped = false;
+                walk.traceOutput(*g_instance_frame, *read, [&](const SignalBits& part, const Feed& from) {
+                    resolved |= !from.incomplete;
+                    stopped |= from.mayOmitSources();
+                    parts.push_back(shifted(part.bits, written.lo));
+                });
+                if (resolved && !stopped && parts.size() > 1) {
+                    for (const auto part : parts)
+                        traceAssignment(assign, dest, incoming, edges, outputs, locals, known, walk, part);
+                    return;
+                }
+            }
+        }
+        if (whole && taken && taken->hi - taken->lo < widthOf(*assign.value)) {
             // What only the other targets of the statement take is no input of this one.
             std::vector<SignalBits> reads;
             collectReads(*assign.value, reads);
@@ -4176,8 +4222,10 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
                 edges.push_back(std::move(edge));
             }
         }
-        if (g_extended && g_instance_frame)
-            traceAssignment(assign, dest, sources, edges, output_map, localValues, known);
+        if (g_extended && g_instance_frame) {
+            HierarchyWalk walk(output_map, g_extended->memo, *g_instance_facts);
+            traceAssignment(assign, dest, sources, edges, output_map, localValues, known, walk);
+        }
     };
     for (auto& assign : assignments) {
         if (assign.target)

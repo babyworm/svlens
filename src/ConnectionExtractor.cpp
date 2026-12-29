@@ -1882,14 +1882,13 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                        bool sourceSide) -> bool {
         using EK = slang::ast::ExpressionKind;
         const slang::ast::Expression* current = &expr;
-        // Unpacked arrays lack a packed bit width. Flatten array words
-        // in the same right-bound-first coordinates as the port bridge.
-        if (current->type->isUnpackedArray()) {
+        // Use the same right-bound-first offsets as the port bridge.
+        // Slang stores a single group for either kind of repeated pattern.
+        if (current->type->isUnpackedArray() || current->kind == EK::ReplicatedAssignmentPattern) {
             current = &expr.unwrapImplicitConversions();
             if (!current->type->isEquivalent(*expr.type))
                 return false;
             if (const auto operands = positionalParts(*current); !operands.empty()) {
-                // Slang stores a single copy of a replicated pattern.
                 const auto width = portWidth(*current->type);
                 uint32_t copies = 1;
                 if (const auto* rep = current->as_if<slang::ast::ReplicatedAssignmentPatternExpression>()) {
@@ -1897,7 +1896,7 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                     if (!count || !count->isInteger())
                         return false;
                     copies = count->integer().as<uint32_t>().value_or(0);
-                    if (!copies || copies > width)
+                    if (!copies || copies > width || width > kMaxMappedWidth)
                         return false;
                 }
                 uint32_t child = offset;

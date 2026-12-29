@@ -11,9 +11,11 @@ from pathlib import Path
 BIN = Path(sys.argv.pop(1)).resolve()
 HERE = Path(__file__).resolve().parents[1] / "bench/conn_arrays"
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "cdc_structural/routes"))
 from loops.check_loops import designs as copy_loops
 from patterns.check_patterns import DESTS
 from patterns.check_patterns import cases as pattern_cases
+from repeated.check_repeated import cases as repeated_cases
 
 
 def span(bits):
@@ -156,6 +158,25 @@ endmodule"""
 
     def test_rows_and_slices_bound_to_array_ports(self):
         self.check_array_patterns({0, 10, 11, 13, 14})
+
+    def test_every_pattern_copy_reaches_the_child_pin_in_order(self):
+        for name, offset, rtl, labels in repeated_cases():
+            if offset:
+                continue  # The input port is the same for every selected FF lane.
+            with self.subTest(name=name):
+                doc, trace = self.analyze(rtl, "top", "--trace", "top.rx.d")
+                actual = []
+                for edge in doc["connections"]:
+                    if edge["dest"] != "top.rx.d[7:0]":
+                        continue
+                    self.assertEqual(edge["kind"], "direct")
+                    self.assertEqual(span(edge["source_bits"]), (0, 0))
+                    actual.append((edge["source"], *span(edge["dest_bits"])))
+                self.assertCountEqual(actual, [(f"top.tx.{p}", i, i) for i, p in enumerate(labels) if p != "0"])
+                self.assertFalse(doc["summary"]["bit_flow_gap_count"])
+                self.assertFalse(doc["issues"])
+                for p in set(labels) - {"0"}:
+                    self.assertIn(f"top.tx.{p}", trace)
 
     def test_unpacked_patterns_map_only_the_selected_words(self):
         self.check_array_patterns({1, 2, 3, 4, 5, 6, 7, 8, 9, 12})

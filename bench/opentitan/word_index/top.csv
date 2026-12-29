@@ -1,0 +1,12 @@
+key,source,width,dest,live_offsets
+response,u_dm_top.dap.i_dmi_cdc.i_cdc_req.g_storage_mux.storage,164,u_dm_top.i_dm_csrs.i_fifo.gen_normal_fifo.gen_depth_gt1.storage,32 33 34 35 36 37 38 39 40 73 74 75 76 77 78 79 80 81 114 115 116 117 118 119 120 121 122 155 156 157 158 159 160 161 162 163
+req_wptr,u_xbar_main.u_sm1_24.u_devicefifo.reqfifo.gen_normal_fifo.fifo_wptr,2,u_dm_top.i_dm_mem.rdata_q,0 1
+req_rptr,u_xbar_main.u_sm1_24.u_devicefifo.reqfifo.gen_normal_fifo.fifo_rptr,2,u_dm_top.i_dm_mem.rdata_q,0 1
+packet,u_xbar_main.u_sm1_24.u_devicefifo.reqfifo.gen_normal_fifo.gen_depth_gt1.storage,212,u_dm_top.i_dm_mem.rdata_q,15 16 22 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 98 99 103 104 105 121 122 128 160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 204 205 209 210 211
+req_reset,u_xbar_main.u_sm1_24.u_devicefifo.reqfifo.gen_normal_fifo.under_rst,1,u_dm_top.i_dm_mem.rdata_q,0
+ctrl,u_dm_top.i_dm_csrs.dmcontrol_q,32,u_dm_top.i_dm_mem.rdata_q,16 30
+adapter_wptr,u_dm_top.tl_adapter_device_mem.u_reqfifo.gen_normal_fifo.fifo_wptr,2,u_dm_top.i_dm_mem.rdata_q,0 1
+adapter_rptr,u_dm_top.tl_adapter_device_mem.u_reqfifo.gen_normal_fifo.fifo_rptr,2,u_dm_top.i_dm_mem.rdata_q,0 1
+adapter_reset,u_dm_top.tl_adapter_device_mem.u_reqfifo.gen_normal_fifo.under_rst,1,u_dm_top.i_dm_mem.rdata_q,0
+enable_q,u_dm_top.u_lc_en_sync.gen_flops.u_prim_flop_2sync.u_sync_2.q_o,4,u_dm_top.i_dm_mem.rdata_q,0 1 2 3
+fsm,u_dm_top.i_dm_mem.state_q,2,u_dm_top.i_dm_mem.rdata_q,0 1

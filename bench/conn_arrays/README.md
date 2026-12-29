@@ -57,3 +57,8 @@ equal arms, skipped words, zero iterations and repeated writes. This checks
 the resulting circuit wiring, including mux polarity. The svlens regression
 requires possible bit sources, direct versus conditional flow, missing
 drivers and fan-in at the affected word.
+
+[selectors.sv](loops/selectors.sv) checks two distinct bits of one
+selector. Bit 0 controls the two outer pairs of destination bits, bit 1
+the middle four. The same oracle checks all eight select pins. JSON with
+or without `--trace` must preserve the three intervals separately.

@@ -572,6 +572,22 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
         if (conn.destBits)
             out << fmt::format("      \"dest_bits\": {{\"low\": {}, \"high\": {}}},\n", conn.destBits->low,
                                conn.destBits->high);
+        if (conn.kind == ConnectionKind::Approximate && !conn.destBits && !data.graph.selectorBits.empty()) {
+            auto selectors = data.graph.selectorBits.find({conn.source.fullPath(), conn.dest.fullPath()});
+            if (selectors != data.graph.selectorBits.end()) {
+                out << "      \"selector_bits\": [";
+                bool first = true;
+                for (const auto& [bit, ranges] : selectors->second) {
+                    out << (first ? "{" : ", {");
+                    if (bit)
+                        out << "\"source_bit\": " << *bit << ", ";
+                    writeBitRanges(out, ranges, "dest_bits");
+                    out << '}';
+                    first = false;
+                }
+                out << "],\n";
+            }
+        }
         if (const auto& narrowing = conn.narrowing)
             out << fmt::format("      \"narrowing\": {{\"net\": \"{}\", \"width\": {}, \"cast\": {}}},\n",
                                escapeJson(narrowing->net), narrowing->width, narrowing->cast);

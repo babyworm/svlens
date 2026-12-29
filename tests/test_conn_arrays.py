@@ -168,6 +168,26 @@ endmodule"""
                 gaps = [missing[0] * 4, missing[-1] * 4 + 3] if missing else None
                 self.check_gaps(doc, "top", {"r.d": {"gaps": gaps}})
 
+    def test_selector_ranges_do_not_require_a_trace(self):
+        root = HERE / "loops"
+        split = [{"source_bit": 0, "dest_bits": [{"low": 0, "high": 1}, {"low": 6, "high": 7}]},
+                 {"source_bit": 1, "dest_bits": [{"low": 2, "high": 5}]}]
+        for source, name, args, expected in (
+            ("selectors.sv", "top.sel.q", [], split),
+            ("loops.sv", "top.s.q", ["-G", "MODE=7"], [{"source_bit": 0, "dest_bits": [{"low": 4, "high": 7}]}]),
+        ):
+            for opts in ([], ["--trace", "top.r.d"], ["--trace", name]):
+                with self.subTest(source=source, args=opts):
+                    doc, _ = self.analyze((root / source).read_text(), "top", *args, *opts)
+                    row, = (r for r in doc["connections"] if r["source"].startswith(name))
+                    self.assertEqual(row["kind"], "approximate")
+                    self.assertEqual(row.get("selector_bits"), expected)
+                    self.assertNotIn("source_bits", row)
+                    self.assertNotIn("dest_bits", row)
+                    for other in doc["connections"]:
+                        if other is not row:
+                            self.assertNotIn("selector_bits", other)
+
     def test_timer_probe(self):
         data = json.loads((HERE / "labels.json").read_text())["timer"]
         source = HERE.parent / "opentitan/.ot-src/hw/ip/rv_timer/rtl/timer_core.sv"

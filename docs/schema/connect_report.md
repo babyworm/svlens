@@ -316,20 +316,30 @@ earlier entry already waived it. Each has the fields of
   row for transitive paths through unsupported conversions. A compile-time-known
   `if`, `case`, `casez`, or `casex` contributes only its selected branch; runtime selectors
   retain possible paths through unresolved branches. A selector that affects
-  an output only as a control produces a range-free `approximate` row.
+  an output only as a control produces an `approximate` row without
+  positional copy ranges.
   A bit that also supplies data can have a single ranged row for that pair. Ranges are omitted when even the
   accessed lanes are unknown.
   Runtime element selects and fixed-width `+:` and `-:` selects can produce
   positional `approximate` rows for reads, combinational writes and port
   bindings. For example, `x[i*4 +: 4]` with a one-bit unsigned `i` and an
   eight-bit descending `x` maps both nibbles to result bits 0 through 3.
-  The index adds a separate range-free control dependency. These rows
+  The index adds a separate control dependency. These rows
   describe possible paths. They do not identify the active lane.
   A narrow input select starts at destination ordinal zero. For direct
   mapped ranges without truncation, implicit zero-extension adds no source
   rows and produces a `WARN`. Implicit sign-extension can repeat the sign
   bit and produces one `INFO`. An explicit size cast to the input width
   or a single select beside constant padding carries no extension finding.
+- optional `selector_bits` -- a list of control dependencies on an
+  `approximate` connection, shared by default JSON, HTML and `--trace`.
+  Each entry has one optional source ordinal `source_bit` and a list of
+  inclusive destination intervals `dest_bits`. For example,
+  `{"source_bit":0,"dest_bits":[{"low":0,"high":1},{"low":6,"high":7}]}`
+  means source bit zero may affect the outer two pairs of an eight-bit
+  output. The bit value is not copied to these positions. An omitted
+  `source_bit` means the source lane is unresolved. A broader dependency
+  can prevent narrowing the row to individual selector bits.
 - optional `narrowing` -- identifies a net, output select or size cast that
   discards high source bits. A narrow net between two wider ports normally
   maps `{0, width - 1}` at both ends. A selected output can land at a

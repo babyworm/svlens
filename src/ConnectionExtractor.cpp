@@ -5764,7 +5764,7 @@ void ConnectionExtractor::resolveConnections() {
             graph_.connections.push_back({driver, load, ConnectionKind::Approximate});
         // An earlier coarse dependency for this pair can cover more bits
         // than this selector. Narrow only rows created for selectors alone.
-        if (recordTrace_ && selected && (added || graph_.selectorBits.contains(pair)))
+        if (selected && (added || graph_.selectorBits.contains(pair)))
             graph_.selectorBits[pair][selector].push_back(*selected);
     };
     for (const auto& dynamicKey : boundKeys) {

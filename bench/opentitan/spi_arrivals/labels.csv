@@ -1,0 +1,42 @@
+design,source,dest,split_bits,step_early
+spi_host_fsm,bit_cntr_q,csid_q,,0
+spi_host_fsm,byte_cntr_q,bit_shifting_cpha1,,0
+spi_host_fsm,byte_cntr_q,csid_q,,0
+spi_host_fsm,idle_cntr_q,bit_shifting_cpha1,,0
+spi_host_fsm,idle_cntr_q,byte_ending_cpha1,,0
+spi_host_fsm,lead_cntr_q,bit_cntr_q,state_changing,1
+spi_host_fsm,lead_cntr_q,bit_shifting_cpha1,,0
+spi_host_fsm,lead_cntr_q,byte_cntr_q,,0
+spi_host_fsm,lead_cntr_q,byte_ending_cpha1,,0
+spi_host_fsm,lead_cntr_q,byte_starting_cpha1,state_changing,1
+spi_host_fsm,lead_cntr_q,clk_cntr_q,state_changing,0
+spi_host_fsm,lead_cntr_q,csb_q,state_changing,0
+spi_host_fsm,lead_cntr_q,idle_cntr_q,state_changing,0
+spi_host_fsm,lead_cntr_q,sample_en_q,state_changing,1
+spi_host_fsm,lead_cntr_q,sample_en_q2,state_changing,0
+spi_host_fsm,lead_cntr_q,trail_cntr_q,state_changing,0
+spi_host_fsm,trail_cntr_q,bit_cntr_q,,0
+spi_host_fsm,trail_cntr_q,bit_shifting_cpha1,,0
+spi_host_fsm,trail_cntr_q,byte_cntr_q,,0
+spi_host_fsm,trail_cntr_q,byte_ending_cpha1,,0
+spi_host_fsm,trail_cntr_q,byte_starting_cpha1,,0
+spi_host_fsm,trail_cntr_q,clk_cntr_q,,0
+spi_host_fsm,trail_cntr_q,lead_cntr_q,,0
+spi_host_fsm,trail_cntr_q,sample_en_q,,0
+spi_host_fsm,trail_cntr_q,sample_en_q2,,0
+spi_host_fsm,trail_cntr_q,sck_q,,0
+start,lead_q,event_q,changed,
+start,trail_q,event_q,state_d[0] state_d[1],
+high,trail_q,event_q,state_d[0] state_d[1],
+idle,lead_q,event_q,state_d[0] state_d[1],
+level,trail_q,event_q,state_d[0] state_d[1],
+priority,lead_q,event_q,,
+priority,trail_q,event_q,,
+priority,enable_q,event_q,,
+retarget,lead_q,event_q,changed,
+default_lead,lead_q,event_q,changed,
+omit_lead,trail_q,event_q,state_d[0] state_d[1],
+omit_trail,lead_q,event_q,state_d[0] state_d[1],
+guarded,lead_q,event_q,changed,
+guarded,trail_q,event_q,state_d[0] state_d[1],
+released,trail_q,event_q,state_d[0] state_d[1],

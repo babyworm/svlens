@@ -1931,6 +1931,25 @@ std::vector<bool> redundantTaskWrites(const slang::ast::StatementList& list) {
     return skip;
 }
 
+// Check after binding: two different inputs may be copies of the same FF.
+// Keep compound expressions and nested muxes, whose pins can arrive separately.
+bool sameTaskCopy(const slang::ast::Statement& a, const slang::ast::Statement& b) {
+    using namespace slang::ast;
+    const auto copy = [](const Statement& stmt) {
+        const auto* effect = stmt.as_if<ExpressionStatement>();
+        const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
+        return write && write->isNonBlocking() && !write->timingControl && !write->isCompound() ? write : nullptr;
+    };
+    const auto* x = copy(a);
+    const auto* y = copy(b);
+    const auto same = [](const Expression& lhs, const Expression& rhs) {
+        const auto* l = lhs.as_if<NamedValueExpression>();
+        const auto* r = rhs.as_if<NamedValueExpression>();
+        return l && r && &l->symbol == &r->symbol;
+    };
+    return x && y && same(x->left(), y->left()) && same(x->right(), y->right());
+}
+
 const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
@@ -2203,6 +2222,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             const auto* no = branch->ifFalse ? self(self, *branch->ifFalse, true) : nullptr;
             if (!condition || !yes || (branch->ifFalse && !no))
                 return nullptr;
+            if (no && branch->check == UniquePriorityCheck::None && sameTaskCopy(*yes, *no))
+                return yes;
             const ConditionalStatement::Condition guard{condition};
             return nodes.emplace<ConditionalStatement>(nodes.copyFrom<ConditionalStatement::Condition>({&guard, 1}),
                                                        branch->check, *yes, no, expr.sourceRange);

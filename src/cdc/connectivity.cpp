@@ -2477,6 +2477,12 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         origin.control |= via.control;
         origin.inactive |= via.inactive;
         origin.logic |= via.logic;
+        // An inactive read can only suppress its FF on this output range.
+        // Source lanes carry no further evidence once a mask blocks them.
+        if (origin.inactive) {
+            origin.source = {};
+            origin.positional = origin.broadcast = false;
+        }
         if (origin.broadcast) {
             origin.broadcast = !origin.control && !origin.logic && origin.source.hi == origin.source.lo + 1;
             if (origin.broadcast && origin.output.hi == origin.output.lo + 1) {

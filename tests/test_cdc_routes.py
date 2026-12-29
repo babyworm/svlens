@@ -24,6 +24,8 @@ from enable.check_labels import designs as enabled_stages
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes as page_writes
+from parity.check_parity import cases as parity_cases
+from parity.check_parity import pressure as parity_pressure
 from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
 from tasks.rewrite.check_labels import cases as task_updates
@@ -315,6 +317,44 @@ endmodule"""
                         self.assertEqual((lo % 2, hi - lo), (0, 1))
                     elif nodes[a]["name"] == "top.data":
                         self.assertEqual(bits["count"], 256)
+
+    def test_masked_parity_retains_all_live_bits_and_drops_fully_blocked_sources(self):
+        for name, rtl, labels in parity_cases():
+            with self.subTest(name=name):
+                rows, net = self.run_case(rtl, "--extended-checks")
+                expected = {"top." + src: pairs for src, pairs in labels.items() if pairs}
+                self.assertCountEqual([(r["source"], r["dest"], r["category"]) for r in rows
+                                       if r["rule"] == "Ac_cdc01"],
+                                      [(src, "top.q", "VIOLATION") for src in expected])
+                self.assertFalse([r for r in rows if r["rule"] == "Setup_trace"])
+                for (a, b, flags, *steps), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    self.assertTrue(steps)
+                    self.assertFalse(flags & (16 | 32 | 64))
+                    self.assertEqual(net["nodes"][b]["name"], "top.q")
+                    pairs = expected.pop(net["nodes"][a]["name"])
+                    bits = net["bit_maps"][ref]
+                    self.assertEqual(bits["count"], len(pairs))
+                    for key, (i, j) in zip(("primary", "alternate"), pairs):
+                        self.assertEqual(bits[key], {"source": [i, i + 1], "dest": [j, j + 1], "kind": "dependency"})
+                self.assertFalse(expected)
+
+    def test_large_parity_sampling_must_mark_every_truncated_map(self):
+        for name, rtl, labels in parity_pressure():
+            with self.subTest(name=name):
+                rows, net = self.run_case(rtl, "--extended-checks")
+                expected = {"top." + src: len(pairs) for src, pairs in labels.items()}
+                self.assertCountEqual([r["source"] for r in rows if r["category"] == "VIOLATION"], expected.keys())
+                partial = False
+                for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    self.assertEqual(net["nodes"][b]["name"], "top.q")
+                    count = net["bit_maps"][ref]["count"]
+                    total = expected.pop(net["nodes"][a]["name"])
+                    self.assertTrue(0 < count <= total)
+                    if count < total:
+                        self.assertTrue(flags & 64)
+                        partial = True
+                self.assertFalse(expected)
+                self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), partial)
 
     def check_projection(self, name, rtl, labels, target):
         wanted = {"top." + src: role for src, role in labels.items() if role != "absent"}

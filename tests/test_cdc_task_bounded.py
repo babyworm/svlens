@@ -25,7 +25,8 @@ class BoundedTasks(unittest.TestCase):
             if case.name not in ("captured_plain", "captured_explicit", "captured_hidden_read", "read_sandwich",
                                  "late_caller_write", "two_exchanges", "nested_read_first", "nested_write_first",
                                  "exchange_pt", "exchange_tp", "exchange_alias", "reverse_exchanges",
-                                 "read_live_wire", "write_before_receive", "keep_first_schedule"):
+                                 "read_live_wire", "write_before_receive", "keep_first_schedule",
+                                 "read_only_nested_sites", "reuse_first_read", "ignored_pure_call"):
                 continue
             expected = {("top." + src, "top." + dst) for dst, inputs in case.pin_roles.items()
                         for src, role in inputs.items() if role != "absent"}

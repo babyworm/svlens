@@ -2429,8 +2429,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         return nodes.emplace<ExpressionStatement>(*copy, expr.sourceRange);
     };
     const auto* body = expand(expand, sub->getBody(), false);
-    if (!body || effects.empty())
-        return destination ? nullptr : body;
+    if (!body || (!destination && effects.empty()))
+        return body;
     if (destination) {
         const auto result = locals.find(sub->returnValVar);
         if (result == locals.end() || !result->second.value ||
@@ -2472,7 +2472,8 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
     const auto* call = expr.as_if<CallExpression>();
     const NamedValueExpression* destination = nullptr;
     if (const auto* assignment = expr.as_if<AssignmentExpression>()) {
-        if (assignment->isNonBlocking() || assignment->isCompound() || assignment->timingControl)
+        if (assignment->isNonBlocking() || assignment->isCompound() || assignment->timingControl ||
+            assignment->isLValueArg())
             return nullptr;
         call = assignment->right().as_if<CallExpression>();
         destination = assignment->left().as_if<NamedValueExpression>();
@@ -2504,7 +2505,8 @@ const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expre
         return nullptr;
     const auto* body = taskRegisterWrites(expr);
     const auto* stmt = body ? body->as_if<slang::ast::ExpressionStatement>() : nullptr;
-    return stmt ? stmt->expr.as_if<slang::ast::AssignmentExpression>() : nullptr;
+    const auto* write = stmt ? stmt->expr.as_if<slang::ast::AssignmentExpression>() : nullptr;
+    return write && write->isNonBlocking() ? write : nullptr;
 }
 
 std::vector<const slang::ast::AssignmentExpression*> assignmentsIn(const slang::ast::Expression& expr) {

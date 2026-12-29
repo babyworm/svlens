@@ -1933,6 +1933,8 @@ struct BitModel::Impl {
             if (const auto* enumerator = s.as_if<EnumValueSymbol>())
                 return literal(enumerator->getValue(), *e.type);
             if (bindings) {
+                if (const auto* written = env ? env->find(&Env::now, s) : nullptr)
+                    return *written;
                 const auto it = bindings->find(&e);
                 if (it == bindings->end())
                     throw Unsupported{"an unbound expression"};
@@ -2622,13 +2624,23 @@ Word BitModel::expression(Compilation& compilation, BitGraph& graph, const Expre
         if (body) {
             Impl::Env env;
             model.limit = graph.size() + 32768;
-            model.exec(*body, env);
-            const auto& assigned = env.now.all();
             const auto* target = expr.as_if<NamedValueExpression>();
-            if (!target || assigned.size() != 1 || assigned.front().first != &target->symbol ||
-                !env.later.all().empty())
+            if (!target)
                 return {};
-            value = assigned.front().second;
+            if (auto initial = bindings.find(target); initial != bindings.end())
+                env.now.set(target->symbol, initial->second);
+            model.exec(*body, env);
+            // A validated loop writes only its automatic induction variable
+            // in addition to the single combinational result.
+            for (const auto& [symbol, bits] : env.now.all()) {
+                if (symbol == &target->symbol)
+                    value = bits;
+                else if (const auto* local = symbol->as_if<VariableSymbol>();
+                         !local || local->lifetime != VariableLifetime::Automatic)
+                    return {};
+            }
+            if (!env.later.all().empty())
+                return {};
         } else {
             value = model.eval(expr, nullptr);
         }

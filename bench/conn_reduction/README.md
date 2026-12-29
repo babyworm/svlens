@@ -11,3 +11,19 @@ Run `python3 check_oracle.py` with Icarus Verilog and `vvp` on PATH. It samples 
 With a local copy of the pinned release, run `python3 check_oracle.py /path/to/opentitan/hw/ip/uart/rtl`. This also extracts the original register type and parity expression into a temporary testbench. A one-hot sweep of all 135 input bits checks the TX byte and bit 86 of the packed 127-bit register. The UART golden report checks this bit at both the register block boundary and its producing register output.
 
 Run `svlens conn parity.sv --top parity_pins --format json -o out` for the report. Add `--trace parity_pins.u_inline_p.i` for fan-in or `--trace parity_pins.tx.q` for fan-out. The regression in `tests/test_conn_lane_dependencies.py` checks the report and both trace directions without requiring a simulator.
+
+## Prefix logic with blocking updates
+
+[prefix/prefix.sv](prefix/prefix.sv) exercises a four-bit recurrence, an
+unrolled version, reversed indices, parity, later overwrites and a priority
+encoder. [prefix/labels.csv](prefix/labels.csv) lists the contributing
+source bits in each destination column. A dash means that no source bit
+can change the result. The assignment to bit 2 in `overwritten` takes effect
+after the original value has contributed to bit 3. The two passes in
+`restored` cancel all off-diagonal dependencies.
+
+Run `python3 prefix/check.py` with Icarus Verilog and vvp on PATH. For all
+16 input combinations the checker flips each source and compares all four
+outputs. The 128 labeled pairs comprise 68 dependencies and 60 controls.
+These are binary combinational influences. The [TL arbitration probe](../opentitan/arbiter_paths/README.md)
+checks comparable priority logic with state and reset in pinned modules.

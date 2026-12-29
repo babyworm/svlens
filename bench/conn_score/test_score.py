@@ -93,6 +93,7 @@ class ArrayScorecard(unittest.TestCase):
         for name, tp, tn, bits in (
             ("array_pairs", 12, 84, 48), ("direction_pairs", 14, 21, 60),
             ("loop_pairs", 9, 9, 72), ("loop_selectors", 2, 7, 12),
+            ("prefix_pairs", 68, 60, 68),
             ("array_gaps", 4, 4, 0), ("array_drivers", 4, 4, 0),
             ("direction_gaps", 1, 6, 0), ("loop_gaps", 2, 7, 0),
         ):
@@ -102,6 +103,12 @@ class ArrayScorecard(unittest.TestCase):
                 self.assertEqual(row["bits"]["expected"], bits, name)
                 self.assertEqual(len(row["bits"]["missing"]), bits)
                 self.assertIsNone(row["bits"]["precision"])
+
+    def test_prefix_matrix_counts_the_last_write(self):
+        rows = [dict(edge(f"top.s{i}.q", (0, 0), (0, 0), "approximate"), dest="top.r2.d") for i in (2, 3)]
+        result = array_scores({"prefix_overwritten": {"connections": rows}})["prefix_pairs"]
+        self.assertEqual((result["tp"], result["fn"], result["fp"], result["tn"]), (1, 67, 1, 59))
+        self.assertEqual(result["bits"]["matched"], 1)
 
     def test_reverse_unlabeled_and_wrong_target(self):
         source, dest = "top.fill[1].active.u.q[3:0]", "top.missing.d[7:0]"

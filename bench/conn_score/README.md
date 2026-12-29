@@ -47,3 +47,8 @@ Endpoint detection accepts a reported pair even when bit details are unavailable
 The independent oracles are [four-state simulation](../conn_arrays/check_oracle.py), [opposite-direction netlist checks](../conn_arrays/directions/check_oracle.py) and [unrolled loop checks](../conn_arrays/loops/check_loops.py). The [direction notes](../conn_arrays/directions/README.md) explain why those labels use Yosys with Slang separately from Icarus.
 
 These are targeted regression fixtures with injected defects and deliberate controls. Their scores cannot estimate a production design's false-positive rate.
+
+`prefix_pairs` covers eight [ordered update circuits](../conn_reduction/README.md#prefix-logic-with-blocking-updates).
+All 16 directed bit pairs are checked per mode. The 68 dependencies include
+an overwritten lane whose old value can still affect another lane. The 60
+controls include cancellations that a read-set union would miss.

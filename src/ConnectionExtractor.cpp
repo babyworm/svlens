@@ -4316,6 +4316,32 @@ bool ConnectionExtractor::recordGuardedFlow(const slang::ast::Statement& body, c
                 if (!child || !step(*child))
                     return false;
             return true;
+        case StatementKind::VariableDeclaration: {
+            // Slang places the induction variable declaration in a block
+            // immediately before the for statement that also names it.
+            const auto& local = stmt.as<VariableDeclStatement>().symbol;
+            const auto* parent = local.getSyntax() ? local.getSyntax()->parent : nullptr;
+            return parent && parent->kind == slang::syntax::SyntaxKind::ForVariableDeclaration &&
+                   local.lifetime == VariableLifetime::Automatic;
+        }
+        case StatementKind::ForLoop: {
+            const auto& loop = stmt.as<ForLoopStatement>();
+            if (loop.loopVars.size() != 1 || !loop.initializers.empty() || !loop.stopExpr || loop.steps.size() != 1 ||
+                !loop.loopVars.front()->getInitializer())
+                return false;
+            const auto* counter = loop.loopVars.front();
+            const auto& update = *loop.steps.front();
+            const auto* unary = update.as_if<UnaryExpression>();
+            const auto* assign = update.as_if<AssignmentExpression>();
+            if (!(unary && OpInfo::isLValue(unary->op) && unary->operand().getSymbolReference() == counter) &&
+                !(assign && !assign->isNonBlocking() && !assign->timingControl &&
+                  assign->left().getSymbolReference() == counter))
+                return false;
+            // BitModel bounds the iteration count and rejects a runtime stop.
+            guarded = true;
+            initialCopy = nullptr;
+            return step(loop.body);
+        }
         case StatementKind::Conditional: {
             const auto& branch = stmt.as<ConditionalStatement>();
             if (branch.conditions.size() != 1 || branch.conditions.front().pattern)
@@ -4385,8 +4411,19 @@ bool ConnectionExtractor::recordGuardedFlow(const slang::ast::Statement& body, c
         block.reads.emplace_back(&assign->right(), false);
         return true;
     };
-    if (!scan(scan, body, 0) || !target || !guarded || writes < 2)
+    if (!scan(scan, body, 0) || !target || writes < 2)
         return false;
+    if (!guarded) {
+        // An unrolled recurrence also reads earlier blocking writes. Leave
+        // independent copies on the positional path.
+        bool readsTarget = false;
+        auto visitor =
+            makeVisitor([&](auto&, const NamedValueExpression& ref) { readsTarget |= &ref.symbol == &target->symbol; });
+        for (const auto& [expr, control] : block.reads)
+            expr->visit(visitor);
+        if (!readsTarget)
+            return false;
+    }
     const auto dest = resolveWireRange(*target, scopePath, target->type->getBitWidth());
     const auto deps = bitSupport(*target, &block);
     if (!dest || !deps)

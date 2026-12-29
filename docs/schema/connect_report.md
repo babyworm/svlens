@@ -268,6 +268,11 @@ earlier entry already waived it. Each has the fields of
   iterations with resolved bounds and indices. The last write to each word
   wins. A one-bit mux with two different candidate words produces approximate
   data paths and a separate selector dependency. Equal arms retain the copy.
+  In supported single-result combinational blocks, subsequent reads see
+  prior blocking writes, including writes to individual bits in bounded
+  loops with a local counter. The model checks each final output lane
+  after the last write. A remaining dependency on an uninitialized lane,
+  a runtime loop bound or an unsupported statement prevents this summary.
   The default report and both directions of `--trace` use the same local
   bit dependencies for supported packed expressions. A source bit affects
   a result bit if changing that source alone can change the result for at

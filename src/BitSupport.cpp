@@ -269,6 +269,14 @@ ConnectionExtractor::bitSupport(const Expression& expr, const BlockInputs* block
                 return std::nullopt;
             pin.bind(bindings, value);
         }
+        if (block) {
+            // Seed every lane separately. A blocking part-write can read
+            // earlier lanes, but any remaining latch leaf fails lowering.
+            const auto& target = expr.as<NamedValueExpression>().symbol;
+            auto& initial = bindings[&expr];
+            for (uint32_t i = 0; i < expr.type->getBitWidth(); ++i)
+                initial.push_back(g.leaf(K::Opaque, {&target, i, "a lane without a blocking assignment"}));
+        }
         const auto outputs =
             BitModel::expression(compilation_, g, expr, bindings, block ? &block->body : nullptr, &requiredTrue);
         supportWork_ += g.size();

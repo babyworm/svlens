@@ -1,0 +1,9 @@
+mode,name,bit0,bit1,bit2,bit3
+0,forward,0,01,012,0123
+1,reverse,0123,123,23,3
+2,parity,0,01,012,0123
+3,unrolled,0,01,012,0123
+4,overwritten,0,01,3,0123
+5,restored,0,1,2,3
+6,first_one,0,01,012,0123
+7,masked,-,1,12,123

@@ -1,4 +1,4 @@
-"""Independent port-pair inventories and bit correspondence scoring for conn_arrays."""
+"""Port-pair and bit correspondence scoring for indexed data paths."""
 
 import csv
 import json
@@ -8,6 +8,7 @@ from itertools import product
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / "conn_arrays"
+PREFIX = ROOT.parent / "conn_reduction/prefix"
 WIDTH = re.compile(r"\[\d+:\d+\]$")
 
 
@@ -16,6 +17,16 @@ def designs():
     yield "direction", ROOT / "directions/directions.sv", "array_directions", []
     for mode, name, _, _ in loops():
         yield name, ROOT / "loops/loops.sv", "top", [f"-GMODE={mode}"]
+    for row in prefixes():
+        yield "prefix_" + row["name"], PREFIX / "prefix.sv", "top", ["-GMODE=" + row["mode"]]
+
+
+def prefixes():
+    with (PREFIX / "labels.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if [int(r["mode"]) for r in rows] != list(range(8)) or len({r["name"] for r in rows}) != 8:
+        raise ValueError("Expected eight recurrence modes")
+    return rows
 
 
 def loops():
@@ -58,11 +69,16 @@ def fixtures():
         gaps = {"top.r.d": [holes[0], holes[-1]] if holes else None}
         yield "loop", name, pairs, gaps, {}
 
+    for row in prefixes():
+        pairs = {(f"top.s{i}.q", f"top.r{j}.d"): {(0, 0): "approximate"} if str(i) in row[f"bit{j}"] else {}
+                 for i, j in product(range(4), repeat=2)}
+        yield "prefix", "prefix_" + row["name"], pairs, {}, {}
+
 
 def collect(reports):
     cases, predictions = defaultdict(dict), defaultdict(lambda: defaultdict(list))
     for family, name, pairs, gaps, drivers in fixtures():
-        prefix = name + "/" if family == "loop" else ""
+        prefix = name + "/" if family in {"loop", "prefix"} else ""
         report = reports.get(name, {})
         for suffix, rule, subjects in (
             ("gaps", "UNDRIVEN_INPUT", gaps),

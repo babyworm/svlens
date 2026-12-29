@@ -1,4 +1,5 @@
 """Check observable lanes, including both trace directions through a child."""
+import csv
 import json
 import re
 import subprocess
@@ -61,6 +62,15 @@ wire [3:0] y;
                             pairs.update((int(i), k) for i in re.findall(r"<- top\.s(\d+)\.q\b", rev))
                 with self.subTest(direction=direction):
                     self.assertSetEqual(pairs, expected)
+
+    def test_ordered_recurrences_keep_only_live_sources(self):
+        root = Path(__file__).resolve().parents[1] / "bench/conn_reduction/prefix"
+        rtl = (root / "prefix.sv").read_text()
+        with (root / "labels.csv").open() as f:
+            for case in csv.DictReader(f):
+                with self.subTest(name=case["name"]):
+                    expected = {(int(src), bit) for bit in range(4) for src in case[f"bit{bit}"] if src != "-"}
+                    self.check_pairs(rtl, expected, 4, 4, args=("-G", "MODE=" + case["mode"]))
 
     def test_reductions_at_receiving_pins(self):
         bench = Path(__file__).resolve().parents[1] / "bench/conn_reduction"

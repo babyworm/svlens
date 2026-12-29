@@ -2931,7 +2931,9 @@ public:
                   const WriteConditions* write = nullptr)
         : output_map_(output_map), memo_(memo), facts_(facts), write_(write) {}
 
-    Feed trace(const InstanceFrame& frame, const SignalBits& signal) { return resolve(frame, signal); }
+    Feed trace(const InstanceFrame& frame, const SignalBits& signal, Projection via = {.positional = true}) {
+        return resolve(frame, signal, via);
+    }
 
     // Resolve crowded output muxes in slices. Feed storage stays in the
     // existing memo and all slices share the walk's expansion budget.
@@ -3090,11 +3092,11 @@ private:
         project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1, paths, hop, step.site);
     }
 
-    Feed resolve(const InstanceFrame& frame, const SignalBits& signal) {
+    Feed resolve(const InstanceFrame& frame, const SignalBits& signal, Projection via) {
         Feed result;
         size_t result_low = kNoLoop;
         Stack stack;
-        visit(Pending{&frame, signal}, result, result_low, stack);
+        visit(Pending{&frame, signal, false, via}, result, result_low, stack);
         while (!stack.empty()) {
             auto& task = stack.back();
             if (task.next < task.pending.size()) {
@@ -3144,6 +3146,14 @@ private:
     // task on the stack.
     void visit(const Pending& pending, Feed& into, size_t& into_low, Stack& stack) {
         auto key = keyOf(*pending.frame, pending.signal);
+        // A reduction consumes the selected bits together. Preserve each
+        // source lane and role, but avoid charging it once per intermediate
+        // result. Positional readers of the same net need a separate entry.
+        const auto bits = pending.signal.bits;
+        const bool fold = tracing() && !pending.via.positional && !pending.via.broadcast &&
+                          !pending.signal.uncertainSelection() && bits.hi != kAllBits && bits.hi - bits.lo > 1;
+        if (fold)
+            key += '*';
         if (const auto found = memo_.find(key); found != memo_.end()) {
             const auto& entry = found->second;
             if (!entry.done) {
@@ -3168,6 +3178,12 @@ private:
         task.loop = loop_.size();
         task.key = std::move(key);
         expand(*pending.frame, pending.signal, task);
+        if (fold) {
+            for (auto& step : task.pending) {
+                step.via.output = bits;
+                step.via.positional = step.via.broadcast = false;
+            }
+        }
     }
 
     bool tracing() const { return g_extended && &memo_ == &g_extended->memo; }
@@ -3552,7 +3568,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     bool picked = false;
     const slang::ast::Expression* condition = nullptr;
     auto resolve = [&](const SignalBits& signal, Projection via) {
-        const auto from = walk.trace(*g_instance_frame, signal);
+        const auto from = walk.trace(*g_instance_frame, signal, via);
         picked |= via.control && via.operation == "index" &&
                   ((fixed && assign.in_loop) ||
                    std::ranges::any_of(from.routes(), [](const Origin& o) { return o.port || !o.ff->temporary; }));

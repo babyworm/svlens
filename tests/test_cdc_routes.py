@@ -28,6 +28,8 @@ from parity.check_parity import cases as parity_cases
 from parity.check_parity import pressure as parity_pressure
 from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
+from syndrome.check_syndrome import cases as syndrome_cases
+from syndrome.check_syndrome import pressure as syndrome_pressure
 from tasks.rewrite.check_labels import cases as task_updates
 from tasks.rewrite.limits import cases as task_limits
 
@@ -355,6 +357,60 @@ endmodule"""
                         partial = True
                 self.assertFalse(expected)
                 self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), partial)
+
+    def test_reduction_folds_overlapping_dependencies_before_the_final_route_limit(self):
+        for group in (syndrome_cases, syndrome_pressure):
+            for name, rtl, labels in group():
+                with self.subTest(name=name):
+                    rows, net = self.run_case(rtl, "--extended-checks")
+                    expected = {"top." + src: (role, bits) for src, (role, bits) in labels.items() if bits}
+                    self.assertCountEqual([r["source"] for r in rows
+                                           if r["rule"] == "Ac_cdc01" and r["category"] == "VIOLATION"],
+                                          expected.keys())
+                    limited = group is syndrome_pressure
+                    self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), limited)
+                    for (a, b, flags, *steps), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                        self.assertTrue(steps)
+                        src = net["nodes"][a]["name"]
+                        role, positions = expected.pop(src)
+                        self.assertEqual(net["nodes"][b]["name"], "top.q")
+                        self.assertEqual(bool(flags & 64), limited)
+                        self.assertEqual(bool(flags & 16), role == "control")
+                        bits = net["bit_maps"][ref]
+                        kind = "control" if role == "control" else "aligned" if src == "top.payload" else "dependency"
+                        self.assertEqual(bits["primary"]["kind"], kind)
+                        if limited:
+                            self.assertTrue(0 < bits["count"] <= len(positions))
+                        else:
+                            self.assertEqual(bits["count"], len(positions))
+                        for key in ("primary", "alternate"):
+                            if key in bits:
+                                lo, hi = bits[key]["source"]
+                                self.assertIn(lo, positions)
+                                self.assertEqual(hi, lo + 1)
+                                self.assertEqual(bits[key]["dest"], [0, 1])
+                    self.assertFalse(expected)
+
+    def test_reduction_cache_never_changes_a_positional_reader_of_the_same_net(self):
+        writes = ["reduced <= ^encoded;", "whole <= encoded;"]
+        for order in (writes, writes[::-1]):
+            rtl = f"""module top(input logic src_clk, dst_clk, input logic [1:0] x, y,
+                                  output logic [3:0] whole, output logic reduced);
+                logic [1:0] a, b;
+                always_ff @(posedge src_clk) begin a <= x; b <= y; end
+                wire [3:0] encoded = {{b, a}};
+                always_ff @(posedge dst_clk) begin {' '.join(order)} end
+            endmodule"""
+            with self.subTest(order=order):
+                _, net = self.run_case(rtl)
+                observed = []
+                for (a, b, _, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    item = net["bit_maps"][ref]["primary"]
+                    self.assertEqual(item["source"], [0, 2])
+                    observed.append((net["nodes"][a]["name"], net["nodes"][b]["name"], item["kind"], item["dest"]))
+                self.assertCountEqual(observed, [
+                    ("top.a", "top.whole", "aligned", [0, 2]), ("top.b", "top.whole", "aligned", [2, 4]),
+                    ("top.a", "top.reduced", "dependency", [0, 1]), ("top.b", "top.reduced", "dependency", [0, 1])])
 
     def check_projection(self, name, rtl, labels, target):
         wanted = {"top." + src: role for src, role in labels.items() if role != "absent"}

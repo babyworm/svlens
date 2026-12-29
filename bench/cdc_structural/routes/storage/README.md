@@ -2,6 +2,10 @@
 
 An indexed write can select either word while individual input bits still reach only their own lanes. Each of the 16 designs in [write_cases.py](write_cases.py) writes one four-bit word in an eight-bit register or memory. Four layouts cover packed and unpacked declarations in ascending and descending order. The words combine a constant at either end, a selected payload or a mux that reuses one data bit.
 
+[Column reads](orientation/README.md) use a fixed address bit to exclude
+reset fields or alternating columns. [Port connections](../../../conn_arrays/columns/check_columns.py)
+check both trace directions for the same read addresses.
+
 ## Replay
 
 Run from this directory with Python 3.10 or later, Icarus Verilog (`iverilog` and `vvp`) and Yosys with Slang on PATH. The checker needs no svlens executable.
@@ -21,6 +25,19 @@ Icarus clocks each launch combination into the actual FFs. The testbench deposit
 Yosys maps the original RTL to single-bit gates. The checker walks each storage D pin back to the launch Q pins. A path through a mux select has role `control`. Operand paths have role `data`. The checker evaluates the gates on all snapshots, compares each D bit with Icarus and rejects any discrepancy between structural support, functional influence and the supplied labels.
 
 **The prior storage value matters.** For `packed_low`, a selected write clears bit 0. With that bit initially one, toggling the enable chooses between holding one and writing zero. A zero-only initial state hides 48 real control dependencies across the suite. An all-ones initial state hides 16. These results describe one binary update. They make no assumptions about reset reachability, physical timing or CDC safety.
+
+## Fixed address bits on writes
+
+The checker scores `column_writes()` separately. In six designs the enable
+chooses which of two data bits to write. Each bit can reach four of eight
+destinations. A constant in the low, middle or high address position
+selects those destinations for both declaration directions. The third data
+bit is an absent source. The two variable address bits and the enable can
+each change every destination, depending on its previous value.
+
+These 288 pairs comprise 48 data paths, 144 control paths and 96 absent
+pairs. Both launch layouts cover all 16,384 states in each design, for
+196,608 captures checked against Yosys.
 
 ## A full word at the trace limit
 

@@ -1,7 +1,7 @@
-"""Two-word writes. The rightmost word in the declaration has offset zero."""
+"""Indexed writes. The rightmost element in the declaration has offset zero."""
 
 
-def design(declaration, flat, word, *, target="mem[idx]", guard="en"):
+def storage(declaration, flat, update):
     return f"""module top(input logic a, rst_n, i, e, s, input logic [2:0] data, output logic [7:0] flat);
     logic idx, en, sel;
     logic [2:0] d;
@@ -9,10 +9,14 @@ def design(declaration, flat, word, *, target="mem[idx]", guard="en"):
     always_ff @(posedge a or negedge rst_n)
         if (!rst_n) begin idx <= 0; en <= 0; sel <= 0; d <= 0; end
         else begin idx <= i; en <= e; sel <= s; d <= data; end
-    always_ff @(posedge a) if ({guard}) {target} <= {word};
+    always_ff @(posedge a) {update}
     assign flat = {flat};
 endmodule
 """
+
+
+def design(declaration, flat, word, *, target="mem[idx]", guard="en"):
+    return storage(declaration, flat, f"if ({guard}) {target} <= {word};")
 
 
 def cases():
@@ -34,6 +38,26 @@ def cases():
                 "sel": {(0, j + offset, "control") for j in select for offset in (0, 4)},
             }
             yield f"{layout}_{name}", design(declaration, flat, word), pins
+
+
+def column_writes():
+    """One fixed index bit separates the two mutually exclusive data paths."""
+    for dim, ascending in (("[7:0]", False), ("[0:7]", True)):
+        for place in range(3):
+            targets = []
+            for bit in (0, 1):
+                index = ["idx", "sel"]
+                index.insert(2 - place, f"1'b{bit}")
+                targets.append("mem[{" + ", ".join(index) + "}]")
+            update = f"""begin
+        if (en) {targets[0]} <= d[0];
+        if (!en) {targets[1]} <= d[1];
+    end"""
+            data = {(((7 - j if ascending else j) >> place) & 1, j, "data") for j in range(8)}
+            pins = {key: {(0, j, "control") for j in range(8)} for key in ("idx", "en", "sel")}
+            pins["d"] = data
+            name = f"columns_{'up' if ascending else 'down'}_{place}"
+            yield name, storage(dim + " mem", "mem", update), pins
 
 
 def separate_sources(rtl):

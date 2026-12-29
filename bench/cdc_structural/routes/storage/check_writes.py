@@ -9,9 +9,9 @@ from functools import cache
 from pathlib import Path
 
 if __package__:
-    from .write_cases import cases, separate_sources
+    from .write_cases import cases, column_writes, separate_sources
 else:
-    from write_cases import cases, separate_sources
+    from write_cases import cases, column_writes, separate_sources
 
 
 # Row number is {idx, en, sel, d[2:0], previous_flat[7:0]}.
@@ -152,10 +152,10 @@ def check(name, rtl, pins):
     return values
 
 
-if __name__ == "__main__":
+def verify(designs):
     seen = set()
     totals = Counter()
-    for name, rtl, pins in cases():
+    for name, rtl, pins in designs:
         if name in seen:
             raise ValueError(f"Duplicate case {name}")
         seen.add(name)
@@ -169,3 +169,8 @@ if __name__ == "__main__":
         totals["missed_zero"] += len(active - influence(original, 0))
         totals["missed_ones"] += len(active - influence(original, 255))
     print(f"Verified {len(seen)} cases in two FF layouts, {STATES} captures each. Unique labels: {dict(totals)}")
+
+
+if __name__ == "__main__":
+    verify(cases())
+    verify(column_writes())

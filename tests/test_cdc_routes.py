@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from itertools import chain
 from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
@@ -46,7 +47,7 @@ from storage.check_pressure import cases as storage_pressure
 from storage.fields.field_cases import cases as field_writes
 from storage.orientation.check_orientation import cases as column_reads
 from storage.write_cases import cases as word_writes
-from storage.write_cases import separate_sources
+from storage.write_cases import column_writes, separate_sources
 from syndrome.check_syndrome import cases as syndrome_cases
 from syndrome.check_syndrome import pressure as syndrome_pressure
 from tasks.bounded.check_labels import cases as bounded_tasks
@@ -91,7 +92,7 @@ class RouteEvidence(unittest.TestCase):
                         self.assertCountEqual(reported, ["top." + signal for signal in resets])
 
     def test_dynamic_write_keeps_the_word_layout_at_every_possible_address(self):
-        for name, rtl, pins in word_writes():
+        for name, rtl, pins in chain(word_writes(), column_writes()):
             with self.subTest(name=name):
                 rows, net = self.run_case(separate_sources(rtl), "--extended-checks")
                 actual = {source: set() for source in pins}

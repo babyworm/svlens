@@ -647,7 +647,12 @@ has the path of that port: `top.bus.tx.valid`.
   source copy one of its bits on each passing clock edge with asynchronous
   controls inactive. The original CDC finding remains. This describes the
   data input only. It establishes neither safe clock gating nor payload
-  stability. Clock gates remain load enables and retain their `hold_check`.
+  stability. A single asynchronous reset can clear or set each lane.
+  The test uses the source polarity with that reset inactive. A load
+  enable, an unrelated OR input or an inverted data lane is not a copy.
+  Clock gates remain load enables and retain their `hold_check`.
+  With declared resets the default report keeps independently established
+  sender invariants even for unconditional copies.
 - optional `hold_check` -- whether the source keeps a payload unchanged while
   the other domain captures it; see [Data-hold](#data-hold). Present on
   every `mux_sync` crossing, but not on the `Ac_cdc12` hint that repeats one.
@@ -1733,7 +1738,9 @@ clk_b edge: data_b captures data_a[0], which changed since the previous clk_b ed
 `crossings[*].dest`. Wildcards and partial names do not match. Eligible
 rows are structural `Ac_cdc04` CAUTIONs with `direct_capture: true`,
 a `two_ff`, `three_ff` or `n_ff` chain, uniquely identified endpoints and
-no existing `hold_check`. A warning explains an empty selection. The
+no existing `hold_check`. A warning explains an empty selection. It
+identifies an existing data-hold result at the destination when available.
+Requesting a diagnostic leaves that proof unchanged. The
 existing category, severity, rule, synchronizer, declaration, waiver and
 exit code are preserved. A direct copy alone gives no protocol guarantee.
 

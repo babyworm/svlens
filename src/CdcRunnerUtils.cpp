@@ -1171,9 +1171,14 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
 
     // Checks above append rows without reordering them. Do this before
     // filtering, and after even the declaration/waiver guidance is final.
-    if (!opts.holdDirect.empty() && direct.empty())
+    if (!opts.holdDirect.empty() && direct.empty()) {
+        const bool checked = std::ranges::any_of(
+            crossings, [&](const auto& row) { return row.dest_signal == opts.holdDirect && row.hold_check; });
         std::cerr << "svlens cdc: warning: --data-hold-direct '" << opts.holdDirect
-                  << "' matched no unchecked Ac_cdc04 direct-copy CAUTION. Use the exact destination FF path.\n";
+                  << "' matched no unchecked Ac_cdc04 direct-copy CAUTION. "
+                  << (checked ? "A crossing at this destination already has a data-hold result. See hold_check.\n"
+                              : "Use the exact destination FF path.\n");
+    }
     for (auto& [index, check] : direct)
         crossings[index].hold_check = std::move(check);
     if (opts.ignoreGated) {

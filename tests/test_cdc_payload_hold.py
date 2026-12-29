@@ -1103,7 +1103,13 @@ endmodule
                                                rtl=rtl, **options)
                 self.assertEqual(code, before)
                 row, = report["crossings"]
-                check = row.pop("hold_check")
+                if status == "proven":
+                    # A declared reset already establishes this invariant
+                    # during ordinary analysis. Selecting it must be a no-op.
+                    check = row["hold_check"]
+                    self.assertNotIn("direct_diagnostic", check)
+                else:
+                    check = row.pop("hold_check")
                 self.assertEqual(check["status"], status)
                 self.assertEqual(report, original)
                 if status == "unproven":
@@ -1140,6 +1146,11 @@ endmodule
                     self.assertEqual(report, original)
                     self.assertIn("--data-hold-direct", proc.stderr)
                     self.assertIn("matched no", proc.stderr)
+                    if not extra:
+                        self.assertIn("already has a data-hold result", proc.stderr)
+                        self.assertNotIn("Use the exact destination", proc.stderr)
+                    if target != "usb_startup.stage1":
+                        self.assertIn("Use the exact destination", proc.stderr)
             _, (limited,) = self.crossings("usb_startup", "-D", "DIRECT", "--data-hold-direct",
                                            "usb_startup.stage1", "--data-hold-depth", "2",
                                            rtl=[STARTUP / "usb_startup.sv"], sgdc=(STARTUP / "clocks.sgdc").read_text())
@@ -1175,6 +1186,75 @@ endmodule
                 _, rows = self.crossings("bus_copy", rtl=[path])
                 row, = (r for r in rows if r["dest"] == "bus_copy.data_b" and r["source"] == "bus_copy.data_a")
                 self.assertEqual(row.get("direct_capture", False), not guard, row)
+
+    def test_direct_capture_matches_deasserted_data_for_each_reset_word(self):
+        root = HOLD.parents[2] / "bench/data_hold/direct/resets"
+        with (root / "labels.csv").open() as file:
+            labels = list(csv.DictReader(file))
+        for active in (0, 1):
+            sgdc = ("current_design reset_copy\nclock -name clk_a -period 1 -domain A\n"
+                    f"clock -name clk_b -period 4 -domain B\nreset -name rst -value {active} -async\n")
+            for label in labels:
+                direct = label["direct"] == "1"
+                for word in range(16):
+                    with self.subTest(reset=word, polarity=active, mode=label["behavior"]):
+                        args = ["-D", "HIGH"] if active else []
+                        if direct:
+                            args.extend(["--data-hold-direct", "reset_copy.stage1", "--data-hold-periodic"])
+                        _, rows = self.crossings("reset_copy", *args, "-G", f"Reset={word}",
+                                                 "-G", "Mode=" + label["mode"], sgdc=sgdc,
+                                                 rtl=[root / "reset_copy.sv"])
+                        row, = (r for r in rows if r["dest"] == "reset_copy.stage1"
+                                and r["source"] == "reset_copy.word_q")
+                        self.assertEqual(row.get("direct_capture", False), direct)
+                        if direct:
+                            self.assertEqual((row["rule"], row["category"], row["sync_type"]),
+                                             ("Ac_cdc04", "CAUTION", "two_ff"))
+                            self.assertEqual(row["hold_check"]["status"], "violated")
+                            self.assertEqual(row["hold_check"]["periodic"]["status"], "violated")
+
+    def test_ack_copy_preserves_default_source_invariants(self):
+        ack = STARTUP.parent / "hold_ack"
+        sgdc = ("current_design ack_probe\nclock -name main_clk -period 1 -domain MAIN\n"
+                "clock -name io_clk -period 4 -domain IO\nreset -name rst_n -value 0 -async\n")
+        with (ack / "expected.csv").open() as file:
+            cases = list(csv.DictReader(file))
+        for case in cases:
+            for diagnostic in (False, True):
+                with self.subTest(case=case["id"], diagnostic=diagnostic):
+                    args = ["--data-hold-direct", "ack_probe.first_q"] if diagnostic else []
+                    _, (row,) = self.crossings("ack_probe", *args, "-G", "HEALTHY=" + case["healthy"],
+                                               "-G", "COMPLETE=" + case["complete"],
+                                               "-G", "INIT=4'b" + case["init"], rtl=[ack / "ack.sv"], sgdc=sgdc)
+                    self.assertEqual(row["category"], "CAUTION")
+                    self.assertEqual(row["rule"], "Ac_cdc04")
+                    self.assertTrue(row.get("direct_capture"))
+                    if case["source_retained"] == "1":
+                        self.assertEqual(row.get("hold_check", {}).get("status"), "proven")
+                        self.assertTrue(row["hold_check"].get("reset_invariant"))
+                    elif diagnostic:
+                        self.assertEqual(row["hold_check"]["status"], "violated")
+                    else:
+                        self.assertNotIn("hold_check", row)
+
+    def test_reset_to_one_does_not_accept_an_inverted_or_unrelated_input(self):
+        source = """
+module async_load(input logic a, b, rst_n, allow, d, output logic dest);
+    logic src;
+    always_ff @(posedge a) src <= d;
+    always_ff @(posedge b RESET) BODY
+endmodule
+"""
+        for expr, direct in (("src", True), ("~src", False), ("src | allow", False), ("allow & src", False)):
+            for asynchronous in (True, False):
+                with self.subTest(assignment=expr, asynchronous=asynchronous), tempfile.TemporaryDirectory() as tmp:
+                    rtl = Path(tmp, "async_load.sv")
+                    event = "or negedge rst_n" if asynchronous else ""
+                    body = f"if (!rst_n) dest <= 1; else dest <= {expr};"
+                    rtl.write_text(source.replace("RESET", event).replace("BODY", body))
+                    _, rows = self.crossings("async_load", rtl=[rtl])
+                    row, = (r for r in rows if r["source"] == "async_load.src" and r["dest"] == "async_load.dest")
+                    self.assertEqual(row.get("direct_capture", False), direct and asynchronous)
 
     def test_direct_capture_requires_all_readers_to_copy(self):
         # A PLIC-style receiver clocks the entire interrupt vector. A

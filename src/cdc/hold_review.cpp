@@ -926,9 +926,13 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
                 // An unconditional copy of a single lane can still
                 // have a word-level invariant under the operating mode.
                 const bool directLane = answer.no_condition && !answer.direct_copy && query.payload.size() > 1;
+                // A direct D input says nothing about sender stability.
+                // Keep independent reset proofs even on unconditional copies.
+                const bool checkReset = answer.direct_copy && !query.declared_resets.empty();
                 if ((!logic.model_case_names.empty() || !logic.input_case_names.empty() ||
                      !query.case_assumptions.empty() || !query.declared_resets.empty()) &&
-                    answer.check.status == HoldCheck::Status::Unproven && (!answer.no_condition || directLane)) {
+                    answer.check.status == HoldCheck::Status::Unproven &&
+                    (!answer.no_condition || directLane || checkReset)) {
                     answer.word_probe = directLane && query.capture.size() == 1;
                     auto check = logic.checkSource(source, query, answer.check);
                     // A reachable counterexample takes priority over a receiver invariant.

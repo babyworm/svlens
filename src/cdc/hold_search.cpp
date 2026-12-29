@@ -4300,10 +4300,14 @@ private:
             if (sources.contains(data))
                 return true;
             const auto& node = g_.node(data);
-            if (clock.controls.size() != 1 || (data & 1) || node.kind != BitGraph::Kind::And)
+            if (clock.controls.size() != 1 || node.kind != BitGraph::Kind::And)
                 return false;
             const Bit normal = clock.controls.front() ^ 1;
-            return (node.a == normal && sources.contains(node.b)) || (node.b == normal && sources.contains(node.a));
+            // Reset to one is ~(normal & ~source). With reset inactive
+            // the data operand must still have the original source polarity.
+            const Bit inversion = data & 1;
+            return (node.a == normal && sources.contains(node.b ^ inversion)) ||
+                   (node.b == normal && sources.contains(node.a ^ inversion));
         });
     }
 

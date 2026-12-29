@@ -16,6 +16,25 @@ SECOND = (3, 4, 0, 6, 1, 5, 2, 7)
 OUTPUTS = ("first", "second", "again", "mixed")
 
 
+def with_wires():
+    # Even FF pairs with identical permutations have distinct intermediate
+    # nets. Exchanging just the path identifiers must be observable.
+    rtl = RTL
+    wires = []
+    for name in OUTPUTS[:3]:
+        line = next(line for line in RTL.splitlines() if f"{name} <=" in line)
+        changed = line
+        for i in range(8):
+            alias = f"via_{name}_{i}"
+            wires.append(f"    wire {alias} = word[{i}];")
+            changed = changed.replace(f"word[{i}]", alias)
+        rtl = rtl.replace(line, changed)
+    for i in (2, 7):
+        wires.append(f"    wire choose_{i} = word[{i}];")
+        rtl = rtl.replace(f"word[{i}] ?", f"choose_{i} ?")
+    return rtl.replace("    always_ff @(posedge dst_clk)", "\n".join(wires) + "\n    always_ff @(posedge dst_clk)")
+
+
 def pins():
     result = {
         name: {(i, j, "data") for j, i in enumerate(indices)}
@@ -99,10 +118,14 @@ if __name__ == "__main__":
         root = Path(work)
         (root / "top.sv").write_text(RTL)
         original = captures(root, "top.sv")
-        for stage in ("proc", "proc; opt"):
-            yosys(root, "read_verilog -sv top.sv; hierarchy -check -top top; " + stage +
-                  "; check -assert; write_json net.json; write_verilog -noattr net.sv")
-            net = json.loads((root / "net.json").read_text())["modules"]["top"]
-            if trace(net) != pins() or captures(root, "net.sv") != original:
-                raise ValueError(f"{stage}: pin roles or receiver samples changed")
-    print(sum(map(len, pins().values())), "active pin pairs of 256, 768 matched captures")
+        for rtl in (RTL, with_wires()):
+            (root / "top.sv").write_text(rtl)
+            if rtl != RTL and captures(root, "top.sv") != original:
+                raise ValueError("Adding intermediate wires changed the RTL outputs")
+            for stage in ("proc", "proc; opt"):
+                yosys(root, "read_verilog -sv top.sv; hierarchy -check -top top; " + stage +
+                      "; check -assert; write_json net.json; write_verilog -noattr net.sv")
+                net = json.loads((root / "net.json").read_text())["modules"]["top"]
+                if trace(net) != pins() or captures(root, "net.sv") != original:
+                    raise ValueError(f"{stage}: pin roles or receiver samples changed")
+    print(sum(map(len, pins().values())), "active pin pairs of 256 per circuit, 1536 matched captures")

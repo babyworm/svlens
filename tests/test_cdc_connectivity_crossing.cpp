@@ -1933,6 +1933,42 @@ TEST_CASE("CDC FIFO read clock: generated unit copies need matching RTL gate pat
     check(false);
 }
 
+TEST_CASE("Retained path IDs follow distinct FF mappings across gaps and duplicates", "[cdc][paths]") {
+    LogicPaths paths;
+    const auto a = paths.step("top.a", "", {}, false, false);
+    const auto b = paths.step("top.b", "", {}, false, false);
+    FFEdge edge;
+    auto add = [&](int lane, LogicPaths::Id path, bool fresh = true) {
+        BitRoute bits{lane, lane + 1, lane, lane + 1, false, true};
+        paths.record(edge, path, 0, bits, fresh);
+        if (fresh)
+            edge.bit_routes.push_back(bits);
+    };
+    SECTION("Most buses have one shared path") {
+        add(0, a);
+        add(1, a);
+        add(1, b, false);
+        add(2, a);
+        const auto& routes = paths.routes(edge.display_path);
+        CHECK(routes.primary == a);
+        CHECK(routes.fork.replacement == b);
+        CHECK(routes.witnesses.empty());
+        add(3, b);
+        add(4, LogicPaths::missing);
+        CHECK(routes.witnesses == std::vector<LogicPaths::Id>{a, a, a, b, 0});
+    }
+    SECTION("A dropped first path leaves the next lane at its original offset") {
+        add(0, LogicPaths::missing);
+        CHECK_FALSE(edge.display_path);
+        add(1, a);
+        add(1, b, false);
+        add(2, b);
+        const auto& routes = paths.routes(edge.display_path);
+        CHECK(routes.bits.src_lo == 1);
+        CHECK(routes.witnesses == std::vector<LogicPaths::Id>{0, a, b});
+    }
+}
+
 TEST_CASE("Repeated FF traces reuse shared path fragments despite competing branches", "[cdc][paths]") {
     LogicPaths paths;
     std::vector<LogicPaths::Id> steps;

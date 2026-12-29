@@ -18,3 +18,10 @@ Run `python3 bench/cdc_structural/routes/bit_maps/check_maps.py` from the
 project root. There are 35 live data paths, three live selector paths
 and 218 absent pin pairs. These are bit-level dependencies. Multiple
 dependencies can share an RTL path or a packed range in the viewer.
+
+The `with_wires()` variant routes each bit through a named intermediate
+signal and adds `choose_2` and `choose_7` on the mux controls. Its two
+identical permutations must traverse different names. The checker
+repeats the pin and simulation checks for both designs, giving 1,536
+capture samples across the two RTL sources and four netlists. Compare
+names against the source RTL because synthesis may remove aliases.

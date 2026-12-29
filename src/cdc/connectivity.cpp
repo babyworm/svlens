@@ -3914,9 +3914,10 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             continue;
         }
         routes([&](BitRoute route) {
+            const bool fresh = known.emplace(origin.ff, dest, route).second;
             if (auto* paths = g_extended->paths)
-                paths->record(edge.display_path, origin.path, origin.fork, route);
-            if (known.emplace(origin.ff, dest, route).second)
+                paths->record(edge, origin.path, origin.fork, route, fresh);
+            if (fresh)
                 edge.bit_routes.push_back(route);
         });
     }

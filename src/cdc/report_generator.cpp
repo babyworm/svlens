@@ -2528,6 +2528,7 @@ struct DisplayBits {
     // Borrow from the immutable edge list. Equal examples and counts
     // alone can hide different permutations of the remaining lanes.
     const std::vector<BitRoute>& all;
+    bool example(const BitRoute& route) const { return route == primary || route == alternate; }
     bool operator<(const DisplayBits& other) const {
         return std::tie(primary, alternate, all) < std::tie(other.primary, other.alternate, other.all);
     }
@@ -2624,6 +2625,7 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
     std::map<DisplayBits, size_t> bitIds;
     std::vector<const DisplayBits*> mappings;
     std::vector<size_t> edgeBits;
+    std::vector<std::pair<size_t, const LogicPaths::Routes*>> extraPaths;
     std::vector<int32_t> steps(paths ? paths->steps.size() : 0), joins(paths ? paths->joins.size() : 0);
     auto reference = [&](LogicPaths::Id id) {
         if (id & LogicPaths::branch) {
@@ -2667,6 +2669,8 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
                 if (fresh)
                     mappings.push_back(&entry->first);
                 edgeBits.back() = entry->second;
+                if (routes && bits.all.size() > (bits.primary == bits.alternate ? 1u : 2u))
+                    extraPaths.emplace_back(edgeBits.size() - 1, routes);
             }
             if (routes) {
                 out << ',' << reference(routes->primary);
@@ -2700,7 +2704,7 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
             }
             bool more = false;
             for (const auto& route : mapping.all) {
-                if (route == mapping.primary || route == mapping.alternate)
+                if (mapping.example(route))
                     continue;
                 out << (more ? "," : ",\"more\":[");
                 writeBitRoute(out, route);
@@ -2711,6 +2715,41 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
             out << '}';
         }
         out << ']';
+        // FF pairs can share a permutation while passing through different
+        // signals. Store the additional paths by edge, in bit_maps.more order.
+        if (!extraPaths.empty()) {
+            out << ",\"more_paths\":{";
+            std::vector<LogicPaths::Id> refs;
+            bool comma = false;
+            for (auto [i, routes] : extraPaths) {
+                if (comma)
+                    out << ',';
+                comma = true;
+                out << '"' << i << "\":";
+                if (routes->witnesses.empty()) {
+                    out << reference(routes->primary);
+                    continue;
+                }
+                refs.clear();
+                const auto& mapping = *mappings[edgeBits[i]];
+                for (size_t j = 0; j < mapping.all.size(); ++j)
+                    if (!mapping.example(mapping.all[j]))
+                        refs.push_back(routes->witnesses.at(j));
+                auto ref = [&](LogicPaths::Id id) { return id ? reference(id) : 0; };
+                if (!refs.empty() && std::ranges::all_of(refs, [&](auto id) { return id == refs.front(); }))
+                    out << ref(refs.front());
+                else {
+                    out << '[';
+                    for (size_t j = 0; j < refs.size(); ++j) {
+                        if (j)
+                            out << ',';
+                        out << ref(refs[j]);
+                    }
+                    out << ']';
+                }
+            }
+            out << '}';
+        }
         out << ",\"joins\":[";
         // Referencing a child may grow pairs. Use indices instead of recursion.
         for (size_t i = 0; i < pairs.size(); ++i) {

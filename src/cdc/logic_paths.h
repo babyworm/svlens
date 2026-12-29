@@ -52,6 +52,8 @@ struct LogicPaths {
         Fork fork;
         BitRoute bits;
         BitRoute alternate;
+        // Empty when all mappings use primary. Otherwise indexed like FFEdge::bit_routes.
+        std::vector<Id> witnesses;
     };
     std::vector<Step> steps;
     std::vector<std::pair<Id, Id>> joins;
@@ -71,14 +73,33 @@ struct LogicPaths {
         return Id(forks.size());
     }
 
-    // A primary path may be shared by unrelated FF pairs. Keep each
-    // selection on its own edge, including across masked-edge removal.
-    void record(Id& handle, Id path, Id split, const BitRoute& bits) {
+    // Called before appending a new mapping. Repeated inputs can improve
+    // the examples but must never shift the indices of later mappings.
+    void record(FFEdge& edge, Id path, Id split, const BitRoute& bits, bool fresh) {
+        const bool first = !edge.display_path;
+        recordExample(edge.display_path, path, split, bits);
+        if (!edge.display_path)
+            return;
+        auto& saved = edges[edge.display_path - 1];
+        if (first)
+            saved.witnesses.resize(edge.bit_routes.size(), 0);
+        if (!fresh)
+            return;
+        if (saved.witnesses.empty() && path != saved.primary)
+            saved.witnesses.resize(edge.bit_routes.size(), saved.primary);
+        if (!saved.witnesses.empty())
+            saved.witnesses.push_back(path == missing ? 0 : path);
+    }
+
+    const Routes& routes(Id handle) const { return edges.at(handle - 1); }
+
+private:
+    void recordExample(Id& handle, Id path, Id split, const BitRoute& bits) {
         if (!path || path == missing)
             return;
         if (!handle) {
             // Coalesced prefixes have identical bit ranges and roles by construction.
-            edges.push_back({path, split ? forks[split - 1] : Fork{}, bits, bits});
+            edges.push_back({path, split ? forks[split - 1] : Fork{}, bits, bits, {}});
             handle = Id(edges.size());
             return;
         }
@@ -98,8 +119,7 @@ struct LogicPaths {
         }
     }
 
-    const Routes& routes(Id handle) const { return edges.at(handle - 1); }
-
+public:
     Id step(std::string_view name, std::string_view op, slang::SourceLocation site, bool control, bool possible) {
         // Different lanes of the same assignment share one displayed hop.
         const auto hash = std::hash<std::string_view>{}(name) ^ std::hash<slang::SourceLocation>{}(site);

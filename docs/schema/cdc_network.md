@@ -18,8 +18,8 @@ no mapping was exported. Multiple edges can share a mapping.
 * `primary` and optional `alternate` describe the examples. Two paths
   can have the same mapping. An edge can also retain a mapping without
   an ordered path.
-* `more`, when present, contains the rest of the retained ranges. These
-  have no individual RTL path attached.
+* `more`, when present, contains the rest of the retained ranges. Use
+  the edge index to look up their paths in `more_paths`.
 * `count` is the number of ranges, including the examples. It counts
   mappings, not individual bits. Older HTML exports may contain fewer
   examples than `count` and omit `more`. Check the count before using
@@ -53,3 +53,25 @@ def mappings(network, i):
 
 [The bus permutation fixture](../../bench/cdc_structural/routes/bit_maps/README.md)
 checks the mapping table against simulation and netlist pins.
+
+## Following the RTL path for one mapping
+
+A positive ID `n` refers to `steps[n-1]`. Negative IDs concatenate two
+fragments. For ID `-n`, expand `joins[2*(n-1)]` followed by
+`joins[2*(n-1)+1]`. The steps start after the launch FF and include the
+capture assignment. Check the final name against the receiver.
+
+* `edges[i][3]`, when present, gives the primary path. To follow the
+  other example, replace the first occurrence of fragment `edges[i][4]`
+  with `edges[i][5]` during expansion. Without these two fields an
+  alternate mapping shares the primary steps.
+* `more_paths[str(i)]` gives a path ID for the extra mappings in
+  `bit_maps[edge_bits[i]].more`. An integer applies to all of them.
+  An array gives one ID per entry in the same order. Read these IDs
+  directly without the replacement used for the alternate example.
+  A missing entry or zero means the steps are unavailable. Earlier
+  reports may omit the entire object.
+
+Keep path IDs with the edge even if it shares a bit map with another
+FF pair. A path is one structural example. Its presence does not prove
+the selected signal changes in a data-hold counterexample.

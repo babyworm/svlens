@@ -16,6 +16,7 @@ sys.path.insert(0, str(CASES))
 sys.path.insert(0, str(CASES.parent))
 from bit_maps.check_maps import RTL as mapped_rtl
 from bit_maps.check_maps import pins as mapped_pins
+from bit_maps.check_maps import with_wires
 from case_fields.check_fields import cases as case_fields
 from check_pads import pads
 from check_project import (
@@ -93,6 +94,40 @@ class RouteEvidence(unittest.TestCase):
                         else:
                             actual.extend((a, b, role) for a in src for b in dst)
                     self.assertCountEqual(actual, expected, name)
+
+    def test_additional_mapping_steps_are_local_to_their_own_ff_pair(self):
+        def names(net, ref):
+            if ref > 0:
+                return [net["steps"][ref - 1]["name"]]
+            self.assertLess(ref, 0)
+            i = (-ref - 1) * 2
+            return names(net, net["joins"][i]) + names(net, net["joins"][i + 1])
+
+        for args in ((), ("--extended-checks",)):
+            with self.subTest(args=args):
+                for rtl in (with_wires(), mapped_rtl):
+                    _, net = self.run_case(rtl, *args, "--rtl-context")
+                    self.assertIn("more_paths", net)
+                    counts = 0
+                    for i, edge in enumerate(net["edges"]):
+                        dest = net["nodes"][edge[1]]["name"]
+                        extra = net["bit_maps"][net["edge_bits"][i]]["more"]
+                        refs = net["more_paths"][str(i)]
+                        if isinstance(refs, int):
+                            refs = [refs] * len(extra)
+                        for path, lane in zip(refs, extra, strict=True):
+                            self.assertTrue(path)
+                            steps = names(net, path)
+                            self.assertEqual(steps[-1], dest)
+                            if rtl == mapped_rtl:
+                                self.assertEqual(steps, [dest])
+                            elif dest != "top.mixed":
+                                bit = lane["source"][0]
+                                self.assertEqual(steps, [f"top.via_{dest[4:]}_{bit}", dest])
+                            elif lane["kind"] == "control":
+                                self.assertEqual(steps, ["top.choose_7", dest])
+                            counts += 1
+                    self.assertEqual(counts, 24)
 
     def test_case_selectors_keep_only_the_synthesized_control_pins(self):
         for name, rtl, expected in case_fields():

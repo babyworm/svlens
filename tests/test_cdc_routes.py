@@ -584,8 +584,6 @@ endmodule""")
 
     def test_guarded_padding_keeps_prior_and_competing_controls(self):
         for name, rtl, pins in padded_writes():
-            if name.startswith("last_"):
-                continue
             for args in ((), ("--extended-checks",)):
                 with self.subTest(name=name, args=args):
                     rows, net = self.run_case(rtl, *args)
@@ -593,6 +591,20 @@ endmodule""")
                     self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
                                            and r["rule"] == "Ac_cdc01" and r["category"] != "INFO"],
                                           ["top." + src for src, lanes in pins.items() if lanes])
+
+    def test_snapshot_before_an_indexed_overwrite_uses_only_prior_columns(self):
+        examples = {name: (rtl, pins) for name, rtl, pins in padded_writes()}
+        for name, expected, statement in (
+            ("last_bit", "zero_flip", "words[1][2] = prior;"),
+            ("last_word", "zero_match", "words[0] = {4{prior}};"),
+        ):
+            with self.subTest(name=name):
+                rtl, _ = examples[name]
+                rtl = rtl.replace("always_comb", "logic [7:0] snap; always_comb")
+                rtl = rtl.replace(statement, "snap = words; " + statement).replace("q <= words;", "q <= snap;")
+                rows, net = self.run_case(rtl)
+                self.check_q_pins(net, examples[expected][1])
+                self.assertFalse(any(r["source"] == "top.prior" for r in rows))
 
     def test_padding_only_read_needs_a_real_default_to_remove_the_crossing(self):
         rtl = next(rtl for name, rtl, _ in padded_writes() if name == "guard")

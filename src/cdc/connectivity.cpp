@@ -929,6 +929,7 @@ struct DriverInventory {
 struct ReachingStores {
     const slang::ast::Statement* block;
     std::vector<const slang::ast::Expression*> values;
+    bool sliced = false;
 };
 
 // Facts about one instance that do not depend on its hierarchical path.
@@ -1237,8 +1238,17 @@ void recordLocalReads(const slang::ast::Statement& block, const std::vector<Assi
             return true;
         return std::ranges::any_of(entry.second, [&](const AssignInfo* w) {
             const auto& assignment = *w->assignment;
-            return w->in_loop || w->body_guards || !w->jumps.empty() || assignment.isNonBlocking() ||
-                   assignment.isCompound() || assignment.isLValueArg() || namedSignal(assignment.left()) != entry.first;
+            if (w->in_loop || w->body_guards || !w->jumps.empty() || assignment.isNonBlocking() ||
+                assignment.isCompound() || assignment.isLValueArg() || assignment.timingControl)
+                return true;
+            if (namedSignal(assignment.left()) == entry.first)
+                return false;
+            // Keep a single, bounded target per assignment. A concatenated
+            // LHS can write several slices with a shared RHS expression.
+            if (w->target != &assignment.left())
+                return true;
+            const auto part = signalBits(*w->target);
+            return !part || !part->exact || part->symbol != entry.first;
         });
     });
     if (stores.empty())
@@ -1263,8 +1273,14 @@ void recordLocalReads(const slang::ast::Statement& block, const std::vector<Assi
             if ((before && prior >= before) || (at && reaches(*prior, *at) == Reach::None) || assigned.covers(*prior))
                 continue;
             live.values.push_back(&prior->assignment->right());
+            // A slice cannot establish a complete initialization. Record
+            // the read position now and apply fixed overwrites per bit later.
+            if (namedSignal(*prior->target) != symbol) {
+                live.sliced = true;
+                continue;
+            }
             if (assigned.add(*prior, at ? at->path : std::span<const BlockStep>{})) {
-                if (live.values.size() < candidates.size())
+                if (live.sliced || live.values.size() < candidates.size())
                     facts.local_reads.emplace(std::pair{expr, symbol}, std::move(live));
                 return;
             }
@@ -3751,6 +3767,17 @@ private:
                                                 driver->target_expr != nullptr, local, prior});
                     };
                     const auto target = intersect(bits, driver->target);
+                    std::vector<BitRange> overwritten;
+                    if (stores && stores->sliced && driver->block == stores->block && driver->exact &&
+                        active.size() <= kMaxIndexedRows) {
+                        for (auto* later : std::span(active).subspan(i + 1)) {
+                            if (later->block != driver->block || !later->unconditional || !later->exact ||
+                                later->target_expr)
+                                continue;
+                            if (auto part = intersect(target, later->target); !part.empty())
+                                overwritten.push_back(part);
+                        }
+                    }
                     const auto* selected = write_ && from.path == write_->root.path && !driver->block && !driver->logic
                                                ? write_->simplify(*value)
                                                : nullptr;
@@ -3768,6 +3795,13 @@ private:
                                        }
                                        push(std::move(read), via);
                                    });
+                    } else if (!overwritten.empty()) {
+                        // Preserve blocked reads for pruning even when every column is replaced.
+                        const auto delta = driver->offset - driver->target.lo;
+                        for (auto part : without(target, overwritten))
+                            routeReads(*value, shifted(part, delta), {part, true}, push);
+                        for (auto part : overwritten)
+                            routeReads(*value, shifted(part, delta), {part, true, false, {}, true}, push);
                     } else
                         routeReads(*value, value_bits, {target, driver->exact}, push);
                     auto controls = [&](BitRange output, bool inactive) {
@@ -3783,7 +3817,10 @@ private:
                                 push(std::move(index), {output, false, true, "index", inactive});
                         }
                     };
-                    const auto padding = fixedPadding(*driver, target, std::span(active).first(i));
+                    if (!driver->target_expr && driver->guards.empty())
+                        continue;
+                    auto padding = fixedPadding(*driver, target, std::span(active).first(i));
+                    padding.insert(padding.end(), overwritten.begin(), overwritten.end());
                     if (padding.empty()) {
                         controls(target, false);
                     } else {

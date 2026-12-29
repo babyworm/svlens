@@ -43,6 +43,7 @@ from crowded_prefix.check_prefix import pressure as prefix_pressure
 from enable.check_labels import designs as enabled_stages
 from fsm_influence.check_fsm import cases as fsm_influence_cases
 from index_masks.check_masks import cases as masked_indices
+from index_padding.check_padding import cases as padded_writes
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes as page_writes
@@ -580,6 +581,46 @@ endmodule""")
                     self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
                                            and r["rule"] == "Ac_cdc01" and r["category"] != "INFO"],
                                           ["top.words", "top.addr_q"])
+
+    def test_guarded_padding_keeps_prior_and_competing_controls(self):
+        for name, rtl, pins in padded_writes():
+            if name.startswith("last_"):
+                continue
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    self.check_q_pins(net, pins)
+                    self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
+                                           and r["rule"] == "Ac_cdc01" and r["category"] != "INFO"],
+                                          ["top." + src for src, lanes in pins.items() if lanes])
+
+    def test_padding_only_read_needs_a_real_default_to_remove_the_crossing(self):
+        rtl = next(rtl for name, rtl, _ in padded_writes() if name == "guard")
+        rtl = rtl.replace("q <= words;", "q <= {8{words[0][3]}};")
+        for init in ("'0", "'1", "'x"):
+            with self.subTest(init=init):
+                rows, net = self.run_case(rtl.replace("words = '0;", f"words = {init};"))
+                expected = set() if init == "'0" else {"top.idx", "top.en"}
+                self.assertEqual({net["nodes"][a]["name"] for a, *_ in net["edges"]}, expected)
+                self.assertCountEqual([(r["source"], r["category"]) for r in rows if r["dest"] == "top.q"
+                                       and r["rule"] == "Ac_cdc01"], [(s, "VIOLATION") for s in expected])
+
+    def test_word_select_controls_only_columns_that_can_change(self):
+        for name, rtl, pins in selected_words():
+            if not name.startswith("flags_"):
+                continue
+            width = int(name[-1])
+            all_bits = {(i, j, "control") for i in range(width) for j in range(8 * (1 << width))}
+            for default in ("'0", "'1", "'x", None):
+                init = f"words = {default};" if default else ""
+                reference = pins if default == "'0" else dict(pins, select_q=all_bits)
+                for args in ((), ("--extended-checks",)):
+                    with self.subTest(name=name, default=default, args=args):
+                        rows, net = self.run_case(rtl.replace("words = '0;", init), *args)
+                        self.check_q_pins(net, reference)
+                        self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
+                                               and r["rule"] == "Ac_cdc01" and r["category"] != "INFO"],
+                                              ["top.select_q", "top.value_q"])
 
     def test_byte_loop_keeps_the_selected_payload_and_mask_bits(self):
         for name, rtl, pins in selected_words():

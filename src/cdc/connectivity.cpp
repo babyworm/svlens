@@ -904,6 +904,7 @@ struct Driver {
     const slang::ast::Statement* choice = nullptr;
     const slang::ast::Statement* arm = nullptr;
     bool loop = false;
+    bool unconditional = false;
     std::vector<FixedIndex> indices;
 };
 
@@ -1419,6 +1420,9 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                         source.choice = write.outer_choice;
                         source.arm = write.outer_arm;
                         source.loop = write.in_loop;
+                        source.unconditional = write.path.empty() && write.guards.empty() && write.jumps.empty() &&
+                                               !write.in_loop && !write.assignment->isLValueArg() &&
+                                               !write.assignment->timingControl;
                     }
                     source.logic = write.assignment->isCompound() || !source.guards.empty();
                     source.shared = block.procedureKind == PK::Always && !source.guards.empty();
@@ -1616,6 +1620,49 @@ std::vector<const Driver*> driversOf(const std::vector<Driver>& drivers, const D
     for (const auto i : found)
         active.push_back(&drivers[i]);
     return active;
+}
+
+std::optional<uint8_t> literalBit(const slang::ast::Expression& expr, int64_t bit) {
+    using namespace slang::ast;
+    if (bit < 0 || bit >= widthOf(expr))
+        return std::nullopt;
+    if (const auto* fixed = expr.getConstant(); fixed && fixed->isInteger())
+        return fixed->integer()[int32_t(bit)].value;
+    if (const auto* lit = expr.as_if<IntegerLiteral>())
+        return lit->getValue()[int32_t(bit)].value;
+    if (const auto* lit = expr.as_if<UnbasedUnsizedIntegerLiteral>())
+        return lit->getLiteralValue().value;
+    return std::nullopt;
+}
+
+// A selected row cannot change a padding bit already set to the same
+// constant. Even a conditional intervening store ends that proof.
+std::vector<BitRange> fixedPadding(const Driver& write, BitRange target, std::span<const Driver* const> prior) {
+    std::vector<BitRange> fixed;
+    if (!write.target_expr || !write.block || !write.exact || write.writer || write.loop || prior.empty() ||
+        prior.size() > kMaxIndexedRows || !write.value || widthOf(*write.value) > 32)
+        return fixed;
+    const auto bits = svlens::fixedIndexBits(*write.value);
+    if (!bits.fixed)
+        return fixed;
+    for (auto i = target.lo; i < target.hi; ++i) {
+        const auto bit = i - write.target.lo + write.offset;
+        if (bit < 0 || bit >= 32 || !(bits.fixed & (uint64_t{1} << bit)))
+            continue;
+        for (const auto* d : std::views::reverse(prior)) {
+            if (i < d->target.lo || i >= d->target.hi)
+                continue;
+            if (d->block == write.block && d->unconditional && !d->target_expr && d->exact && d->value &&
+                literalBit(*d->value, i - d->target.lo + d->offset) == ((bits.value >> bit) & 1)) {
+                if (fixed.empty() || fixed.back().hi != i)
+                    fixed.push_back({i, i + 1});
+                else
+                    fixed.back().hi = i + 1;
+            }
+            break;
+        }
+    }
+    return fixed;
 }
 
 // In extended mode, retain both ends of a route. The output offsets here
@@ -2906,12 +2953,8 @@ struct WriteConditions {
         using namespace slang::ast;
         if (depth > 64 || --budget < 0 || bit < 0 || bit >= widthOf(expr))
             return false;
-        if (const auto* fixed = expr.getConstant(); fixed && fixed->isInteger())
-            return fixed->integer()[int32_t(bit)].value == 0;
-        if (const auto* lit = expr.as_if<IntegerLiteral>())
-            return lit->getValue()[int32_t(bit)].value == 0;
-        if (const auto* lit = expr.as_if<UnbasedUnsizedIntegerLiteral>())
-            return lit->getLiteralValue().value == 0;
+        if (const auto value = literalBit(expr, bit))
+            return *value == 0;
         if (const auto* cast = expr.as_if<ConversionExpression>();
             cast && expr.type->isIntegral() && cast->operand().type->isIntegral())
             return zero(frame, cast->operand(), bit, depth + 1, required);
@@ -3727,16 +3770,27 @@ private:
                                    });
                     } else
                         routeReads(*value, value_bits, {target, driver->exact}, push);
-                    for (const auto* guard : driver->guards) {
-                        expression = guard;
-                        routeReads(*guard, {}, {target, false, true, "if"}, push);
-                    }
-                    if (driver->target_expr) {
-                        expression = driver->target_expr;
-                        std::vector<SignalBits> indices;
-                        collectIndexReads(*driver->target_expr, indices);
-                        for (auto& index : indices)
-                            push(std::move(index), {target, false, true, "index"});
+                    auto controls = [&](BitRange output, bool inactive) {
+                        for (const auto* guard : driver->guards) {
+                            expression = guard;
+                            routeReads(*guard, {}, {output, false, true, "if", inactive}, push);
+                        }
+                        if (driver->target_expr) {
+                            expression = driver->target_expr;
+                            std::vector<SignalBits> indices;
+                            collectIndexReads(*expression, indices);
+                            for (auto& index : indices)
+                                push(std::move(index), {output, false, true, "index", inactive});
+                        }
+                    };
+                    const auto padding = fixedPadding(*driver, target, std::span(active).first(i));
+                    if (padding.empty()) {
+                        controls(target, false);
+                    } else {
+                        for (auto part : padding)
+                            controls(part, true);
+                        for (auto part : without(target, padding))
+                            controls(part, false);
                     }
                     continue;
                 }

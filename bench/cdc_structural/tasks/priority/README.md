@@ -130,3 +130,10 @@ pairs. Each new shadow case added one false positive. Comparing
 unchanged operands and operators recovers the two missed pairs and
 excludes both false positives. The expanded set has a new statement
 limit control, `write_barrier`, to keep coverage failures visible.
+
+## Before optimization
+
+The [arrival experiment](arrivals/README.md) checks the intermediate
+muxes separately. All eight discarded sources disappear during synthesis.
+Three can cause pulses in the unoptimized cone when select pins arrive
+at different times. Keep that evidence separate from the settled labels.

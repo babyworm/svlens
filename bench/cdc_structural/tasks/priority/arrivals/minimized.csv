@@ -1,0 +1,12 @@
+name,body
+overwritten_data,q <= r;
+same_guard,q <= r; if (r) q <= l;
+intervening,q <= r;
+guard_only,q <= r;
+module_value,q <= r;
+live_guard,q <= 1'b0; if (r) q <= r;
+default_preserved,q <= l; if (r) q <= r;
+target_interleave,q <= 1'b0; snapshot <= 1'b0; if (r) snapshot <= l; if (r) q <= r;
+statements,logic v; v = r ^ l; q <= v; if (r ^ l) q <= l; if (l) q <= r;
+xor_shadow,q <= r;
+not_shadow,q <= l;

@@ -2059,10 +2059,18 @@ std::vector<const slang::ast::Expression*> caseSelectors(const slang::ast::CaseS
     return hi || fields.size() == concat->operands().size() ? std::vector{&choice.expr} : fields;
 }
 
+const slang::ast::AssignmentExpression* blockingWrite(const slang::ast::Statement& arm) {
+    using namespace slang::ast;
+    const auto* effect = arm.as_if<ExpressionStatement>();
+    const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
+    return write && !write->isNonBlocking() && !write->isCompound() && !write->timingControl ? write : nullptr;
+}
+
 // A local blocking update changes the substitution at this point. Both
 // alternatives must use the old binding, including an implicit else.
 const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const slang::ast::Statement& stmt,
-                                         const slang::ast::SubroutineSymbol& sub) {
+                                         const slang::ast::SubroutineSymbol& sub,
+                                         const slang::ast::Expression* prior = nullptr) {
     using namespace slang::ast;
     const auto* branch = stmt.as_if<ConditionalStatement>();
     const auto* match = stmt.as_if<CaseStatement>();
@@ -2074,14 +2082,9 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
                match->condition != CaseStatementCondition::Normal || match->items.size() != 1 ||
                match->items.front().expressions.size() != 1)
         return nullptr;
-    auto update = [](const Statement& arm) {
-        const auto* effect = arm.as_if<ExpressionStatement>();
-        const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
-        return write && !write->isNonBlocking() && !write->isCompound() && !write->timingControl ? write : nullptr;
-    };
-    const auto* yes = update(branch ? branch->ifTrue : *match->items.front().stmt);
+    const auto* yes = blockingWrite(branch ? branch->ifTrue : *match->items.front().stmt);
     const auto* other = branch ? branch->ifFalse : match->defaultCase;
-    const auto* no = other ? update(*other) : nullptr;
+    const auto* no = other ? blockingWrite(*other) : nullptr;
     if (!yes || (other && !no))
         return nullptr;
     auto target = [](const Expression& e) {
@@ -2117,9 +2120,11 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         nodes.emplace<BinaryExpression>(BinaryOperator::CaseEquality, nodes.getBitType(), *test, *key, range, range);
     const ConditionalExpression::Condition guard{taken};
     auto& lhs = const_cast<Expression&>(yes->left());
+    if (no)
+        prior = &no->right();
     auto* value = nodes.emplace<ConditionalExpression>(
         *lhs.type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}), range.start(),
-        const_cast<Expression&>(yes->right()), const_cast<Expression&>(no ? no->right() : lhs), range, false, false);
+        const_cast<Expression&>(yes->right()), const_cast<Expression&>(prior ? *prior : lhs), range, false, false);
     auto* write = nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs.type, lhs, *value, nullptr, range);
     return nodes.emplace<ExpressionStatement>(*write, range);
 }
@@ -2521,9 +2526,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 // choice binds each arm without allowing conditional effects.
                 const auto* branch = stmt.as_if<ConditionalStatement>();
                 const auto* update = branch && branch->ifFalse ? localChoice(nodes, stmt, *callee) : &stmt;
-                const auto* effect = update ? update->as_if<ExpressionStatement>() : nullptr;
-                const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
-                if (!write || write->isNonBlocking() || write->isCompound() || write->timingControl)
+                const auto* write = update ? blockingWrite(*update) : nullptr;
+                if (!write)
                     return false;
                 const auto* lhs = write->left().as_if<NamedValueExpression>();
                 if (!lhs || !lhs->type->isSimpleBitVector() || (branch && references.contains(&lhs->symbol)))
@@ -2628,9 +2632,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     // Only adjacent unconditional writes to an automatic local can be
     // skipped here. A scheduled assignment between them samples its input.
     auto simpleWrite = [&](const Statement& stmt) -> std::pair<const ValueSymbol*, std::optional<BinaryOperator>> {
-        const auto* effect = stmt.as_if<ExpressionStatement>();
-        const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
-        if (!write || write->isNonBlocking() || write->isCompound() || write->timingControl)
+        const auto* write = blockingWrite(stmt);
+        if (!write)
             return {};
         const auto* lhs = write->left().as_if<NamedValueExpression>();
         // A formal on the RHS can read an earlier write to itself.
@@ -2647,6 +2650,40 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             value.type->isEquivalent(*lhs->type))
             return {&lhs->symbol, op->op};
         return {};
+    };
+
+    // Adjacent if (g) and if (!g) define an automatic local on every
+    // binary launch. Neither writes on X/Z. Bind both RHSs in the original
+    // frame so a read of the unwritten local still reports a gap.
+    auto complementary = [&](const ConditionalStatement& a, const ConditionalStatement& b) -> const Statement* {
+        if (a.ifFalse || b.ifFalse || a.conditions.size() != 1 || b.conditions.size() != 1)
+            return nullptr;
+        auto guard = [](const ConditionalStatement& branch) {
+            const auto& test = *branch.conditions.front().expr;
+            const auto* op = test.as_if<UnaryExpression>();
+            const bool negated = op && op->op == UnaryOperator::LogicalNot;
+            const auto& value = negated ? op->operand() : test;
+            return std::pair{value.type->isIntegral() && value.type->getBitWidth() == 1 ? namedSignal(value) : nullptr,
+                             negated};
+        };
+        const auto [g, inverted] = guard(a);
+        if (!g || guard(b) != std::pair{g, !inverted})
+            return nullptr;
+        const auto* first = blockingWrite(a.ifTrue);
+        const auto* second = blockingWrite(b.ifTrue);
+        const auto* lhs = first ? first->left().as_if<NamedValueExpression>() : nullptr;
+        if (!lhs || !second || namedSignal(second->left()) != &lhs->symbol || &lhs->symbol == g ||
+            lhs->symbol.kind != SymbolKind::Variable || !lhs->type->isSimpleBitVector() || !lhs->type->isFourState() ||
+            lhs->type->getBitWidth() > TaskExpansion::maxExpressions)
+            return nullptr;
+        auto it = locals.find(&lhs->symbol);
+        if (it == locals.end() || it->second.value || parts.contains(&lhs->symbol))
+            return nullptr;
+        auto initial = slang::SVInt::createFillX(lhs->type->getBitWidth(), lhs->type->isSigned());
+        auto* unknown = nodes.emplace<IntegerLiteral>(nodes, *lhs->type, initial, false, a.sourceRange);
+        const auto* firstUpdate = localChoice(nodes, a, *sub, unknown);
+        const auto* write = firstUpdate ? blockingWrite(*firstUpdate) : nullptr;
+        return write ? localChoice(nodes, b, *sub, &write->right()) : nullptr;
     };
 
     // Reuse the normal statement visitors so all consumers see the same
@@ -2676,6 +2713,16 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     if (current.first && current == simpleWrite(*list->list[i + 1])) {
                         --expansion.expressions;
                         continue;
+                    }
+                    const auto* first = child->as_if<ConditionalStatement>();
+                    const auto* second = list->list[i + 1]->as_if<ConditionalStatement>();
+                    if (first && second && expansion.remaining >= 4) {
+                        if (const auto* both = complementary(*first, *second)) {
+                            // Each original if also charged its synthesized write.
+                            expansion.remaining -= 3;
+                            ++i;
+                            child = both;
+                        }
                     }
                 }
                 const auto* item = self(self, *child, guarded);

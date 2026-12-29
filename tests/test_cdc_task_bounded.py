@@ -53,6 +53,17 @@ class BoundedTasks(unittest.TestCase):
     def test_function_branches_preserve_both_result_inputs_and_other_arguments(self):
         self.check_branch_cases("function_branches")
 
+    def test_complementary_branches_cover_both_binary_values_without_hiding_gaps(self):
+        self.check_branch_cases("complementary_branches")
+        for case in branches.controls():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=case.name, args=args):
+                    rows, net = analyze(BIN, case.rtl, (*args, "--network-json"), graph=True)
+                    self.assertFalse(net.edges)
+                    row, = rows
+                    self.assertEqual((row["rule"], row["source"]), ("Setup_task", "top." + case.task))
+                    self.assertEqual(row["task_limit"], {"kind": "local_value", "signal": case.signal})
+
     def test_ordered_effects_keep_the_input_snapshot_and_update_the_caller(self):
         for case in chain(effects.cases(), effects.controls(), actual_controls()):
             expected = {("top." + src, "top." + dst) for dst, inputs in case.pin_roles.items()
@@ -92,6 +103,10 @@ class BoundedTasks(unittest.TestCase):
             (undriven().rtl, "v[1]"),
             (Task("logic [2:0] v; logic [2:0] w; v[2] = r; v[0] = l; w = v; q <= w[1];").render(), "v; q"),
             (Task("logic v; if (l) v = r; q <= v;").render(), "v = r"),
+            (Task("logic v; if (l) v = r; if (!r) v = l; q <= v;").render(), "v = r"),
+            (Task("logic v, w; if (l) v = r; if (!l) w = r; q <= v;").render(), "v = r"),
+            (Task("logic v; if (l) v = r; if (!l) v = ~v; q <= v;").render(), "v; q"),
+            (Task("logic v; if (l) v = v; if (!l) v = r; q <= v;").render(), "v; if"),
         ):
             for options in ((), ("--extended-checks",)):
                 with self.subTest(token=token, options=options):

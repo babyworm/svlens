@@ -91,3 +91,18 @@ For example, `and_low` with `ain=0x` and `din=0000` returns X for a
 dynamic RTL read. The mapped mux returns 0 because both inputs are 0.
 The verifier records these differences separately. The labels do not
 establish physical delay or metastability.
+
+## Module boundary checks
+
+[check_ports.py](check_ports.py) puts the same launch and capture FFs
+in separate modules. The input is selected at the receiver port, in
+a continuous assignment, or at the input of an intervening relay.
+Both bus and single-bit drivers use the same 16 index expressions.
+Run `python3 -B bench/cdc_structural/routes/index_masks/check_ports.py`
+to verify all 96 instances after flattening the hierarchy. It also
+simulates the original hierarchical RTL before comparing the pins.
+
+Each capture has six candidate input pins, including the two address
+bits. For the relay design, check the relay input independently too.
+A row naming the entire address bus cannot identify which selector bit
+reaches the input. Score it separately from an exact bit match.

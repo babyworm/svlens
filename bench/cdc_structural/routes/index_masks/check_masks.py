@@ -164,7 +164,7 @@ def expected_table(offsets):
 
 def verify(name, rtl, offsets, labels, tmp, counts):
     (tmp / "top.sv").write_text(rtl)
-    commands = ["read_verilog -sv top.sv", "hierarchy -check -top top", "proc"]
+    commands = ["read_verilog -sv top.sv", "hierarchy -check -top top", "flatten -noscopeinfo", "proc"]
     for stage in ("proc", "mapped"):
         if stage == "mapped":
             commands += ["techmap", "opt_expr", "opt_clean"]

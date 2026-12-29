@@ -18,6 +18,10 @@ range and the intermediate signals on otherwise identical mappings.
 The [blocking assignment cases](comb_order/README.md) sample a shared
 temporary during a process and again after the last assignment.
 
+The [masked register writes](index_writes/README.md) check all prior word
+values against per-address capture tables. They distinguish mapped pins,
+inputs that can change a capture, and feedback that retains old bits.
+
 The [case selector fields](case_fields/README.md) compare the bits used by
 synthesized comparisons with the inputs that can change the RTL output.
 They include first-match priority, ascending ranges and Z wildcards.

@@ -17,6 +17,7 @@ from pages.check_pages import cases as page_cases
 from pages.check_pages import writes
 from repeat.compare import Network
 from tasks.bounded.check_labels import cases as bounded
+from tasks.priority.check_labels import cases as priority
 from tasks.rewrite.check_labels import cases as rewrites
 from tasks.rewrite.limits import cases as limits
 
@@ -96,19 +97,16 @@ def cases():
         case.notice = task, kind, None
         yield case
 
-    for boundary in (False, True):
-        for work in bounded(boundaries=boundary):
-            family = "tasks/bounded/" + ("pressure" if work.limit else "folded")
+    for base, samples in (("bounded", bounded()), ("bounded", bounded(boundaries=True)), ("priority", priority())):
+        for work in samples:
             expected = ("logic" if work.logic else "copy") if work.second else "raw"
-            alerts, graph = [], []
-            for dst, active in work.sources.items():
-                for src in ("p", "t"):
-                    alerts.append((src, dst, expected if src in active else "absent"))
-                    graph.append((src, dst, "data" if src in active else "absent"))
+            group = "pressure" if work.limit else "folded" if base == "bounded" else "writes"
+            graph = [(src, dst, role) for dst, reads in work.roles.items() for src, role in reads.items()]
+            alerts = [(s, d, "absent" if role == "absent" else expected) for s, d, role in graph]
             if work.second:
                 graph.append(("q", "qq", "data"))
             notice = (work.task, *(work.limit or (None, None)))
-            yield Case(family, work.name, work.rtl, alerts, graph, notice)
+            yield Case(f"tasks/{base}/{group}", work.name, work.rtl, alerts, graph, notice)
 
 
 def empty():

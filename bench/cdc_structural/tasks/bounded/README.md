@@ -34,12 +34,12 @@ the local edge from `q` to `qq` in the graph.
 
 ## Reducible cases
 
-The 17 designs with an empty `limit` field have 21 active and 15 inactive
+The 18 designs with an empty `limit` field have 23 active and 15 inactive
 remote pairs. The expected rule depends on the wiring before the first FF.
 
 | Wiring | Active pairs | Expected crossing |
 | --- | ---: | --- |
-| One receiving stage | 16 | Ac_cdc01 VIOLATION |
+| One receiving stage | 18 | Ac_cdc01 VIOLATION |
 | Two stages with input logic | 3 | Ac_cdc02 CAUTION |
 | Two stages with a direct copy | 2 | Ac_cdc01 INFO |
 
@@ -48,6 +48,10 @@ remote pairs. The expected rule depends on the wiring before the first FF.
 * Blocking writes change the task-local value immediately. In
   `local_snapshot`, the first nonblocking assignment samples `p` before
   the local changes. The final write to `q` samples `t`.
+* In `scheduled_writes`, only the last of 48 repeated conditional pairs
+  and the default value matter. Both launch FFs serve as data and
+  control inputs. The [priority cases](../priority/README.md) vary the
+  guards, data sources, assignment order and receiver independently.
 * Repeated bitwise inversions have two outcomes depending on parity.
   With Z on the input, even a double inversion produces X. A repeated
   self-OR or self-AND also produces X for Z. The two-stage cases retain
@@ -55,16 +59,15 @@ remote pairs. The expected rule depends on the wiring before the first FF.
 
 ## Pressure controls
 
-The four designs with `limit` have eight active remote pairs. Each asks
+The three designs with `limit` have six active remote pairs. Each asks
 for a single `Setup_task` INFO notice identifying `task`, the limit kind
 and its value under the current bounded policy. A partial expansion must
 not present a prefix as a complete task. The notice records an analysis
-gap. It gives no credit for detecting the eight real dependencies.
+gap. It gives no credit for detecting the six real dependencies.
 
 | Control | Bound | Why the simple reduction does not apply |
 | --- | ---: | --- |
 | branched_calls | 8 calls | Every wrapper can take a separate write branch. |
-| scheduled_writes | 128 statements | Conditional nonblocking writes have priority in source order. |
 | distinct_operands | 8 expression levels | The chain alternates real XOR inputs. |
 | expanding_reads | 16,384 expression visits | The two reads feed different operations at each step. |
 

@@ -1,0 +1,20 @@
+name,q,p,t,snapshot,snapshot_p,snapshot_t,limit
+overwritten_data,p_i,data,absent,,,,
+same_guard,(p_i === 1'b1) ? t_i : p_i,both,data,,,,
+intervening,p_i,data,absent,,,,
+guard_only,p_i,data,absent,,,,
+module_value,p_i,data,absent,,,,
+live_guard,(p_i === 1'b1) ? p_i : 1'b0,both,absent,,,,
+default_preserved,(p_i === 1'b1) ? p_i : t_i,both,data,,,,
+distinct_guards,(t_i === 1'b1) ? p_i : (p_i === 1'b1) ? t_i : 1'b0,both,both,,,,
+opposite_guard,(p_i === 1'b1) ? t_i : p_i,both,data,,,,
+rebound_guard,(t_i === 1'b1) ? p_i : (p_i === 1'b1) ? t_i : p_i,both,both,,,,
+order,(t_i === 1'b1) ? p_i : (p_i === 1'b1) ? 1'b0 : p_i ^ t_i,both,both,,,,
+late_l,(t_i === 1'b1) ? p_i : (p_i === 1'b1) ? 1'b0 : 1'b1,both,control,,,,
+late_r,(p_i === 1'b1) ? 1'b0 : (t_i === 1'b1) ? p_i : 1'b1,both,control,,,,
+two_targets,(p_i === 1'b1) ? t_i : p_i,both,data,(p_i === 1'b1) ? p_i : 1'b0,both,absent,
+target_interleave,(p_i === 1'b1) ? p_i : 1'b0,both,absent,(p_i === 1'b1) ? t_i : 1'b0,control,data,
+call_depth,p_i ^ t_i,data,data,,,,call_depth
+statements,(t_i === 1'b1) ? p_i : ((p_i ^ t_i) === 1'b1) ? t_i : p_i ^ t_i,both,both,,,,statements
+expression_depth,~(p_i ^ t_i),data,data,,,,expression_depth
+expressions,p_i ^ t_i,data,data,,,,expressions

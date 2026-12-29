@@ -33,6 +33,7 @@ class Case:
     second: bool
     logic: bool
     values: dict
+    roles: dict[str, dict[str, str]]
 
 
 def design(row):
@@ -68,7 +69,7 @@ def design(row):
         op = "&" if form == "and" else "|"
         data = f"v = {start}; " + f"v = v {op} v; " * count
     elif form == "scheduled":
-        # Keep every conditional NBA visible. No local assignment is dead.
+        # The last pair of conditional writes overrides every earlier pair.
         data = "v = r ^ l; q <= v; " + "if (r) q <= l; if (l) q <= r; " * count
     elif form == "xor_chain":
         data = "v = " + " ^ ".join("rl"[i % 2] for i in range(count)) + ";"
@@ -116,6 +117,12 @@ def cases(*, boundaries=False):
             if row["snapshot"]:
                 values["snapshot"] = VALUES[row["snapshot"]]
             sources = {dst: tuple(s for s in ("p", "t") if s + "_i" in expr) for dst, expr in values.items()}
+            roles = {dst: {src: "data" if src in active else "absent" for src in ("p", "t")}
+                     for dst, active in sources.items()}
+            if row["value"] == "guarded":
+                roles["q"]["t"] = "both"
+            if row["value"] == "scheduled":
+                roles["q"] = {"p": "both", "t": "both"}
             limit = row["limit"]
             yield Case(
                 row["name"],
@@ -126,6 +133,7 @@ def cases(*, boundaries=False):
                 row["second"] == "1",
                 row["value"] not in ("p", "t"),
                 values,
+                roles,
             )
 
 

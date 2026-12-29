@@ -1840,6 +1840,71 @@ struct TaskExpansion {
     }
 };
 
+// Within a run of plain nonblocking writes, no value or condition can
+// change before the next assignment samples it. Stop at local rebinding,
+// compound guards and calls. Bound the scan even for an oversized task.
+std::vector<bool> redundantTaskWrites(const slang::ast::StatementList& list) {
+    using namespace slang::ast;
+    if (list.list.size() < 2 || list.list.size() > TaskExpansion::maxStatements)
+        return {};
+    const auto signal = [](const Expression& expr) -> const ValueSymbol* {
+        const auto* ref = expr.as_if<NamedValueExpression>();
+        if (!ref || !ref->type->isSimpleBitVector())
+            return nullptr;
+        return ref->symbol.kind == SymbolKind::FormalArgument || instanceSignal(ref->symbol) ? &ref->symbol : nullptr;
+    };
+    struct Write {
+        const ValueSymbol *target, *guard, *data;
+    };
+    std::vector<Write> writes;
+    for (const auto* stmt : list.list) {
+        const ValueSymbol* guard = nullptr;
+        if (const auto* cond = stmt->as_if<ConditionalStatement>()) {
+            if (cond->ifFalse || cond->check != UniquePriorityCheck::None || cond->conditions.size() != 1 ||
+                cond->conditions[0].pattern || !(guard = signal(*cond->conditions[0].expr))) {
+                writes.push_back({});
+                continue;
+            }
+            stmt = &cond->ifTrue;
+        }
+        const auto* effect = stmt->as_if<ExpressionStatement>();
+        const auto* nba = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
+        if (nba && nba->isNonBlocking() && !nba->isCompound() && !nba->timingControl) {
+            const auto* target = signal(nba->left());
+            const auto* data = signal(nba->right());
+            if (target && instanceSignal(*target) && data) {
+                writes.push_back({target, guard, data});
+                continue;
+            }
+        }
+        writes.push_back({});
+    }
+    std::vector<bool> skip(writes.size());
+    for (size_t i = 0; i < writes.size(); ++i) {
+        const auto& w = writes[i];
+        if (!w.target)
+            continue;
+        // A later write under the same condition wins even for an X or Z
+        // guard because neither branch is taken in that case.
+        for (size_t j = i + 1; j < writes.size() && writes[j].target; ++j)
+            if (writes[j].target == w.target && (!writes[j].guard || writes[j].guard == w.guard)) {
+                skip[i] = true;
+                break;
+            }
+        // After discarding shadowed writes the selected value may already
+        // be the default. Such a guard has no control role at the receiver.
+        if (w.guard && !skip[i])
+            for (size_t j = i; j > 0 && writes[j - 1].target; --j) {
+                const auto& prev = writes[j - 1];
+                if (prev.target == w.target && !skip[j - 1]) {
+                    skip[i] = !prev.guard && prev.data == w.data;
+                    break;
+                }
+            }
+    }
+    return skip;
+}
+
 const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
@@ -2052,8 +2117,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nullptr;
         if (const auto* list = stmt.as_if<StatementList>()) {
             std::vector<const Statement*> items;
+            const auto skip = redundantTaskWrites(*list);
             for (size_t i = 0; i < list->list.size(); ++i) {
                 const auto* child = list->list[i];
+                if (!skip.empty() && skip[i] && expansion.expressions >= 2) {
+                    expansion.expressions -= 2;
+                    continue;
+                }
                 if (!guarded && !locals.empty() && expansion.expressions && i + 1 < list->list.size()) {
                     const auto current = simpleWrite(*child);
                     if (current.first && current == simpleWrite(*list->list[i + 1])) {

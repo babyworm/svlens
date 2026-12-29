@@ -10,11 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench.cdc_structural.score.route_pairs import observe
 from bench.cdc_structural.score.score import analyze
 from bench.cdc_structural.tasks.bounded.check_labels import cases
+from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
 
 class BoundedTasks(unittest.TestCase):
     def test_crossings_and_graph_keep_the_sampled_source(self):
-        for case in chain(cases(), cases(boundaries=True)):
+        for case in chain(cases(), cases(boundaries=True), priority()):
             if case.limit:
                 continue
             rule, category = ("Ac_cdc01", "VIOLATION")
@@ -31,14 +32,17 @@ class BoundedTasks(unittest.TestCase):
                     graph = observe(net)
                     expected = pairs + ([("top.q", "top.qq")] if case.second else [])
                     self.assertCountEqual(list(graph), expected)
-                    for routes in graph.values():
+                    for (src, dst), routes in graph.items():
                         route, = routes
                         self.assertTrue(route["path"])
-                        self.assertEqual(route["role"], "data")
-                        self.assertEqual(route["lanes"], [{"kind": "aligned", "source": [0, 1], "dest": [0, 1]}])
+                        role = "data" if dst == "top.qq" else case.roles[dst[4:]][src[4:]]
+                        self.assertEqual(route["role"], role, (src, dst))
+                        kinds = {"data": ["aligned"], "control": ["control"], "both": ["aligned", "control"]}
+                        self.assertCountEqual(route["lanes"], [
+                            {"kind": k, "source": [0, 1], "dest": [0, 1]} for k in kinds[role]])
 
     def test_unreduced_work_still_warns_without_returning_a_prefix(self):
-        for case in chain(cases(), cases(boundaries=True)):
+        for case in chain(cases(), cases(boundaries=True), priority()):
             if not case.limit:
                 continue
             kind, limit = case.limit

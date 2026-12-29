@@ -62,9 +62,8 @@ class RouteScores(unittest.TestCase):
             self.assertNotIn(key, cases)
             cases.add(key)
             counts[case.family] += len(case.alerts)
-            if case.family != "tasks/bounded/pressure":
-                kinds.update(role for _, _, role in case.graph)
-        self.assertEqual(kinds, {"data": 198, "control": 85, "both": 7, "absent": 153})
+            kinds.update(role for _, _, role in case.graph)
+        self.assertEqual(kinds, {"data": 223, "control": 88, "both": 27, "absent": 163})
         self.assertEqual(
             counts,
             {
@@ -78,8 +77,10 @@ class RouteScores(unittest.TestCase):
                 "tasks/rewrite/sync": 16,
                 "tasks/rewrite/in_budget": 8,
                 "tasks/rewrite/over_budget": 8,
-                "tasks/bounded/folded": 42,
-                "tasks/bounded/pressure": 16,
+                "tasks/bounded/folded": 44,
+                "tasks/bounded/pressure": 14,
+                "tasks/priority/writes": 34,
+                "tasks/priority/pressure": 8,
             },
         )
 
@@ -173,12 +174,13 @@ class RouteScores(unittest.TestCase):
         totals = {k: (len(r["coverage"]), sum(x["match"] for x in r["coverage"].values()))
                   for k, r in results.items()}
         self.assertEqual(totals, {"tasks/rewrite/in_budget": (4, 4), "tasks/rewrite/over_budget": (4, 4),
-                                  "tasks/bounded/folded": (20, 20), "tasks/bounded/pressure": (8, 0)})
+                                  "tasks/bounded/folded": (21, 21), "tasks/bounded/pressure": (7, 0),
+                                  "tasks/priority/writes": (15, 15), "tasks/priority/pressure": (4, 0)})
         folded = results["tasks/bounded/folded"]
-        self.assertEqual((folded["alerts"]["fn"], folded["graph"]["fn"]), (22, 29))
+        self.assertEqual((folded["alerts"]["fn"], folded["graph"]["fn"]), (24, 31))
         self.assertEqual(len(folded["alerts"]["missing_info"]), 2)
         pressure = results["tasks/bounded/pressure"]
-        self.assertEqual((pressure["alerts"]["fn"], pressure["graph"]["fn"]), (13, 13))
+        self.assertEqual((pressure["alerts"]["fn"], pressure["graph"]["fn"]), (11, 11))
 
     def test_task_limit_diagnostic_does_not_clear_missing_alerts(self):
         sample = next(c for c in routes.cases() if c.family == "tasks/bounded/pressure")

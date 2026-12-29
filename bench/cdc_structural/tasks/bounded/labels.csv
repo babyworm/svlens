@@ -17,6 +17,6 @@ or_after_xor,or_xor,14,xor,,0,
 or_logic,or,16,logic_p,,1,
 and_logic,and,16,logic_t,,1,
 branched_calls,branched,12,guarded,,0,call_depth
-scheduled_writes,scheduled,48,scheduled,,0,statements
+scheduled_writes,scheduled,48,scheduled,,0,
 distinct_operands,xor_chain,18,xor,,0,expression_depth
 expanding_reads,branch_tree,14,and,,0,expressions

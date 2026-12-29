@@ -75,9 +75,9 @@ the stated policies and provide no estimate of chip-level error rates.
 Each family in `routes` has two views. Their populations overlap. Do
 not add their totals. The nine original in-budget families have 266 alert labels
 and 388 graph labels. Long calls in the original task suite add eight
-labels to each. Folded task cases add 42 alert and 47 graph labels.
-Pressure cases add another 16 per view. Count the 13 active pairs in
-those cases as misses when only a coverage notice is available.
+labels to each. Bounded tasks add 58 alert and 63 graph labels. Ordered
+task writes add 42 labels to each view. Count active pairs in pressure
+cases as misses when only a coverage notice is available.
 
 * `alerts` follows the same policy as `datasets`. `observed` is a row
   histogram by rule, category and severity. Duplicate rows still score
@@ -119,6 +119,7 @@ python3 -B "$d/tasks/rewrite/check_labels.py"
 python3 -B "$d/tasks/rewrite/limits.py"
 python3 -B "$d/tasks/bounded/check_labels.py" --sat
 python3 -B "$d/tasks/bounded/check_labels.py" --sat --boundaries
+python3 -B "$d/tasks/priority/check_labels.py" --sat
 ```
 
 * [Enable](../routes/enable/README.md) checks the crossing from `src`
@@ -145,3 +146,7 @@ python3 -B "$d/tasks/bounded/check_labels.py" --sat --boundaries
   notice with the correct task name, category and limit. Identical
   limits in different cases count separately. A correct notice still
   leaves any missing active pair as an FN.
+* [Ordered task writes](../tasks/priority/README.md) check the final
+  value of each receiver and independently vary data and guards for
+  role labels. An earlier nonblocking assignment can affect a snapshot
+  even when a later assignment replaces it at the main receiver.

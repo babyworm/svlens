@@ -223,6 +223,44 @@ bool readsOpaque(const BitGraph& g, Word word) {
 
 } // namespace
 
+TEST_CASE("BDD: fixed selectors skip dead fanin without dropping the surviving quantifier", "[cdc][bdd]") {
+    Effort effort{256, false};
+    Bdd bdd(effort, 256);
+    const auto s = bdd.variable(0), data = bdd.variable(1), a = bdd.variable(2), b = bdd.variable(3);
+    const auto cone = bdd.differ(a, b);
+    std::vector<std::vector<bool>> gone(4);
+    gone[0] = {false, true};
+    for (const auto pick : {False, True}) {
+        effort.left = 256;
+        const Fn root = pick ? bdd.ite(s, data, cone) : bdd.ite(s, cone, data);
+        for (const Fn flip : {False, True}) {
+            CAPTURE(pick, flip);
+            // The selector and data are the only two live nodes.
+            effort.left = 2;
+            CHECK(bdd.compose(root ^ flip, {pick}) == (data ^ flip));
+            for (const bool all : {false, true}) {
+                effort.left = 3;
+                CHECK(bdd.before(root ^ flip, {pick, data, a, b}, gone, all) == (all ? False : True));
+            }
+            effort.left = 2;
+            CHECK_THROWS_AS(bdd.compose(root ^ flip, {None}), GiveUp);
+            effort.left = 256;
+            CHECK(bdd.compose(root ^ flip, {None}) == (root ^ flip));
+        }
+    }
+}
+
+TEST_CASE("BDD: a discarded replacement cannot exhaust the node table", "[cdc][bdd]") {
+    Effort effort{256, false};
+    Bdd bdd(effort, 7);
+    const auto s = bdd.variable(0), data = bdd.variable(1), a = bdd.variable(2), b = bdd.variable(3);
+    const auto root = bdd.ite(s, bdd.differ(a, b), data);
+    REQUIRE(bdd.size() == 7);
+    CHECK(bdd.compose(root, {False, None, data}) == data);
+    CHECK(bdd.before(root, {False, data, data, b}, std::vector<std::vector<bool>>(4), false) == data);
+    CHECK_THROWS_AS(bdd.compose(root, {True, None, data}), GiveUp);
+}
+
 TEST_CASE("Payload hold: shared fanin is counted once per group and stops at flop boundaries", "[cdc][bit_model]") {
     const Design design(R"(
         module top(input logic a, b, d, input logic [127:0] flags, input logic [64:0] select);

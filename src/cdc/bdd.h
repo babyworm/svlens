@@ -255,8 +255,14 @@ private:
             return known ^ flip;
         effort_->spend(1);
         const auto at = level(f);
-        const Fn lo = replaced(low(f), by), hi = replaced(high(f), by);
-        const Fn out = ite(at < by.size() && by[at] != None ? by[at] : variable(at), hi, lo);
+        const Fn choice = at < by.size() ? by[at] : None;
+        Fn out;
+        if (choice < 2)
+            out = replaced(choice ? high(f) : low(f), by);
+        else {
+            const Fn lo = replaced(low(f), by), hi = replaced(high(f), by);
+            out = ite(choice == None ? variable(at) : choice, hi, lo);
+        }
         inner_.put(f, out);
         return out ^ flip;
     }
@@ -268,8 +274,14 @@ private:
             return known;
         effort_->spend(1);
         const auto at = level(f);
-        const Fn lo = stepped(low(f), by, gone, all), hi = stepped(high(f), by, gone, all);
-        Fn out = ite(by[at], hi, lo);
+        Fn out;
+        if (by[at] < 2)
+            out = stepped(by[at] ? high(f) : low(f), by, gone, all);
+        else {
+            const Fn lo = stepped(low(f), by, gone, all), hi = stepped(high(f), by, gone, all);
+            out = ite(by[at], hi, lo);
+        }
+        // This level still owns the quantifier when one branch is dead.
         if (!gone[at].empty())
             out = all ? forall(out, gone[at]) : exists(out, gone[at]);
         outer_.put(f, out);

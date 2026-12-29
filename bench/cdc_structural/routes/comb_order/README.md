@@ -1,6 +1,6 @@
 # Blocking assignments at two observation points
 
-These 15 original examples use `tmp` inside one `always_comb` block.
+These 21 original examples use `tmp` inside one `always_comb` block.
 `snap_q` samples a value computed partway through the block. `exit_q`
 samples the value left in `tmp` when execution finishes. Both sample on
 `dst_clk`. The five scalar inputs launch on `src_clk`.
@@ -33,8 +33,8 @@ criteria agree on these inputs.
 
 | Receiver | Connected | Absent |
 | --- | ---: | ---: |
-| `snap_q` | 37 | 38 |
-| `exit_q` | 34 | 41 |
+| `snap_q` | 60 | 45 |
+| `exit_q` | 51 | 54 |
 
 These are pin-level dependencies. A path may serve as data or control.
 The test does not model physical delays or check data-hold.

@@ -146,7 +146,7 @@ class RouteEvidence(unittest.TestCase):
                         self.assertFalse(flags & 64)
                         self.assertTrue(path)
                         actual[dest].add(source)
-                    self.assertEqual(actual["snap_q"], pins["snap_q"])
+                    self.assertEqual(actual, pins)
                     warnings = [(r["source"][4:], r["dest"][4:]) for r in rows
                                 if r["rule"] == "Ac_cdc01" and r["category"] != "INFO"]
                     self.assertCountEqual(warnings, [(src, dst) for dst, sources in pins.items() for src in sources])

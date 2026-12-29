@@ -1171,6 +1171,41 @@ bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& fact
     return !passes.empty();
 }
 
+// How many branches an if or a case has, unless it can pass without taking one.
+std::optional<size_t> branchCount(const slang::ast::Statement& choice) {
+    using namespace slang::ast;
+    if (const auto* test = choice.as_if<ConditionalStatement>(); test && test->ifFalse)
+        return 2;
+    if (const auto* select = choice.as_if<CaseStatement>(); select && select->defaultCase)
+        return select->items.size() + 1;
+    return std::nullopt;
+}
+
+// Scan a block backwards. An outer arm is covered only when every
+// branch of the nested choice writes the whole value.
+struct WrittenArms {
+    std::unordered_map<const slang::ast::Statement*, std::unordered_set<const slang::ast::Statement*>> filled;
+
+    bool covers(const AssignInfo& write) const {
+        return std::ranges::any_of(write.path, [&](const BlockStep& step) {
+            const auto it = filled.find(step.statement);
+            return it != filled.end() && it->second.contains(step.arm);
+        });
+    }
+
+    bool add(const AssignInfo& write, std::span<const BlockStep> at) {
+        for (const auto& step : write.path) {
+            if (std::ranges::find(at, step) != at.end())
+                return true;
+            auto& arms = filled[step.statement];
+            arms.insert(step.arm);
+            if (arms.size() != branchCount(*step.statement))
+                return false;
+        }
+        return true;
+    }
+};
+
 // Keep only stores that can reach this read in the current execution.
 // Without a complete earlier store a latch could still supply the value.
 void recordLocalReads(const slang::ast::Statement& block, const std::vector<AssignInfo>& writes, InstanceFacts& facts) {
@@ -1184,8 +1219,8 @@ void recordLocalReads(const slang::ast::Statement& block, const std::vector<Assi
             return true;
         return std::ranges::any_of(entry.second, [&](const AssignInfo* w) {
             const auto& assignment = *w->assignment;
-            return w->in_loop || !w->jumps.empty() || assignment.isNonBlocking() || assignment.isCompound() ||
-                   assignment.isLValueArg() || namedSignal(assignment.left()) != entry.first;
+            return w->in_loop || w->body_guards || !w->jumps.empty() || assignment.isNonBlocking() ||
+                   assignment.isCompound() || assignment.isLValueArg() || namedSignal(assignment.left()) != entry.first;
         });
     });
     if (stores.empty())
@@ -1193,35 +1228,36 @@ void recordLocalReads(const slang::ast::Statement& block, const std::vector<Assi
     std::unordered_set<const Statement*> entered;
     // Bound the total number of candidate stores inspected per block.
     size_t remaining = 32768;
+    auto record = [&](const Expression* expr, const ValueSymbol* symbol, const BlockRead* at,
+                      const AssignInfo* before) {
+        const auto found = stores.find(symbol);
+        if (found == stores.end() || facts.local_reads.contains({expr, symbol}))
+            return;
+        const auto& candidates = found->second;
+        if (candidates.size() > remaining) {
+            remaining = 0;
+            return;
+        }
+        remaining -= candidates.size();
+        ReachingStores live{&block, {}};
+        WrittenArms assigned;
+        for (const auto* prior : std::views::reverse(candidates)) {
+            if ((before && prior >= before) || (at && reaches(*prior, *at) == Reach::None) || assigned.covers(*prior))
+                continue;
+            live.values.push_back(&prior->assignment->right());
+            if (assigned.add(*prior, at ? at->path : std::span<const BlockStep>{})) {
+                if (live.values.size() < candidates.size())
+                    facts.local_reads.emplace(std::pair{expr, symbol}, std::move(live));
+                return;
+            }
+        }
+    };
     auto remember = [&](const BlockRead& at, const AssignInfo& before) {
         for (const auto* expr : at.expressions) {
             std::vector<SignalBits> reads;
             collectReads(*expr, reads);
-            for (const auto& read : reads) {
-                const auto found = stores.find(read.symbol);
-                if (found == stores.end() || facts.local_reads.contains({expr, read.symbol}))
-                    continue;
-                const auto& candidates = found->second;
-                if (candidates.size() > remaining) {
-                    remaining = 0;
-                    return;
-                }
-                remaining -= candidates.size();
-                ReachingStores live{&block, {}};
-                for (const auto* prior : std::views::reverse(candidates)) {
-                    if (prior >= &before)
-                        continue;
-                    const auto reach = reaches(*prior, at);
-                    if (reach == Reach::None)
-                        continue;
-                    live.values.push_back(&prior->assignment->right());
-                    if (reach == Reach::All) {
-                        if (live.values.size() < candidates.size())
-                            facts.local_reads.emplace(std::pair{expr, read.symbol}, std::move(live));
-                        break;
-                    }
-                }
-            }
+            for (const auto& read : reads)
+                record(expr, read.symbol, &at, &before);
         }
     };
     for (const auto& write : writes) {
@@ -1233,6 +1269,15 @@ void recordLocalReads(const slang::ast::Statement& block, const std::vector<Assi
                 remember(conditionsOf(write, i), write);
         if (!write.in_loop && !write.assignment->isLValueArg())
             remember(readBy(write), write);
+    }
+    // Use source order near the work limit. A null expression is a read at block exit.
+    for (const auto& write : writes) {
+        if (!remaining)
+            break;
+        const auto* symbol = writtenVariable(*write.target);
+        const auto it = stores.find(symbol);
+        if (it != stores.end() && it->second.back() == &write)
+            record(nullptr, symbol, nullptr, nullptr);
     }
 }
 
@@ -2152,16 +2197,6 @@ BlockValue connectionReads(const AssignInfo& assign, const LocalValues& locals) 
     return value;
 }
 
-// How many branches an if or a case has, unless it can pass without taking one.
-std::optional<size_t> branchCount(const slang::ast::Statement& choice) {
-    using namespace slang::ast;
-    if (const auto* test = choice.as_if<ConditionalStatement>(); test && test->ifFalse)
-        return 2;
-    if (const auto* select = choice.as_if<CaseStatement>(); select && select->defaultCase)
-        return select->items.size() + 1;
-    return std::nullopt;
-}
-
 // What the statements of an always block find in the variables that it writes with blocking
 // assignments: the last value stored, not the one that the flop still holds.
 class StoredValues {
@@ -2292,19 +2327,10 @@ private:
         bool parts = true; // writes to different parts copy what they store, as one write of the whole does
         bool stored = false;
         // The branches of each if and case that a later store fills on every way to the read.
-        std::unordered_map<const slang::ast::Statement*, std::unordered_set<const slang::ast::Statement*>> filled;
+        WrittenArms assigned;
         auto fills = [&](const AssignInfo& write) {
-            if (!at.statement || reaches(write, {nullptr, write.path, at.expressions}) != Reach::All)
-                return false;
-            for (const auto& step : write.path) {
-                if (std::ranges::find(at.path, step) != at.path.end())
-                    return true;
-                auto& arms = filled[step.statement];
-                arms.insert(step.arm);
-                if (arms.size() != branchCount(*step.statement))
-                    return false;
-            }
-            return true;
+            return at.statement && reaches(write, {nullptr, write.path, at.expressions}) == Reach::All &&
+                   assigned.add(write, at.path);
         };
         const auto& stores = stores_[read.signal()];
         auto take = [&](const LocalValue& part) {
@@ -3548,8 +3574,13 @@ private:
         // assigns and combinational writes.
         if (drivers != facts.drivers.end()) {
             auto active = driversOf(drivers->second, facts.driver_index.at(&symbol), bits);
+            if (!stores && !facts.local_reads.empty()) {
+                const auto it = facts.local_reads.find({nullptr, &symbol});
+                if (it != facts.local_reads.end())
+                    stores = &it->second;
+            }
             std::erase_if(active, [&](const Driver* d) {
-                if (stores && d->block == stores->block)
+                if (stores && stores->block && d->block == stores->block)
                     return std::ranges::find(stores->values, d->value) == stores->values.end();
                 return d->both_ways && !drives(facts_, *d->child, *d->port);
             });
@@ -3635,8 +3666,14 @@ private:
                                           const SignalBits& read) -> const ReachingStores* {
                     if (!driver->block || facts.local_reads.empty() || &from != &frame)
                         return nullptr;
-                    auto it = facts.local_reads.find({expression, read.symbol});
-                    return it == facts.local_reads.end() ? nullptr : &it->second;
+                    if (const auto it = facts.local_reads.find({expression, read.symbol});
+                        it != facts.local_reads.end())
+                        return &it->second;
+                    // An unresolved local read must not inherit the value at block exit.
+                    const auto last = facts.local_reads.find({nullptr, read.symbol});
+                    static const ReachingStores unresolved{};
+                    return last != facts.local_reads.end() && last->second.block == driver->block ? &unresolved
+                                                                                                  : nullptr;
                 };
                 if (tracing()) {
                     const bool disabled = write_ && write_->excluded(from, *driver, drivers->second);

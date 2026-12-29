@@ -2326,15 +2326,49 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 const auto read = constantBitSpan(e);
                 if (!read)
                     return nullptr;
-                // A disjoint write leaves the original input or local intact.
-                // Never reuse that stale value for a partially overlapping read.
-                for (const auto& part : std::views::reverse(it->second)) {
-                    if (read->lsb + read->width <= part.span.lsb || part.span.lsb + part.span.width <= read->lsb)
-                        continue;
-                    if (*read == part.span && e.type->isEquivalent(*part.saved.value->type))
-                        return reuse(part.saved, e);
-                    return nullptr;
+                // Work from the MSB down. The last store covering that bit
+                // wins until a more recent store starts or the store ends.
+                std::vector<Expression*> pieces;
+                for (auto hi = read->lsb + read->width; hi > read->lsb;) {
+                    const Part* source = nullptr;
+                    auto lo = read->lsb;
+                    for (const auto& part : std::views::reverse(it->second)) {
+                        if (part.span.lsb >= hi)
+                            continue;
+                        const auto end = part.span.lsb + part.span.width;
+                        if (end >= hi) {
+                            source = &part;
+                            lo = std::max(lo, part.span.lsb);
+                            break;
+                        }
+                        lo = std::max(lo, end);
+                    }
+                    if (!source && pieces.empty() && lo == read->lsb)
+                        break; // No overlap. Bind the original expression below.
+                    auto* piece = source ? reuse(source->saved, e) : self(self, *base, depth + 1, true);
+                    if (!piece || !piece->type->isIntegral())
+                        return nullptr;
+                    const auto start = source ? source->span.lsb : 0;
+                    const bool slice = hi - lo != piece->type->getBitWidth();
+                    const size_t cost = (slice ? 3 : 0) + (pieces.empty() && lo == read->lsb ? 0 : 1);
+                    if (cost > expansion.expressions)
+                        return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
+                    expansion.expressions -= cost;
+                    if (slice) {
+                        const ASTContext context(*sub, LookupLocation::max);
+                        piece = &Expression::buildPackedSelectTree(
+                            nodes, *piece, {int32_t(hi - start - 1), int32_t(lo - start)}, context);
+                    }
+                    if (piece->bad() || piece->type->getBitWidth() != hi - lo)
+                        return nullptr;
+                    pieces.push_back(piece);
+                    hi = lo;
                 }
+                if (pieces.size() == 1)
+                    return pieces.front()->type->isEquivalent(*e.type) ? pieces.front() : nullptr;
+                if (!pieces.empty())
+                    return nodes.emplace<ConcatenationExpression>(*e.type, nodes.copyFrom<Expression*>(pieces),
+                                                                  e.sourceRange);
             }
         }
         if (ref) {

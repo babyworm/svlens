@@ -70,7 +70,7 @@ class BoundedTasks(unittest.TestCase):
                           bindings("packing"), bindings("casts"), bindings("functions"), boundary("aliases"), actuals(),
                           predecessors.cases(), predecessors.controls(), bindings("locals"), boundary("case_keys"),
                           (c for c in boundary("selectors") if c.name != "complementary_if"),
-                          (c for c in boundary("lanes") if c.name not in ("overlap_copy", "xor_lane"))):
+                          boundary("slices"), (c for c in boundary("lanes") if c.name != "xor_lane")):
             if case.limit:
                 continue
             rule, category = ("Ac_cdc01", "VIOLATION")

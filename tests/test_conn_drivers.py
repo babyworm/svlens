@@ -8,6 +8,8 @@ from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 RTL = (Path(__file__).parent / "conn/paired/drivers.sv").read_text()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
+from conn_arrays.sweep import nested_drivers
 
 GUARDED = """module tx(input wire clk, rst_n, sel, input wire [3:0] d,
           output logic [3:0] alt, decoder, status, choice, output logic tag);
@@ -83,6 +85,35 @@ class Drivers(unittest.TestCase):
                     if name == "generated":
                         self.assertEqual({s["port"] for s in sites},
                                          {"top.gen[0].u.q", "top.gen[1].u.q"})
+
+    def test_unpacked_word_overlap_uses_the_driver_storage_offset(self):
+        fixture = Path(__file__).resolve().parents[1] / "bench/conn_arrays"
+        rtl = (fixture / "arrays.sv").read_text()
+        labels = json.loads((fixture / "labels.json").read_text())["drivers"]
+        expected = {f"top.{name}": [row["overlap"]] for name, row in labels.items() if row["overlap"]}
+        for combined in (False, True):
+            with self.subTest(combined=combined):
+                issues = self.check(rtl, expected, combined=combined)
+                self.check(rtl, {}, disabled=True, combined=combined)
+                for issue in issues:
+                    if issue["type"] != "MULTIPLE_DRIVERS":
+                        continue
+                    name = issue["port"].split(".")[-1]
+                    low, high = labels[name]["overlap"]
+                    sites = issue["driver_sites"]
+                    self.assertEqual(len(sites), 2, name)
+                    self.assertEqual([max(s["low"] for s in sites), min(s["high"] for s in sites)], [low, high])
+                    for site in sites:
+                        line = rtl.splitlines()[site["line"] - 1]
+                        self.assertTrue(line[site["column"] - 1:].startswith(labels[name]["element"]), site)
+                    if name == "block":
+                        self.assertEqual({s["port"] for s in sites},
+                                         {"top.writers[0].u.q", "top.writers[1].u.q"})
+
+    def test_nested_word_drivers_cover_all_offsets_and_keep_independent_banks(self):
+        rtl, hits = nested_drivers()
+        self.assertEqual(len(hits), 2304)
+        self.check(rtl, hits)
 
     def test_large_packed_struct_fields(self):
         # Above the per-bit mapping budget, offsets must still be relative
@@ -304,7 +335,7 @@ class Drivers(unittest.TestCase):
             self.assertEqual([r["level"] for r in doc["analysis"]["risks"]
                               if r["port"] == issue["port"]], ["HIGH"])
         if not combined:
-            self.assertEqual(proc.returncode, sum(i["severity"] == "ERROR" for i in doc["issues"]))
+            self.assertEqual(proc.returncode, min(254, sum(i["severity"] == "ERROR" for i in doc["issues"])))
 
         return doc["issues"]
 

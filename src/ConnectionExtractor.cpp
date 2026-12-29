@@ -499,6 +499,13 @@ int64_t wireRight(const slang::ast::Type& type) {
     return flatPackedArray(type) ? 0 : type.getFixedRange().right;
 }
 
+const slang::ast::Type& storageElement(const slang::ast::Type& type) {
+    auto* element = &type;
+    while (element->isUnpackedArray() && element->hasFixedRange())
+        element = element->getArrayElementType();
+    return *element;
+}
+
 // Slang keeps indexed part-select operands as (base, width), not (left, right).
 // Resolve their actual bounds only when both operands are elaboration-time
 // constants and the entire interval lies within the selected packed range.
@@ -1514,8 +1521,9 @@ std::optional<ConnectionExtractor::WireRange> ConnectionExtractor::resolveWireRa
         }
         // A single vector uses declared indices, as do its whole-wire and
         // part-select bindings. Only nested packed dimensions need flattening.
-        const bool flatVector =
-            select.value().kind == EK::NamedValue && select.value().type && select.value().type->isSimpleBitVector();
+        const bool flatVector = select.value().type && select.value().type->isSimpleBitVector() &&
+                                (select.value().kind == EK::NamedValue ||
+                                 (select.value().kind == EK::ElementSelect && unpackedOffset(select.value())));
         if (select.value().type && select.value().type->isPackedArray() && !flatVector) {
             // Each packed dimension contributes an ordinal offset from its
             // declared right bound. Walk all constant selects so
@@ -4785,12 +4793,14 @@ void ConnectionExtractor::recordDrive(const slang::ast::Symbol* symbol, const Wi
     } else if (symbol->kind != SymbolKind::Net || symbol->as<NetSymbol>().netType.netKind != NetType::Wire)
         return;
     const auto& type = symbol->as<ValueSymbol>().getType();
-    if ((!type.isSimpleBitVector() && !type.isPackedArray() && !packedRecord(type)) || !type.hasFixedRange())
+    const auto& element = storageElement(type);
+    if ((!element.isSimpleBitVector() && !element.isPackedArray() && !packedRecord(element)) ||
+        !element.hasFixedRange() || type.getBitstreamWidth() > UINT32_MAX)
         return;
-    const auto right = wireRight(type);
-    const auto low = std::abs(range.right - right);
-    const auto high = std::abs(range.left - right);
-    if (low <= high && high < type.getBitWidth())
+    const auto right = wireRight(element);
+    const auto low = std::abs(range.right - right) + int64_t(range.storageOffset);
+    const auto high = std::abs(range.left - right) + int64_t(range.storageOffset);
+    if (low <= high && high < int64_t(type.getBitstreamWidth()))
         activeDrives_[symbol].push_back({{low, high}, location, port});
 }
 
@@ -4960,7 +4970,8 @@ void ConnectionExtractor::projectOutputDrives() {
         auto it = activeDrives_.find(link.sourceSymbol);
         if (it == activeDrives_.end())
             continue;
-        const auto offset = std::abs(link.source.right - wireRight(link.sourceSymbol->as<ValueSymbol>().getType()));
+        const auto& element = storageElement(link.sourceSymbol->as<ValueSymbol>().getType());
+        const auto offset = std::abs(link.source.right - wireRight(element)) + int64_t(link.source.storageOffset);
         std::vector<BitRange> driven(it->second.begin(), it->second.end());
         mergeBitRanges(driven);
         for (const auto& bits : driven) {
@@ -5003,8 +5014,9 @@ void ConnectionExtractor::findDriverConflicts() {
         mergeBitRanges(overlap);
         const auto path = symbol->getHierarchicalPath();
         const auto& net = symbol->as<NetSymbol>();
-        PortInfo port{path.substr(0, path.rfind('.')), std::string(net.name),    ArgumentDirection::Out,
-                      net.getType().getBitWidth(),     net.getType().isSigned(), net.location};
+        PortInfo port{path.substr(0, path.rfind('.')), std::string(net.name),
+                      ArgumentDirection::Out,          uint32_t(net.getType().getBitstreamWidth()),
+                      net.getType().isSigned(),        net.location};
         ConnectionGraph::DriverConflict conflict{port, std::move(overlap), {}};
         for (const auto& range : ranges) {
             if (!range.location.valid())
@@ -5049,9 +5061,7 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
             return &it->second;
         const auto& value = symbol->as<ValueSymbol>();
         const auto& type = value.getType();
-        auto* element = &type;
-        while (element->isUnpackedArray() && element->hasFixedRange())
-            element = element->getArrayElementType();
+        const auto* element = &storageElement(type);
         if ((!element->isSimpleBitVector() && !element->isPackedArray() &&
              element->getCanonicalType().kind != SymbolKind::PackedStructType) ||
             type.getBitstreamWidth() > 4096 || (symbol->kind != SymbolKind::Net && value.getInitializer()) ||

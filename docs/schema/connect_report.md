@@ -66,7 +66,10 @@ all), plus diff changes with `--fail-on-diff`, capped at 254; see
   active drivers. These can include child outputs driven on every branch
   of a register or mux assignment. The `MULTIPLE_DRIVERS` error names the wire in
   `port`. Offset zero is the declared right bound. Adjacent intervals
-  merge into one range within the same finding.
+  merge into one range within the same finding. In fixed unpacked arrays
+  the rightmost word has offset zero, then offsets follow the packed bits
+  within each word. For example, `wire [2:1] m [0:1][5:4]` places
+  `m[0][5][1]` at offset 6 and `m[1][4][2]` at offset 1.
 - optional `driver_sites` gives the known contributors to a conflict.
   Each entry has a `file`, `line` and `column` for the assignment target
   or the child output binding. A child output also names its full `port`.

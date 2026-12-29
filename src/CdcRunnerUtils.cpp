@@ -518,7 +518,9 @@ std::string unprovenGuidance(const sv_cdccheck::HoldCheck& check) {
     if (check.settled_data_independent)
         return "Data-hold remains unproven. Review arrival skew where the paths reconverge and check for a glitch "
                "at the receiving FF. ";
-    return "Data-hold remains unproven. Check the recorded assumptions and search limits. ";
+    const auto advice = sv_cdccheck::holdLimitAdvice(check);
+    return "Data-hold remains unproven. " +
+           (advice.empty() ? "Check the recorded assumptions and search limits." : advice) + " ";
 }
 
 void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {

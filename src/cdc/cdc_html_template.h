@@ -135,14 +135,24 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
   window.holdLimits = hold => {
     const result = [];
     const step = hold?.step_limit, resource = hold?.resource_limit;
+    const progress = stop => {
+      const bits = ' Tracked register bits: ' + stop.tracked_bits + '.';
+      if (stop.peak_rings == null) return bits;
+      if (['initial_state_reachability','fanout_sensitivity'].includes(stop.phase))
+        return bits + ' Startup replay depth: ' + stop.peak_rings + '.';
+      return bits + ' Peak rounds: ' + stop.peak_rings + '.' +
+        (stop.peak_rings === 0 ? ' No target set built.' : '');
+    };
     if (step)
       result.push('Stopped during ' + step.phase + ' after ' + step.spent + ' of ' + step.budget +
         ' steps. The next operation requested ' + step.requested + ' steps with ' +
-        (step.budget - step.spent) + ' remaining. Tracked register bits: ' + step.tracked_bits + '.');
+        (step.budget - step.spent) + ' remaining.' +
+        (step.max_steps ? ' Step cap: ' + step.max_steps + '.' : '') + progress(step));
     if (resource)
       result.push((step ? 'A retry' : 'Search') + ' stopped during ' + resource.phase + ' at the ' +
         resource.kind + ' limit of ' + resource.limit + ' after ' + resource.spent + ' of ' +
-        resource.budget + ' steps.');
+        resource.budget + ' steps.' + progress(resource));
+    if (hold?.limit_advice) result.push(hold.limit_advice);
     return result;
   };
   window.openFullReport = function() {
@@ -258,6 +268,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     const periodic = hold?.periodic;
     $('detail-periodic').textContent = periodic
       ? ['Periodic data-hold (diagnostic only)', periodic.status + '.', periodic.reason,
+         ...window.holdLimits(periodic),
          ...(periodic.cycle_edges ? [periodic.source_period_ns + ' ns / ' + periodic.dest_period_ns + ' ns.',
            'Original order ' + periodic.original_edges + (periodic.original_order_possible ? ' fits.' : ' is impossible.')] : []),
          ...(periodic.assumptions ?? []), ...(periodic.vcd ? ['VCD ' + periodic.vcd] : []), periodic.edges ?? ''].join(' ') : '';

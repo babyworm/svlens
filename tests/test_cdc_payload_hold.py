@@ -120,6 +120,8 @@ endmodule
                 self.assertEqual(p["status"], "unproven")
                 stop = p["resource_limit"]
                 self.assertEqual((stop["kind"], stop["limit"]), (kind, n))
+                self.assertIn(flag, p["limit_advice"])
+                self.assertNotIn("limit_advice", hold)
 
     def test_periodic_carries_case_assumptions(self):
         hold = self.periodic_staged(2, extra="set_case_analysis -name ready -value 1\n")
@@ -2505,6 +2507,29 @@ endmodule
                 self.assertEqual(limited["resource_limit"]["kind"], "bdd_nodes")
                 self.assertEqual(check(mask, 1, 1048576)["status"], "violated")
 
+    def test_limit_advice_points_to_the_effective_stop_in_each_report(self):
+        for suffix, cap, rounds in (("depth", 4, 4), ("bdd-nodes", 1, 0), ("max-steps", 64, 0)):
+            flag = "--data-hold-" + suffix
+            with self.subTest(flag=flag), tempfile.TemporaryDirectory() as tmp:
+                proc = subprocess.run([BINARY, "cdc", "--top", "run_bit", *RTL, "--format", "all",
+                                       "--emit-sva", "check.sva", "-o", ".", "-q", flag, str(cap)],
+                                      cwd=tmp, text=True, capture_output=True, check=False)
+                self.assertIn(proc.returncode, range(255), proc.stderr)
+                rows = json.loads(Path(tmp, "cdc_report.json").read_text())["crossings"]
+                row, = [r for r in rows if "hold_check" in r]
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "unproven")
+                self.assertIn(flag, hold["limit_advice"])
+                self.assertIn(hold["limit_advice"], row["recommendation"])
+                self.assertNotIn("--data-hold-extra-steps", row["recommendation"])
+                for name in ("cdc_report.md", "check.sva"):
+                    text = Path(tmp, name).read_text()
+                    self.assertIn(f"Peak rounds: {rounds}.", text)
+                    self.assertIn("Tracked register bits:", text)
+                    self.assertIn(flag, text)
+                    if not rounds:
+                        self.assertIn("No target set built", text)
+
     def test_temporal_depth_and_diagram_limits(self):
         def check(*args):
             _, rows = self.payload("run_bit", *args)
@@ -2586,6 +2611,8 @@ endmodule
         self.assertIn("variable", check["reason"])
         self.assertIn("step", check["reason"])
         self.assertIn(str(check["step_limit"]["budget"]), check["reason"])
+        self.assertIn("variable", check["limit_advice"])
+        self.assertNotIn("--data-hold-", check["limit_advice"])
 
     def test_direct_copy_with_a_clock_gate_still_checks_the_sender(self):
         design = """

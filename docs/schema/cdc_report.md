@@ -811,6 +811,11 @@ has the path of that port: `top.bus.tx.valid`.
     respectively for the exact bits. A scalar select is an empty string.
     The nested search skips trace replay. Check the dependent crossing
     separately for a confirmed violation and trace.
+  * `limit_advice` suggests the next check for a recorded search limit.
+    A retry can reach a different limit, so this field describes the
+    final resource stop when both limit objects are present. A larger
+    budget cannot guarantee a verdict. Periodic limits and advice stay
+    under `periodic`, separate from the original data-hold result.
   * `resource_limit` reports a hard limit on the main search or a startup
     replay. A main search stop takes priority. A local replay limit is
     reported only when no later candidate yields a witness. Its fields

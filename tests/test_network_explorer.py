@@ -1136,6 +1136,44 @@ clock -name aclk -domain D -period 10
         search.press("Enter")
         expect(current).to_have_text("birch.data_extra")
 
+    def test_direct_limit_reports_the_depth_and_step_ceiling_at_the_selected_pair(self):
+        src = BENCH.parent / "opentitan/hold_usb_startup"
+        for ceiling in (128, 256):
+            with self.subTest(ceiling=ceiling):
+                report = self.open_report("cdc", "usb_startup", "--sgdc", src / "open.sgdc",
+                                          "--data-hold-direct", "usb_startup.stage1", "--data-hold-max-steps",
+                                          str(ceiling), path=src / "usb_startup.sv")
+                row, = report["crossings"]
+                self.finding("Ac_cdc04", row["id"])
+                stop = row["hold_check"]["step_limit"]
+                self.assertEqual(stop["peak_rings"] == 0, ceiling == 128)
+                self.inspector.locator("#nx-evidence-tabs button", has_text="Evidence").click()
+                for target in (self.inspector, self.page.locator("#detail-hold")):
+                    if target is not self.inspector:
+                        self.page.locator("#nx-report").click()
+                    expect(target).to_contain_text(f"Peak rounds: {stop['peak_rings']}.")
+                    expect(target).to_contain_text("--data-hold-max-steps")
+                    expect(target).not_to_contain_text("--data-hold-extra-steps")
+
+    def test_periodic_limit_belongs_only_to_the_clock_schedule(self):
+        constraints = self.work / "clocks.sgdc"
+        constraints.write_text("current_design staged\nclock -name clk_a -period 10 -domain A\n"
+                               "clock -name clk_b -period 13 -domain B\n")
+        report = self.open_report("cdc", "staged", "--sgdc", constraints, "-G", "Early=1",
+                                  "--data-hold-periodic", "--data-hold-depth", "5",
+                                  path=BENCH.parent / "data_hold/staged.sv")
+        row, = [r for r in report["crossings"] if r["source"] == "staged.data_a" and r["dest"] == "staged.data_b"]
+        self.assertEqual(row["hold_check"]["status"], "violated")
+        self.assertEqual(row["hold_check"]["periodic"]["status"], "unproven")
+        self.finding(row["id"], row["id"])
+        self.inspector.locator("#nx-evidence-tabs button", has_text="Evidence").click()
+        expect(self.inspector).to_contain_text("Periodic search limits")
+        expect(self.inspector).to_contain_text("--data-hold-depth")
+        self.page.locator("#nx-report").click()
+        self.page.locator(f'#crossing-list tr[data-id="{row["id"]}"]').click()
+        expect(self.page.locator("#detail-periodic")).to_contain_text("Peak rounds: 5.")
+        expect(self.page.locator("#detail-hold")).not_to_contain_text("--data-hold-depth")
+
     def test_evidence_separates_a_step_cost_from_the_retry_limit(self):
         rtl = """module transfer(input logic a, b, rst_n, en, input logic [8191:0] data,
                 output logic sample, output logic [8191:0] pad);
@@ -1161,6 +1199,9 @@ endmodule"""
         self.page.locator("#nx-evidence-tabs button", has_text="Evidence").click()
         self.assertIn("8158 steps with 8157 remaining", self.inspector.inner_text())
         self.assertIn("variables limit of 8192", self.inspector.inner_text())
+        self.assertIn("Peak rounds: 0.", self.inspector.inner_text())
+        self.assertIn("No target set built", self.inspector.inner_text())
+        self.assertNotIn("--data-hold-extra-steps", self.inspector.inner_text())
         self.page.locator("#nx-report").click()
         expect(self.page.locator("#detail-hold")).to_contain_text("8158 steps with 8157 remaining")
         expect(self.page.locator("#detail-hold")).to_contain_text("variables limit of 8192")

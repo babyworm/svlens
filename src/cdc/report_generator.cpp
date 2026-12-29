@@ -420,6 +420,67 @@ const char* holdStatusToString(HoldCheck::Status status) {
     return "unknown";
 }
 
+// A retry can exhaust a different resource. More steps alone will not
+// change that stop, even when the earlier step limit is still recorded.
+static std::string limitAdvice(const auto& check, bool sharesExtra) {
+    if (const auto& stop = check.resource_limit) {
+        const std::string_view kind = stop->kind;
+        if (kind == "depth")
+            return "Raise --data-hold-depth to explore more clock-edge rounds.";
+        if (kind == "bdd_nodes")
+            return "Check --data-hold-bdd-nodes and the logic cone. Larger diagrams can use more memory.";
+        if (kind == "variables")
+            return "Reduce independent inputs or isolate the logic cone. The diagram variable limit is fixed.";
+        return {};
+    }
+    if (const auto& step = check.step_limit) {
+        if (step->budget >= step->max_steps)
+            return "Raise --data-hold-max-steps for this search. Shared budgets still apply.";
+        if (sharesExtra)
+            return "Check the shared --data-hold-extra-steps budget or isolate the transfer in a smaller design.";
+        return "Check --data-hold-max-steps and the number of transfers sharing this diagnostic.";
+    }
+    return {};
+}
+
+std::string holdLimitAdvice(const HoldCheck& check) {
+    return limitAdvice(check, !check.direct_diagnostic);
+}
+
+static std::string holdLimitAdvice(const HoldCheck::Periodic& check) {
+    return limitAdvice(check, false);
+}
+
+static void writeHoldLimits(std::ostream& out, const auto& check, const char* prefix) {
+    const auto progress = [&](std::string_view phase, size_t tracked, std::optional<size_t> peak) {
+        out << " Tracked register bits: " << tracked << ".";
+        if (peak) {
+            if (phase == "initial_state_reachability" || phase == "fanout_sensitivity")
+                out << " Startup replay depth: " << *peak << ".";
+            else {
+                out << " Peak rounds: " << *peak << ".";
+                if (!*peak)
+                    out << " No target set built.";
+            }
+        }
+        out << "\n";
+    };
+    if (const auto& limit = check.step_limit) {
+        out << prefix << "Stopped during " << limit->phase << " after " << limit->spent << " of " << limit->budget
+            << " steps. The next operation requested " << limit->requested << " steps with "
+            << limit->budget - limit->spent << " remaining. Step cap: " << limit->max_steps << ".";
+        progress(limit->phase, limit->tracked_bits, limit->peak_rings);
+    }
+    if (const auto& limit = check.resource_limit) {
+        out << prefix << (check.step_limit ? "A retry stopped during " : "Search stopped during ") << limit->phase
+            << " at the " << limit->kind << " limit of " << limit->limit << " after " << limit->spent << " of "
+            << limit->budget << " steps.";
+        progress(limit->phase, limit->tracked_bits, limit->peak_rings);
+    }
+    if (const auto advice = holdLimitAdvice(check); !advice.empty())
+        out << prefix << advice << "\n";
+}
+
 // Keep the exact period ratio even when a report has low stream precision.
 static std::string periodText(double ns) {
     char buffer[32];
@@ -474,6 +535,7 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
         if (p->original_order_possible)
             out << " at " << periodText(p->source_period_ns) << " ns / " << periodText(p->dest_period_ns) << " ns";
         out << ": " << p->status << ". " << escape(p->reason) << "\n";
+        writeHoldLimits(out, *p, prefix);
         if (p->original_order_possible)
             out << prefix << "Original edge order " << p->original_edges
                 << (*p->original_order_possible ? " fits" : " cannot occur at") << " these periods.\n";
@@ -1248,15 +1310,7 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (c.hold_check) {
             out << "- Data-hold: " << holdStatusToString(c.hold_check->status) << ". " << mdEscape(c.hold_check->reason)
                 << "\n";
-            if (const auto& limit = c.hold_check->step_limit)
-                out << "- Stopped during " << limit->phase << " after " << limit->spent << " of " << limit->budget
-                    << " steps. The next operation requested " << limit->requested << " steps with "
-                    << limit->budget - limit->spent << " remaining. Tracked register bits: " << limit->tracked_bits
-                    << "\n";
-            if (const auto& limit = c.hold_check->resource_limit)
-                out << (c.hold_check->step_limit ? "- A retry stopped during " : "- Search stopped during ")
-                    << limit->phase << " at the " << limit->kind << " limit of " << limit->limit << " after "
-                    << limit->spent << " of " << limit->budget << " steps.\n";
+            writeHoldLimits(out, *c.hold_check, "- ");
             writeHoldEvidence(out, *c.hold_check, "- ", "  ", mdEscape);
         }
         if (!c.recommendation.empty())
@@ -2131,6 +2185,8 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
             out << ", \"hold_check\": {\"status\": \"" << holdStatusToString(hold.status) << "\", \"reason\": \""
                 << jsonEscape(hold.reason) << "\"";
             const auto limits = [&](const auto& result) {
+                if (const auto advice = holdLimitAdvice(result); !advice.empty())
+                    out << ", \"limit_advice\": \"" << jsonEscape(advice) << "\"";
                 if (const auto& stop = result.resource_limit)
                     out << ", \"resource_limit\": {\"kind\": \"" << stop->kind << "\", \"phase\": \"" << stop->phase
                         << "\", \"limit\": " << stop->limit << ", \"budget\": " << stop->budget
@@ -3091,6 +3147,7 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         if (c.hold_check) {
             out << "// Data-hold : " << holdStatusToString(c.hold_check->status) << ". " << c.hold_check->reason
                 << "\n";
+            writeHoldLimits(out, *c.hold_check, "// ");
             if (c.hold_check->initial_state_reachability || c.hold_check->fanout_check || c.hold_check->periodic)
                 writeHoldEvidence(out, *c.hold_check, "// ", "//   ", jsonEscape);
         }

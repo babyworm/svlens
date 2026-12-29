@@ -311,6 +311,7 @@ function inspect(state) {
     });
     tab('Evidence',()=>{
       const fields = [['Search limits',cdc && window.holdLimits(hold).join(' ')],
+        ['Periodic search limits',cdc && window.holdLimits(hold?.periodic).join(' ')],
         ['Reason',f.rationale || f.detail],['Review',f.recommendation],['Relationship',f.relationship],
         ['Capture conditions',f.capture_conditions?.join(', ')],['Reported context',f.path?.join(' · ')],
         ['Timing review',f.timing_review?.join(' · ')],['Assumptions',check?.assumptions?.join(' ')],

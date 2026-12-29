@@ -1975,38 +1975,73 @@ bool sameTaskCopy(const slang::ast::Statement& a, const slang::ast::Statement& b
     return l && r && l->type->isMatching(*r->type) && exactlyEqual(l->getValue(), r->getValue());
 }
 
-// A wildcard in every relevant key makes that field of a concatenated
-// selector immaterial. A final item that repeats the default cannot affect
-// priority. The same item before a different write can still mask it.
+// Only the structural read uses this mask. RTL execution keeps the
+// original case, where a Z in the selector can match disjoint keys.
 std::vector<const slang::ast::Expression*> caseSelectors(const slang::ast::CaseStatement& choice) {
     using namespace slang::ast;
     const bool x = choice.condition == CaseStatementCondition::WildcardXOrZ;
     const auto* concat = choice.expr.as_if<ConcatenationExpression>();
-    if (!concat || (!x && choice.condition != CaseStatementCondition::WildcardJustZ) ||
-        choice.check != UniquePriorityCheck::None || !concat->type->isIntegral())
+    if ((!x && choice.condition != CaseStatementCondition::WildcardJustZ) ||
+        choice.check != UniquePriorityCheck::None || !choice.expr.type->isIntegral())
         return {&choice.expr};
-    const auto width = concat->type->getBitWidth();
-    if (!width || width > 4096)
+    const auto width = choice.expr.type->getBitWidth();
+    const auto* base = targetSignal(choice.expr);
+    if (!width || width > 4096 || (!concat && (!base || !constantBitSpan(choice.expr))))
         return {&choice.expr};
     std::vector<bool> live(width);
     size_t budget = 65536;
-    bool tail = choice.defaultCase != nullptr;
+    std::vector<slang::SVInt> later;
     for (const auto& item : std::views::reverse(choice.items)) {
-        tail = tail && sameTaskCopy(*item.stmt, *choice.defaultCase);
+        const bool repeats = choice.defaultCase && sameTaskCopy(*item.stmt, *choice.defaultCase);
         for (const auto* key : item.expressions) {
             const auto* literal = key ? key->unwrapImplicitConversions().as_if<IntegerLiteral>() : nullptr;
             if (!literal || literal->type->getBitWidth() != width || width > budget)
                 return {&choice.expr};
             budget -= width;
-            if (tail)
-                continue;
             auto bits = literal->getValue();
+            if (bits.getBitWidth() != width || (bits.hasUnknown() && !key->type->isFourState()))
+                return {&choice.expr};
+            if (repeats) {
+                // An earlier copy of the default matters only if it can
+                // suppress a different write under first-match priority.
+                bool overlaps = false;
+                for (const auto& pattern : later) {
+                    if (width > budget)
+                        return {&choice.expr};
+                    budget -= width;
+                    if (!(bits ^ pattern).countOnes()) {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if (!overlaps)
+                    continue;
+            } else {
+                later.push_back(bits);
+            }
             for (slang::bitwidth_t i = 0; i < width; ++i) {
                 const auto bit = bits[i];
                 if (!bit.isUnknown() || (!x && bit.value != slang::logic_t::z.value))
                     live[i] = true;
             }
         }
+    }
+    if (!concat) {
+        const auto count = std::ranges::count(live, true);
+        if (!count)
+            return {};
+        if (count == width)
+            return {&choice.expr};
+        auto& nodes = base->getParentScope()->getCompilation();
+        const auto range = choice.expr.sourceRange;
+        slang::SVInt mask(width, 0, false);
+        const slang::SVInt one(1, 1, false);
+        for (slang::bitwidth_t i = 0; i < width; ++i)
+            if (live[i])
+                mask.set(i, i, one);
+        auto* fixed = nodes.emplace<IntegerLiteral>(nodes, *choice.expr.type, mask, false, range);
+        return {nodes.emplace<BinaryExpression>(BinaryOperator::BinaryAnd, *choice.expr.type,
+                                                const_cast<Expression&>(choice.expr), *fixed, range, range)};
     }
     std::vector<const Expression*> fields;
     auto hi = width;

@@ -14,6 +14,7 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
 sys.path.insert(0, str(CASES.parent))
+from case_fields.check_fields import cases as case_fields
 from check_pads import pads
 from check_project import (
     captures,
@@ -67,6 +68,26 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_case_selectors_keep_only_the_synthesized_control_pins(self):
+        for name, rtl, expected in case_fields():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    actual = set()
+                    for (a, b, flags, *_), ref in zip(net["edges"], net.get("edge_bits", ()), strict=True):
+                        self.assertEqual(net["nodes"][a]["name"], "top.src")
+                        self.assertEqual(net["nodes"][b]["name"], "top.q")
+                        self.assertEqual(flags & (16 | 32 | 64), 16)
+                        mapping = net["bit_maps"][ref]
+                        routes = [mapping[k] for k in ("primary", "alternate") if k in mapping]
+                        self.assertEqual(mapping["count"], len(routes))
+                        for lane in routes:
+                            self.assertEqual((lane["kind"], lane["dest"]), ("control", [0, 1]))
+                            actual.update(range(*lane["source"]))
+                    self.assertEqual(actual, expected)
+                    self.assertEqual([(r["source"], r["dest"], r["rule"], r["category"]) for r in rows],
+                                     [("top.src", "top.q", "Ac_cdc01", "VIOLATION")] if expected else [])
 
     def test_reachable_columns_filter_the_data_bits_and_reset_sources(self):
         for name, rtl, pins, resets in column_reads():

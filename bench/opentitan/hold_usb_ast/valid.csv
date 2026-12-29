@@ -1,0 +1,13 @@
+name,comparison,final_usb_valid,slow,fast,roots,passed_u,passed_s
+before,same,1,6,8,11111,24,12
+after,same,1,6,8,11111,24,12
+short,same,1,6,8,11111,24,12
+wait_main,same,0,2,0,00000,0,0
+wait_valid,forced_low,1,6,8,11111,24,12
+no_usb_edges,forced_high,0,4,0,00000,0,0
+wait_otp,same,1,5,3,11111,24,12
+wait_lc,same,1,5,4,11111,24,12
+wait_rom,same,1,6,7,11111,24,12
+stop_usb,same,1,6,8,11111,0,12
+stop_io,same,1,6,8,11111,24,0
+pause_io,same,1,6,8,11111,24,8

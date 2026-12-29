@@ -216,6 +216,8 @@ add_test(NAME cdc_route_evidence
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_routes.py $<TARGET_FILE:svlens>)
 add_test(NAME cdc_usb_capture_windows
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_usb_clocks)
+add_test(NAME cdc_usb_ast_clocks
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_usb_ast)
 add_test(NAME cdc_task_bounded
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_task_bounded.py $<TARGET_FILE:svlens>)
 add_test(NAME cdc_boundaries

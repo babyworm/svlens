@@ -678,10 +678,8 @@ bool scalarBinaryFunction(const slang::ast::CallExpression& call) {
 }
 
 // Raw operands in elaborator order. Indexed vectors need inDeclarationOrder.
-std::span<const slang::ast::Expression* const> packedParts(const slang::ast::Expression& expr) {
+std::span<const slang::ast::Expression* const> positionalParts(const slang::ast::Expression& expr) {
     using namespace slang::ast;
-    if (!expr.type->isIntegral())
-        return {};
     switch (expr.kind) {
     case ExpressionKind::Concatenation:
         return expr.as<ConcatenationExpression>().operands();
@@ -689,9 +687,17 @@ std::span<const slang::ast::Expression* const> packedParts(const slang::ast::Exp
         return expr.as<SimpleAssignmentPatternExpression>().elements();
     case ExpressionKind::StructuredAssignmentPattern:
         return expr.as<StructuredAssignmentPatternExpression>().elements();
+    case ExpressionKind::ReplicatedAssignmentPattern:
+        return expr.as<ReplicatedAssignmentPatternExpression>().elements();
     default:
         return {};
     }
+}
+
+std::span<const slang::ast::Expression* const> packedParts(const slang::ast::Expression& expr) {
+    if (!expr.type->isIntegral() || expr.kind == slang::ast::ExpressionKind::ReplicatedAssignmentPattern)
+        return {};
+    return positionalParts(expr);
 }
 
 // Keep only explicit literal lanes. Missing bindings, unknowns and
@@ -1783,8 +1789,8 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         });
     lhs.visit(visitor);
     rhs.visit(visitor);
-    const uint32_t lhsWidth = lhs.type ? lhs.type->getBitWidth() : 0;
-    const uint32_t rhsWidth = rhs.type ? rhs.type->getBitWidth() : 0;
+    const uint32_t lhsWidth = lhs.type ? portWidth(*lhs.type) : 0;
+    const uint32_t rhsWidth = rhs.type ? portWidth(*rhs.type) : 0;
     bool gapRecorded = false;
     auto recordGap = [&](std::string_view reason) {
         if (!relevant || gapRecorded || isConstantOnly(&rhs))
@@ -1876,6 +1882,42 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
                        bool sourceSide) -> bool {
         using EK = slang::ast::ExpressionKind;
         const slang::ast::Expression* current = &expr;
+        // Unpacked arrays lack a packed bit width. Flatten array words
+        // in the same right-bound-first coordinates as the port bridge.
+        if (current->type->isUnpackedArray()) {
+            current = &expr.unwrapImplicitConversions();
+            if (!current->type->isEquivalent(*expr.type))
+                return false;
+            if (const auto operands = positionalParts(*current); !operands.empty()) {
+                // Slang stores a single copy of a replicated pattern.
+                const auto width = portWidth(*current->type);
+                uint32_t copies = 1;
+                if (const auto* rep = current->as_if<slang::ast::ReplicatedAssignmentPatternExpression>()) {
+                    const auto* count = rep->count().getConstant();
+                    if (!count || !count->isInteger())
+                        return false;
+                    copies = count->integer().as<uint32_t>().value_or(0);
+                    if (!copies || copies > width)
+                        return false;
+                }
+                uint32_t child = offset;
+                const auto order = std::views::reverse(svlens::inDeclarationOrder(*current, operands));
+                for (uint32_t copy = 0; copy < copies; ++copy)
+                    for (const auto* item : order) {
+                        if (!item || !item->type || !self(self, *item, child, parts, sourceSide))
+                            return false;
+                        child += portWidth(*item->type);
+                    }
+                return child == offset + width;
+            }
+            auto words = arrayWords(*current, scopePath);
+            const auto width = storageElement(*current->type).getBitWidth();
+            for (auto& word : words) {
+                parts.push_back({std::move(word), current, offset, width, true});
+                offset += width;
+            }
+            return !words.empty();
+        }
         // Constants carry no signal dependency, including harmless promotion
         // of a binary literal into a four-state ternary arm. Do not discard
         // the other arm's real data / X propagation because of that promotion.

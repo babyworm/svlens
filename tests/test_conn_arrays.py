@@ -157,6 +157,9 @@ endmodule"""
     def test_rows_and_slices_bound_to_array_ports(self):
         self.check_array_patterns({0, 10, 11, 13, 14})
 
+    def test_unpacked_patterns_map_only_the_selected_words(self):
+        self.check_array_patterns({1, 2, 3, 4, 5, 6, 7, 8, 9, 12})
+
     def test_different_array_slices_use_port_local_bit_numbers(self):
         rtl = """module tx(input wire [7:0] d, output wire [3:0] q[1:0]);
     assign q[0] = d[3:0];

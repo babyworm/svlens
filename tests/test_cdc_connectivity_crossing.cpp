@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include "TestHelpersCdc.h"
+#include "cdc/logic_paths.h"
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/connectivity.h"
@@ -1930,4 +1931,30 @@ TEST_CASE("CDC FIFO read clock: generated unit copies need matching RTL gate pat
         sdc.generated_clocks.push_back({"GATE2", "SRC", "gated"});
     }
     check(false);
+}
+
+TEST_CASE("Repeated FF traces reuse shared path fragments despite competing branches", "[cdc][paths]") {
+    LogicPaths paths;
+    std::vector<LogicPaths::Id> steps;
+    for (size_t i = 0; i < 128; ++i)
+        steps.push_back(paths.step("top.stage" + std::to_string(i), "", {}, false, false));
+
+    // Capture a small working set in one order, then walk it backwards.
+    std::vector<LogicPaths::Id> ids;
+    for (const auto from : steps)
+        for (size_t j = 0; j < 8; ++j)
+            ids.push_back(paths.join(from, steps[j]));
+    REQUIRE(paths.joins.size() == ids.size());
+    size_t reused = 0;
+    for (size_t i = ids.size(); i-- > 0;) {
+        const auto fragment = paths.join(steps[i / 8], steps[i % 8]);
+        REQUIRE(fragment != LogicPaths::missing);
+        const auto pair = paths.joins.at(fragment ^ LogicPaths::branch);
+        CHECK(pair.first == steps[i / 8]);
+        CHECK(pair.second == steps[i % 8]);
+        reused += fragment == ids[i];
+    }
+    CHECK(reused == ids.size());
+    CHECK(paths.joins.size() == ids.size());
+    CHECK_FALSE(paths.limited);
 }

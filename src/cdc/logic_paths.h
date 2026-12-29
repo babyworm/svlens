@@ -129,17 +129,30 @@ struct LogicPaths {
             cache.resize(4096);
         auto hash = a * 0x9e3779b1u ^ b * 0x85ebca77u;
         hash ^= hash >> 16;
-        const auto last = cache[hash % cache.size()];
-        if (last && joins[last - 1] == std::pair{a, b})
-            return branch | (last - 1);
+        // Repeated projections interleave many launch sites. A single
+        // colliding key must not evict a hot fragment and all its parents.
+        const auto mask = cache.size() - 1;
+        size_t slot = hash & mask;
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto index = (hash + i) & mask;
+            const auto last = cache[index];
+            if (!last) {
+                slot = index;
+                break;
+            }
+            if (joins[last - 1] == std::pair{a, b})
+                return branch | (last - 1);
+            if (last < cache[slot])
+                slot = index;
+        }
         if (joins.size() >= (1u << 24)) {
             limited = true;
             return missing;
         }
         joins.emplace_back(a, b);
+        cache[slot] = Id(joins.size());
         if (joins.size() > cache.size() && cache.size() < 1048576)
             cache.resize(cache.size() * 2);
-        cache[hash % cache.size()] = Id(joins.size());
         return branch | Id(joins.size() - 1);
     }
 

@@ -53,3 +53,22 @@ and capture clocks, and independent state bits. It adds the swapped
 ready inputs and conditional writes as controls. The labels describe
 one-step dependencies in these circuits. They do not establish a USB
 clock crossing or a data-hold violation in the chip.
+
+## Command slots read in a loop
+
+[check_windows.py](check_windows.py) follows the command lookup in
+`hw/ip/spi_device/rtl/spi_cmdparse.sv` lines 157–170 of the same checkout.
+It generates every nonempty contiguous interval of four slots, in both
+orders. One implementation tests a slot in an if statement. The other
+accumulates the OR of the selected bits. These give control and data
+paths respectively.
+
+```sh
+python3 -B bench/cdc_structural/routes/cone/check_windows.py
+```
+
+Icarus replays all sixteen source assignments on each of the forty
+circuits. The checker compares each capture with the expected mask
+and flips each launch independently to classify 80 live and 80 absent
+pairs. The [real-design inventory](../../../opentitan/mux_projection/README.md#fixed-inventories-for-usb-and-spi)
+checks the full 16-slot SPI decoder and twelve USB endpoints separately.

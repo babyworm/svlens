@@ -19,6 +19,7 @@ from check_readers import readers
 from check_stages import stages
 from check_wide import designs
 from cone.check_cone import cases as cone_cases
+from cone.check_windows import cases as window_cases
 from enable.check_labels import designs as enabled_stages
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
@@ -162,6 +163,10 @@ endmodule""")
     def test_loop_indices_preserve_the_selected_endpoint(self):
         for name, rtl, labels in cone_cases():
             self.check_projection(name, rtl, labels, "top.first_q")
+
+    def test_restricted_command_loops_use_only_live_slots(self):
+        for name, rtl, labels in window_cases():
+            self.check_projection(name, rtl, labels, "top.q")
 
     def test_counted_loop_keeps_the_last_pass_or_falls_back_in_full(self):
         # Opposite packed directions and descending iteration. At 257

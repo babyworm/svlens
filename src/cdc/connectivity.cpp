@@ -1007,16 +1007,22 @@ private:
 // Never install a prefix if the loop runs past the projection budget.
 bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& facts) {
     using namespace slang::ast;
-    if (write.path.size() != 1 || !write.guards.empty() || !write.jumps.empty() ||
-        write.target != &write.assignment->left() || write.assignment->isLValueArg())
+    if (write.path.empty() || !write.jumps.empty() || write.target != &write.assignment->left() ||
+        write.assignment->isLValueArg())
         return false;
-    const auto* loop = write.path.front().statement->as_if<ForLoopStatement>();
+    const auto* loop = write.path.back().statement->as_if<ForLoopStatement>();
     if (!loop || loop->loopVars.size() != 1 || !loop->initializers.empty() || !loop->stopExpr ||
         loop->steps.size() != 1)
         return false;
+    if (std::ranges::count_if(write.path, [](const BlockStep& step) { return !step.arm; }) != 1)
+        return false;
     const auto* var = loop->loopVars.front();
+    if (!var->getInitializer())
+        return false;
     auto indices = indicesOf(*write.target);
-    if (!var->getInitializer() || indices.empty())
+    // Keep priority grants of a packed request together. The memory
+    // write check removes read-only rows using their shared write bit.
+    if (indices.empty() && widthOf(*write.target) != 1)
         return false;
 
     // Header evaluation is valid only if the body leaves the counter alone.
@@ -1034,7 +1040,9 @@ bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& fact
         [&](auto&, const CallExpression&) { unsafe = true; }));
     if (unsafe)
         return false;
-    source.value->visit(makeVisitor(
+    // A scalar accumulator can read a subset of an array in its guard
+    // even though the destination itself has no subscript.
+    auto gather = makeVisitor(
         [&](auto& v, const ElementSelectExpression& e) {
             if (!e.selector().getConstant())
                 indices.push_back(&e.selector());
@@ -1045,7 +1053,12 @@ bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& fact
                 if (!bound->getConstant())
                     indices.push_back(bound);
             v.visitDefault(e);
-        }));
+        });
+    source.value->visit(gather);
+    for (const auto* guard : source.guards)
+        guard->visit(gather);
+    if (indices.empty())
+        return false;
     EvalContext eval(*var);
     eval.pushEmptyFrame();
     auto init = var->getInitializer()->eval(eval);

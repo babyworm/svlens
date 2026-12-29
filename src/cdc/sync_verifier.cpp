@@ -3013,7 +3013,10 @@ std::vector<std::pair<size_t, const FFNode*>> SyncVerifier::detectFanoutBeforeSy
                      (edge->dest->proven_shift || std::ranges::all_of(edge->bit_routes, &BitRoute::positional) ||
                       !isMixture(*edge->dest)));
                 const auto direct = copies ? std::nullopt : directStageBit(*edge, incoming);
-                if (direct)
+                if (direct && edge->source->width == 1)
+                    crossing.rationale += " " + edge->dest->hier_path + " copies " + edge->source->hier_path +
+                                          " when enabled and retains its value otherwise outside reset.";
+                else if (direct)
                     explainStageRead(crossing, *edge, direct->src_lo, &*direct);
                 bool vague = false; // a route without positions, as from a loop: do two bits take in the same one?
                 for (const auto& route : edge->bit_routes) {

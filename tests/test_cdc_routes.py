@@ -18,6 +18,7 @@ from check_project import expected as projection_labels
 from check_readers import readers
 from check_stages import stages
 from check_wide import designs
+from enable.check_labels import designs as enabled_stages
 from mux.check_mux import cases as mux_cases
 from tasks.rewrite.check_labels import cases as task_updates
 from tasks.rewrite.limits import cases as task_limits
@@ -35,6 +36,70 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_enabled_second_stage_recognizes_only_value_preserving_self_reads(self):
+        for name, rtl, role in enabled_stages():
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(name=name, options=options):
+                    rows, net = self.run_case(rtl, *options)
+                    expected = ("INFO", "two_ff", 2) if role == "copy" else ("VIOLATION", "none", None)
+                    row, = [r for r in rows if r["source"] == "top.src" and r["dest"] == "top.first"]
+                    self.assertEqual(row["rule"], "Ac_cdc01")
+                    self.assertEqual((row["category"], row["sync_type"], row.get("sync_stages")), expected)
+                    if role == "copy" and not name.startswith("implicit"):
+                        self.assertIn("top.q copies top.first when enabled", row["rationale"])
+                    nodes = net["nodes"]
+                    self.assertTrue(any(nodes[a]["name"] == "top.first" and nodes[b]["name"] == "top.q"
+                                        for a, b, *_ in net["edges"]))
+
+    def test_enabled_second_stage_keeps_downstream_reconvergence_visible(self):
+        for name, rtl, role in enabled_stages():
+            if role != "copy":
+                continue
+            rtl = rtl.replace("output logic q", "output logic pair").replace(
+                "logic src, first, en, side;", "logic src, first, en, side, q, other, ff, qq;")
+            rtl = rtl.replace("endmodule", """
+    always_ff @(posedge src_clk) other <= side_i;
+    always_ff @(posedge dst_clk) begin
+        ff <= other;
+        qq <= ff;
+        pair <= qq ^ q;
+    end
+endmodule""")
+            with self.subTest(name=name):
+                rows, _ = self.run_case(rtl)
+                self.assertCountEqual([(r["source"], r["rule"], r["category"]) for r in rows],
+                                      [(s, "Ac_cdc03", "CAUTION") for s in ("top.src", "top.other")])
+
+    def test_enabled_copy_does_not_credit_overrides_or_hide_taps(self):
+        base = (CASES / "enable/top.sv").read_text()
+
+        def variant(statement):
+            return base.replace("if (en) q <= first;", statement)
+
+        for body in ("q <= first; q <= q;", "if (en) q <= first; else q <= ~q;",
+                     "q <= en ? ~first : q;", "q <= en ? (first ^ side) : q;",
+                     "q <= en ? first : ~q;", "q <= en ? first : q; if (side) q <= ~first;",
+                     "q <= first & en;"):
+            with self.subTest(body=body):
+                rows, _ = self.run_case(variant(body))
+                row, = rows
+                self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+        tapped = variant("q <= en ? first : q;").replace("output logic q", "output logic q, debug")
+        rows, _ = self.run_case(tapped.replace("endmodule", "assign debug = first; endmodule"))
+        row, = rows
+        self.assertEqual((row["rule"], row["category"]), ("Ac_cdc05", "VIOLATION"))
+        explicit = variant("q <= en ? first : q;")
+        rows, _ = self.run_case(explicit, "--sync-stages", "3")
+        row, = rows
+        self.assertEqual((row["category"], row["sync_stages"]), ("VIOLATION", 2))
+        for clock in ("posedge src_clk", "negedge dst_clk"):
+            with self.subTest(clock=clock):
+                design = explicit.replace("en <= enable_i;", "").replace(
+                    "endmodule", f"always_ff @({clock}) en <= enable_i; endmodule")
+                rows, _ = self.run_case(design)
+                row, = [r for r in rows if r["source"] == "top.src"]
+                self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
 
     def test_task_expansion_limits_explain_missing_receivers_at_the_call_site(self):
         for rtl, task, kind, limit, data in task_limits():

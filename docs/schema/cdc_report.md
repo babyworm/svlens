@@ -401,7 +401,12 @@ has the path of that port: `top.bus.tx.valid`.
   word in which each bit copies a flop (`q <= {n, m}`). It
   forms the recognized pair with the capture flop and need not be a plain
   copy: it may be enabled, written in `case` items, or read only part of the
-  capture flop. Any other reader of the capture flop makes the crossing an
+  capture flop. For a scalar second stage that explicitly reads its own Q,
+  svlens checks the final next-state expression. Outside a recognized reset,
+  a separate register on the destination clock must select between the
+  first stage and the unchanged second stage. The `rationale` names both FFs.
+  An enabled copy gives no guarantee that every source pulse is sampled.
+  Any other reader of the capture flop makes the crossing an
   `Ac_cdc05` VIOLATION: a flop, logic, an event control or its `iff` condition,
   a clock gate, a gate primitive, or an `output` or `inout` port. So do two bits
   of stage 2 that load the same bit of it. If svlens cannot tell, as when a task

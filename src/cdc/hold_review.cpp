@@ -551,11 +551,44 @@ std::optional<int> SyncVerifier::directCaptureBit(const FFEdge& incoming) const 
     return it->second;
 }
 
+// A scalar enabled copy has exactly two data alternatives, the first
+// stage and the receiving flop itself. Confirm the final assignment so
+// an earlier copy overridden by a self-write cannot count as a stage.
+static bool enabledCopy(BitModel& model, Bit source, Bit dest, const ResetPins& reset) {
+    using Kind = BitGraph::Kind;
+    const auto& g = model.graph;
+    if (g.node(source).kind != Kind::Register || g.node(dest).kind != Kind::Register ||
+        model.clocking(source).problem || model.clocking(dest).problem || source == dest)
+        return false;
+    Bit value = model.next(dest);
+    if (const auto gate = g.node(value); gate.kind == Kind::And) {
+        // A reset to a constant lowers to an AND, possibly complemented.
+        const auto clear = [&](Bit x) {
+            if (g.node(x).kind != Kind::Input)
+                return false;
+            const auto& leaf = g.leafOf(x);
+            return leaf.symbol && reset(*leaf.symbol, leaf.bit, x & 1);
+        };
+        const bool leftReset = clear(gate.a);
+        if (!leftReset && !clear(gate.b))
+            return false;
+        value = (leftReset ? gate.b : gate.a) ^ (value & 1);
+    }
+    const auto mux = g.node(value);
+    if (mux.kind != Kind::Mux || (value & 1))
+        return false;
+    // A primary input or a pause from another clock can change at capture.
+    const Bit enable = mux.a & ~1u;
+    if (enable == source || enable == dest || g.node(enable).kind != Kind::Register || model.clocking(enable).problem ||
+        model.clocking(enable).edge != model.clocking(dest).edge)
+        return false;
+    return (mux.b == source && mux.c == dest) || (mux.c == source && mux.b == dest);
+}
+
 std::optional<BitRoute> SyncVerifier::directStageBit(const FFEdge& edge, const FFEdge* incoming) const {
-    if (!pointer_logic_ || !incoming || incoming->dest != edge.source || !edge.dest || edge.source->width <= 1 ||
-        edge.source->self_shift || edge.dest->self_shift || edge.dest->overlaps || edge.indexed_read ||
-        edge.indexed_write || edge.control_only || edge.bit_mapping_partial || incoming->bit_mapping_partial ||
-        incoming->bit_routes.size() != 1 || edge.bit_routes.size() < 2 ||
+    if (!pointer_logic_ || !incoming || incoming->dest != edge.source || !edge.dest || edge.source->self_shift ||
+        edge.dest->self_shift || edge.dest->overlaps || edge.indexed_read || edge.indexed_write || edge.control_only ||
+        edge.bit_mapping_partial || incoming->bit_mapping_partial || incoming->bit_routes.size() != 1 ||
         !sameCaptureDomain(edge.source->domain, edge.dest->domain) ||
         sameCaptureDomain(incoming->source->domain, edge.dest->domain))
         return std::nullopt;
@@ -566,8 +599,16 @@ std::optional<BitRoute> SyncVerifier::directStageBit(const FFEdge& edge, const F
         std::ranges::any_of(edge.bit_routes, [](auto r) { return r.control || (!r.positional && !r.broadcast); }))
         return std::nullopt;
 
-    // Require the actual next-state bit to be the first FF's Q. Stripping
-    // gates, inversions or enable conditions could approve a different D pin.
+    const bool scalar = edge.source->width == 1 && edge.dest->width == 1;
+    if (scalar) {
+        constexpr BitRoute bit{0, 1, 0, 1, false, true};
+        if (edge.has_comb_logic || edge.bit_routes.size() != 1 || edge.bit_routes.front() != bit ||
+            edge.dest->own_routes.size() != 1 || edge.dest->own_routes.front() != bit)
+            return std::nullopt;
+    } else if (edge.source->width <= 1 || edge.bit_routes.size() < 2)
+        return std::nullopt;
+
+    // A mixed register still needs an unconditional next-state copy.
     const auto [it, fresh] = pointer_logic_->direct_readers.try_emplace(&edge);
     if (fresh) {
         it->second = pointer_logic_->prove(pointer_logic_->stages, [&](BitModel& model, Effort& effort) {
@@ -576,6 +617,12 @@ std::optional<BitRoute> SyncVerifier::directStageBit(const FFEdge& edge, const F
             if (std::ssize(from) != edge.source->bitSpan() || std::ssize(to) != edge.dest->bitSpan())
                 return reader;
             effort.spend(from.size() + to.size());
+            if (scalar) {
+                if (from.size() == 1 && to.size() == 1 &&
+                    enabledCopy(model, from.front(), to.front(), pointer_logic_->is_reset))
+                    reader.push_back(0);
+                return reader;
+            }
             std::unordered_map<Bit, int> index;
             for (int i = 0; i < std::ssize(from); ++i)
                 if (model.graph.node(from[i]).kind == BitGraph::Kind::Register)

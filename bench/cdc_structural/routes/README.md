@@ -10,6 +10,10 @@ The [packed mux cases](mux/README.md) check that a selected lane reaches
 the receiver with the correct data and control inputs. They also check
 for unrelated launch FFs left in the graph as informational crossings.
 
+The [enabled second stages](enable/README.md) compare six ways to hold a
+register with a local enable. Controls include an unregistered input,
+a competing data value and an enable that reads the first stage itself.
+
 ## Fixed bypass pins
 
 In [bypass.sv](bypass.sv), the two instances have opposite one-bit straps.

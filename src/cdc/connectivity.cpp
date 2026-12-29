@@ -141,7 +141,8 @@ struct SignalBits {
 
     int64_t rowOffset(int64_t i) const { return offsets.empty() ? i * stride : offsets[i]; }
 
-    void selectRows(int64_t rows, int64_t width) {
+    void selectRows(slang::ConstantRange declared, int64_t width, svlens::IndexMask mask) {
+        const int64_t rows = declared.fullWidth();
         if (rows <= 0 || rows > kMaxIndexedRows / count || width <= 0 || width >= kAllBits / rows ||
             bits.hi - bits.lo != rows * width) {
             exact = false;
@@ -149,15 +150,29 @@ struct SignalBits {
         }
         // Consecutive dimensions can be flattened. A field or fixed
         // index between them leaves a gap after each group of rows.
-        if (count > 1 && (!offsets.empty() || stride != rows * width)) {
+        if (mask.fixed || (count > 1 && (!offsets.empty() || stride != rows * width))) {
             std::vector<int64_t> nested;
             nested.reserve(count * rows);
             for (int64_t i = 0; i < count; ++i)
                 for (int64_t j = 0; j < rows; ++j)
-                    nested.push_back(rowOffset(i) + j * width);
+                    if (mask.allows(declared.right + (declared.isLittleEndian() ? j : -j)))
+                        nested.push_back(rowOffset(i) + j * width);
+            if (nested.empty()) {
+                exact = false;
+                return;
+            }
+            // emitRows starts at bits, including when row zero is excluded.
+            const auto base = nested.front();
+            bits.lo += base;
+            count = int64_t(nested.size());
+            for (auto& offset : nested)
+                offset -= base;
+            if (nested.back() == (count - 1) * width)
+                nested.clear();
             offsets = std::move(nested);
+        } else {
+            count *= rows;
         }
-        count *= rows;
         stride = width;
         bits.hi = bits.lo + width;
     }
@@ -259,8 +274,14 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
         if (part) {
             signal->bits = shifted(*part, signal->bits.lo);
         } else if (signal->exact && expr.kind == EK::ElementSelect && expr.type && expr.type->isIntegral() &&
-                   !expr.type->isScalar() && value.type && value.type->hasFixedRange()) {
-            signal->selectRows(value.type->getFixedRange().width(), widthOf(expr));
+                   value.type && value.type->hasFixedRange()) {
+            const auto range = value.type->getFixedRange();
+            const auto& index = expr.as<slang::ast::ElementSelectExpression>().selector();
+            const auto mask = svlens::indexMask(index, range);
+            if (!expr.type->isScalar() || mask.fixed)
+                signal->selectRows(range, widthOf(expr), mask);
+            else
+                signal->exact = false;
         } else {
             signal->exact = false;
         }

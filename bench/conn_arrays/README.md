@@ -69,3 +69,12 @@ from field packing at 21 receivers, with an exhaustive Icarus check.
 [Packed field selection](check_bits/README.md) pairs a SystemVerilog
 function with its direct concatenation equivalent. Yosys checks both
 the reduced receiver and the original command checker.
+
+[Constrained column reads](columns/check_columns.py) use the same
+[eight address patterns](../cdc_structural/routes/storage/orientation/labels.csv)
+as the packed storage reset tests. Each runs with two wire orientations.
+Run `python3 -B bench/conn_arrays/columns/check_columns.py` from the
+repository root with Icarus Verilog on PATH. The 1,024 captures cover
+all data and address values. The 64 source bit candidates include 32
+reachable bits and 32 absent bits. The default report, fan-in trace
+and fan-out trace must all agree with those independent offsets.

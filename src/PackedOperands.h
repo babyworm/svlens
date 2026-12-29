@@ -2,14 +2,67 @@
 
 #include <slang/ast/Expression.h>
 #include <slang/ast/expressions/ConversionExpression.h>
+#include <slang/ast/expressions/LiteralExpressions.h>
 #include <slang/ast/expressions/OperatorExpressions.h>
 #include <slang/ast/types/Type.h>
 
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <ranges>
 #include <span>
 
 namespace svlens {
+
+// A narrower unsigned index can exclude high elements. Literal bits in
+// a concatenation may also exclude interleaved elements, e.g. {row,1'b0}.
+struct IndexMask {
+    uint64_t fixed = 0;
+    uint64_t value = 0;
+    bool allows(int64_t i) const { return (uint64_t(i) & fixed) == value; }
+};
+
+inline IndexMask indexMask(const slang::ast::Expression& index, slang::ConstantRange declared) {
+    using namespace slang::ast;
+    if (!index.type->isIntegral() || index.type->isSigned() || index.getConstant())
+        return {};
+    const auto width = index.type->getBitWidth();
+    if (!width || width > 32)
+        return {};
+    IndexMask mask{~uint64_t{0} << width};
+    if (const auto* concat = index.as_if<ConcatenationExpression>()) {
+        auto shift = width;
+        for (const auto* part : concat->operands()) {
+            if (!part || !part->type->isIntegral() || part->type->getBitWidth() > shift)
+                return {};
+            const auto bits = part->type->getBitWidth();
+            shift -= bits;
+            // Constant folding can stop at the first variable, leaving
+            // later literals without a cached value.
+            const auto* literal = part->as_if<IntegerLiteral>();
+            const auto* c = part->getConstant();
+            if (!literal && (!c || !c->isInteger()))
+                continue;
+            auto number = literal ? literal->getValue() : c->integer();
+            if (number.hasUnknown() || number.getBitWidth() != bits)
+                return {};
+            number.setSigned(false);
+            const auto value = number.as<uint64_t>();
+            if (!value)
+                return {};
+            const auto field = (uint64_t{1} << bits) - 1;
+            mask.fixed |= field << shift;
+            mask.value |= (*value & field) << shift;
+        }
+        if (shift)
+            return {};
+    }
+    // Leave unknown, out-of-bounds and unrestricted selections alone.
+    if (int64_t(mask.value) < declared.lower() || int64_t(mask.value | ~mask.fixed) > declared.upper() ||
+        (uint64_t{1} << std::popcount(~mask.fixed)) == declared.fullWidth())
+        return {};
+    return mask;
+}
 
 // In a sized integer sum or difference, output j can read bits 0..j
 // of either elaborated operand. Extension is handled at each operand.

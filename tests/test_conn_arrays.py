@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parents[1] / "bench/conn_arrays"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "cdc_structural/routes"))
 from check_bits.check_bits import cases as check_bit_cases
+from columns.check_columns import cases as column_cases
 from decode.check_decode import cases as decode_cases
 from gaps.check_gaps import DESTS as GAP_DESTS
 from gaps.check_gaps import cases as gap_cases
@@ -75,6 +76,24 @@ class ArrayPorts(unittest.TestCase):
             self.assertNotIn(issue["port"], gaps)
             gaps[issue["port"]] = [span(r) for r in issue["undriven_bits"]]
         self.assertEqual(gaps, expected)
+
+    def test_fixed_selector_bits_in_both_trace_directions(self):
+        for name, rtl, bits in column_cases():
+            expected = set(bits)
+            for args in ((), ("--trace", "top.rx.d"), ("--trace", "top.tx.q")):
+                with self.subTest(name=name, args=args):
+                    doc, trace = self.analyze(rtl, "top", *args)
+                    offsets = []
+                    for edge in doc["connections"]:
+                        if edge["dest"] != "top.rx.d":
+                            continue
+                        self.assertEqual(edge["source"], "top.tx.q[3:0]")
+                        lo, hi = span(edge["source_bits"])
+                        self.assertEqual(lo, hi)
+                        offsets.append(lo)
+                    self.assertCountEqual(offsets, expected)
+                    if args:
+                        self.assertCountEqual([int(i) for i in re.findall(r"top\.tx\.q\[(\d+):\1\]", trace)], expected)
 
     def test_array_ports(self):
         data = json.loads((HERE / "labels.json").read_text())

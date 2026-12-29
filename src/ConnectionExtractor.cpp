@@ -1376,6 +1376,7 @@ std::vector<ConnectionExtractor::Candidate> ConnectionExtractor::runtimeRanges(c
                 last = std::min(last, limit - 1);
             }
         }
+        const auto mask = part ? svlens::IndexMask{} : svlens::indexMask(index, declared);
         const auto values = indexValues(index);
         const auto count = values.empty() ? uint64_t(last - first + 1) : values.size();
         if (last < first || count * ranges.size() * std::max(1u, width) > 65536)
@@ -1383,7 +1384,7 @@ std::vector<ConnectionExtractor::Candidate> ConnectionExtractor::runtimeRanges(c
         std::vector<Candidate> next;
         for (const auto& parent : ranges) {
             for (auto i = first; i <= last; ++i) {
-                if (!values.empty() && !values.contains(i))
+                if (!mask.allows(i) || (!values.empty() && !values.contains(i)))
                     continue;
                 auto piece = parent;
                 auto& wire = piece.wire;

@@ -44,6 +44,7 @@ from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
 from storage.check_pressure import cases as storage_pressure
 from storage.fields.field_cases import cases as field_writes
+from storage.orientation.check_orientation import cases as column_reads
 from storage.write_cases import cases as word_writes
 from storage.write_cases import separate_sources
 from syndrome.check_syndrome import cases as syndrome_cases
@@ -65,6 +66,29 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_reachable_columns_filter_the_data_bits_and_reset_sources(self):
+        for name, rtl, pins, resets in column_reads():
+            for flags in ((), ("--extended-checks",)):
+                with self.subTest(name=name, flags=flags):
+                    rows, net = self.run_case(rtl, *flags)
+                    actual = {source: set() for source in pins}
+                    for (a, b, mask, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                        if net["nodes"][b]["name"] != "top.q":
+                            continue
+                        source = net["nodes"][a]["name"].removeprefix("top.")
+                        self.assertFalse(mask & 64)
+                        self.assertFalse(mask & 16)
+                        bits = net["bit_maps"][ref]
+                        lanes = [bits[k] for k in ("primary", "alternate") if k in bits]
+                        self.assertEqual(len(lanes), bits["count"])
+                        for lane in lanes:
+                            self.assertEqual(lane["dest"], [0, 1])
+                            actual[source].update(range(*lane["source"]))
+                    self.assertEqual(actual, pins)
+                    if flags:
+                        reported = [r["source"] for r in rows if r["rule"] == "Rdc_crossing" and r["dest"] == "top.q"]
+                        self.assertCountEqual(reported, ["top." + signal for signal in resets])
 
     def test_dynamic_write_keeps_the_word_layout_at_every_possible_address(self):
         for name, rtl, pins in word_writes():

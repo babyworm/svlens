@@ -1,0 +1,8 @@
+name,previous_sys,source_changes,capture_sys,first_before,first_after,second_after
+before,2529,2927,2929,0,1,0
+before,3729,4127,4129,1,0,1
+after,2929,2931,3329,0,1,0
+after,4129,4131,4529,1,0,1
+wait_rom,2529,2927,2929,0,1,0
+wait_rom,3729,4127,4129,1,0,1
+pause_io,2529,2927|4127,4529,0,0,0

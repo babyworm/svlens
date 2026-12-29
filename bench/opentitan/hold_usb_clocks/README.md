@@ -25,7 +25,39 @@ The runner checks the ordered filelist and source digest, elaborates
 through FFs, latches and feedback. It keeps the write logic for USB RAM and
 FIFOs. Only the needed lanes of packed buffers and muxes are retained.
 Yosys checks the extracted circuit and emits `dut.v`. Icarus produces a
-log and VCD for each row. The labels require no svlens report.
+log and VCD for each row. The runner compares every strobe sample with
+the VCD after checking the waveform independently. The labels require no
+svlens report.
+
+## Check existing waveforms
+
+With only the 12 VCD files, run this read-only check. It uses Python and
+the labels in this directory. It never reads the logs or runs a simulator.
+
+```sh
+python3 -B bench/opentitan/hold_usb_clocks/usb_clocks.py --check-vcd /tmp/usb-clocks
+```
+
+The reader expects Icarus's flat `replay` scope at 1 ps precision. It
+groups changes by timestamp so the ordering of clock and Q lines within
+a timestamp cannot alter a sample. It checks both polarities of the
+USB and IO/4 clocks before the gates, gated levels and resets, then
+checks FF1 against the old link value and FF2 against the old FF1.
+Source and receiver updates outside their own rising edges fail.
+
+Across the 12 rows, 192 USB and 104 system rising edges pass the gates,
+including edges under reset. [The seven active intervals with a source
+change](expected_windows.csv) give the previous system edge, every source
+change and the next system edge as offsets from the window start. Use
+scaled time units of 1,000 VCD ticks. Six intervals change FF1. In
+`pause_io` the two changes at 2,927 and 4,127 land between system edges
+2,529 and 4,529 with FF1 and FF2 staying zero. In `after`, FF1 returns
+to zero on the final system edge. FF2 still holds 001 at the end.
+
+The VCD-only check covers the observation window. It cannot validate
+the preceding boot sequence, separate delta cycles at one timestamp or
+establish the wiring of lanes that stayed constant. Only link bit 0
+toggles in these traces.
 
 ## What the trace checks
 

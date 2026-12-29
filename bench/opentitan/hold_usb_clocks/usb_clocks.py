@@ -14,6 +14,7 @@ if not __package__:
     sys.path.insert(0, str(HERE.parents[2]))
 
 from bench.opentitan.hold_flash.flash import FILELIST, TOP, index, module, yosys
+from bench.opentitan.hold_usb_clocks.usb_vcd import decode
 from bench.opentitan.hold_usb_idle.usb_idle import require
 from bench.opentitan.hold_usb_link.usb_link import LINK, STAGE2, STATUS
 
@@ -208,12 +209,24 @@ def score(row, events):
     return u, s, transitions, capture, late, changed
 
 
+def check_vcd(path, row):
+    events, windows = decode(path, row, START, WINDOW, SYS_PHASE)
+    counts = score(row, events)
+    require(counts == tuple(int(row[k]) for k in COUNTS), f"Wrong VCD counts in {path}")
+    with (HERE / "expected_windows.csv").open() as f:
+        reader = csv.reader(f)
+        next(reader)
+        expected = [fields for name, *fields in reader if name == row["name"]]
+    require([list(map(str, w)) for w in windows] == expected, f"Wrong VCD capture windows in {path}: {windows}")
+    return events
+
+
 def replay(out, row):
     name = row["name"]
     cmd = ["vvp", "sim.vvp", f"+mode={name}", f"+phase={row['phase']}", f"+high={row['high']}"]
     with (out / f"{name}.log").open("w") as log:
         subprocess.run(cmd, cwd=out, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=30)
-    require((out / f"{name}.vcd").stat().st_size > 0, f"Missing VCD for {name}")
+    waveform = check_vcd(out / f"{name}.vcd", row)
     loglines = (out / f"{name}.log").read_text().splitlines()
     boot = [line.split() for line in loglines if line.startswith(("P ", "RU ", "RS "))]
     check_boot(row, [(k, int(t)) for k, t in boot])
@@ -222,6 +235,7 @@ def replay(out, row):
     require(lines[0][-1] == str(int(row["reset_n"] == "11")), f"Unexpected strap count for {name}")
     controls = lines[0][2:-1]
     events = [(int(t) - START, k, *map(int, data)) for k, t, *data in lines[1:-1]]
+    require(events == waveform, f"Strobe samples disagree with VCD in {name}")
     counts = score(row, events)
     observed = dict(zip((*CONTROLS, *COUNTS), (*controls, *map(str, counts)), strict=True))
     for key, value in observed.items():
@@ -231,8 +245,16 @@ def replay(out, row):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True, help="new directory for RTL, logs, VCD and CSV")
-    out = parser.parse_args().output
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--output", type=Path, help="new directory for RTL, logs, VCD and CSV")
+    mode.add_argument("--check-vcd", type=Path, help="verify existing VCDs only, without logs or simulation")
+    args = parser.parse_args()
+    if args.check_vcd:
+        profiles = list(labels())
+        edges = [e[1] for row in profiles for e in check_vcd(args.check_vcd / (row["name"] + ".vcd"), row)]
+        print(f"PASS {len(profiles)} VCD profiles, {edges.count('U')} USB and {edges.count('S')} system rising edges")
+        return
+    out = args.output
     out.mkdir(parents=True)
     compile_rtl(out)
     rows = [replay(out, row) for row in labels()]

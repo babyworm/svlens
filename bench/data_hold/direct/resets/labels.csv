@@ -1,0 +1,7 @@
+mode,behavior,direct
+0,copy,1
+1,invert,0
+2,unrelated_control,0
+3,load_enable,0
+4,one_inverted_lane,0
+5,permutation,1

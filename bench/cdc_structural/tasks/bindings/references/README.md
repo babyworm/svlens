@@ -56,3 +56,17 @@ vector. The remaining three lost a write through a reference. For
 example, `write_ref` produced 10 instead of 11 for 01. The checker reports
 the first mismatch per design. This measures the behavior of that frontend
 and synthesis flow on these examples. It does not measure CDC detection.
+
+## State update through a whole-variable reference
+
+[counter.sv](counter.sv) increments the caller's three-bit register
+through a task reference. [counter_tb.sv](counter_tb.sv) visits each
+starting value, checks wraparound and asserts reset between clock edges.
+The bit model test separately checks every combination of the eight
+states and the reset level, including each next bit and reset polarity.
+The indexed write negative control still requires an unknown next value.
+
+```sh
+verilator --binary --timing --top-module tb counter.sv counter_tb.sv
+./obj_dir/Vtb
+```

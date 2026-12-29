@@ -9,6 +9,7 @@
 
 #include <catch2/catch_message.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <random>
@@ -2259,6 +2260,38 @@ TEST_CASE("BitModel: an ordered function updates the state seen by the next read
     }
 }
 
+TEST_CASE("BitModel: whole-variable task references update the caller register", "[cdc][bit_model][task_ref]") {
+    std::ifstream rtl(SOURCE_DIR "/bench/cdc_structural/tasks/bindings/references/counter.sv");
+    REQUIRE(rtl.good());
+    const Design design(std::string(std::istreambuf_iterator<char>(rtl), {}));
+    BitModel model(*design.result.compilation);
+    const auto q = model.value(design["by_ref"]);
+    const Bit clk = model.value(design["clk"])[0], en = model.value(design["en"])[0];
+    REQUIRE(q.size() == 3);
+    Word next;
+    for (const auto bit : q) {
+        REQUIRE(model.graph.node(bit).kind == BitGraph::Kind::Register);
+        CHECK(model.clocking(bit).edge == clk);
+        CHECK(model.clocking(bit).controls == Word{BitGraph::invert(en)});
+        next.push_back(model.next(bit));
+    }
+    for (unsigned state = 0; state < 8; ++state) {
+        for (bool enabled : {false, true}) {
+            Assignment leaves;
+            leaves[{&design["en"], 0}] = enabled;
+            for (uint32_t i = 0; i < q.size(); ++i)
+                leaves[{&design["by_ref"], i}] = (state >> i) & 1;
+            const auto values = valuesOf(model.graph, leaves);
+            for (uint32_t i = 0; i < next.size(); ++i) {
+                CAPTURE(state, enabled, i);
+                const auto value = values[next[i] >> 1];
+                REQUIRE(value != Unknown);
+                CHECK((value ^ int(next[i] & 1)) == int(enabled && (((state + 1) >> i) & 1)));
+            }
+        }
+    }
+}
+
 TEST_CASE("BitModel: what is not modelled can take any value", "[cdc][bit_model]") {
     const Design design(R"(
         primitive udp (output o, input a, b); table 0 0 : 0; 1 1 : 1; endtable endprimitive
@@ -2314,7 +2347,8 @@ TEST_CASE("BitModel: what is not modelled can take any value", "[cdc][bit_model]
             wire from_f11 = f11(d[0]);
             function automatic logic f12(logic x); effect_port = x; return x; endfunction
             halves u_effect (.both({2{f12(d[0])}}), .z());
-            task automatic up(ref logic [2:0] x); x = x + 3'd1; endtask
+            // Updating a selected bit of the reference still needs a partial store.
+            task automatic up(ref logic [2:0] x); x[d[1:0]] = ~x[d[1:0]]; endtask
             always @(posedge clk or negedge en) if (!en) by_ref = '0; else up(by_ref);
             logic order [0:1]; always_comb begin order[0] = d[0]; order[1] = 1'b0; order.reverse(); ordered = order[1]; end
             always @(posedge clk) begin seed = 1; seeded <= $random(seed) > 0; end

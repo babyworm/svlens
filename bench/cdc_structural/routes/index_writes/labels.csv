@@ -8,6 +8,12 @@ masked_zero,3:0,q[addr & 2'b00] <= p[0];,...L,...L,...L,...L,
 write_zero,3:0,q[addr & 2'b01] <= 1'b0;,...0,..0.,...0,..0.,
 two_bits,3:0,q[(addr & 2'b10) +: 2] <= p;,..HL,..HL,HL..,HL..,
 two_bits_up,0:3,q[(addr & 2'b10) +: 2] <= p;,HL..,HL..,..HL,..HL,
+minus,3:0,q[(addr | 2'b01) -: 2] <= p;,..HL,..HL,HL..,HL..,
+minus_up,0:3,q[(addr | 2'b01) -: 2] <= p;,HL..,HL..,..HL,..HL,
+offset,7:4,"q[{1'b1,addr[1],1'b0} +: 2] <= p;",..HL,..HL,HL..,HL..,
+offset_up,4:7,"q[{1'b1,addr[1],1'b1} -: 2] <= p;",HL..,HL..,..HL,..HL,
+sliding,3:0,q[(addr & 2'b01) +: 2] <= p;,..HL,.HL.,..HL,.HL.,0>2 0>3 1>0 1>3 a0>3 q1>1
+sliding_up,0:3,q[(addr | 2'b10) -: 2] <= p;,.HL.,..HL,.HL.,..HL,0>2 0>3 1>0 1>3 a0>3 q1>1
 same_key,3:0,q[addr & 2'b01] <= p[0]; q[addr & 2'b01] <= p[1];,...H,..H.,...H,..H.,0>0 0>1
 same_reverse,3:0,q[addr & 2'b01] <= p[1]; q[addr & 2'b01] <= p[0];,...L,..L.,...L,..L.,1>0 1>1
 cross_writes,3:0,q[addr & 2'b01] <= p[0]; q[addr & 2'b10] <= p[1];,...H,..LH,.H.L,.HL.,

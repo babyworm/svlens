@@ -54,6 +54,17 @@ endmodule
 """
 
 
+def extra_pins(row):
+    """Structural-only pins include address and feedback arcs in the sliding writes."""
+    for item in row["mapped_extra"].split():
+        left, right = item.split(">")
+        src = {"a": "addr", "q": "q"}.get(left[0], "p")
+        i, j = int(left if src == "p" else left[1:]), int(right)
+        if j not in range(4) or (i != j if src == "q" else i not in range(2)):
+            raise ValueError(f"Invalid mapped-only path {item}")
+        yield src, i, j
+
+
 def cases(*, split=False, view="settled"):
     """Yield standalone RTL and Q-to-D (source offset, destination offset, role) sets."""
     if view not in ("settled", "mapped"):
@@ -67,11 +78,13 @@ def cases(*, split=False, view="settled"):
                 if any(column[a] != column[a ^ (1 << i)] for a in range(4)):
                     pins["addr"].add((i, j, "control"))
         if view == "mapped":
-            for extra in row["mapped_extra"].split():
-                i, j = map(int, extra.split(">"))
-                if (i, j, "data") in pins["p"] or i not in range(2) or j not in range(4):
-                    raise ValueError(f"{name}: invalid mapped-only path {extra}")
-                pins["p"].add((i, j, "data"))
+            for src, i, j in extra_pins(row):
+                if src == "q":
+                    continue
+                pin = (i, j, "data" if src == "p" else "control")
+                if pin in pins[src]:
+                    raise ValueError(f"{name}: repeated mapped-only path {src} {pin}")
+                pins[src].add(pin)
         if split:
             pins = {
                 f"{src[0]}{i}": {(0, j, role) for bit, j, role in rows if bit == i}
@@ -147,7 +160,7 @@ def influence(words, prior=None):
     return pins
 
 
-def mapped_pins(tmp, retained):
+def mapped_pins(tmp, feedback):
     commands = (
         "read_slang --top top top.sv; proc; techmap; opt_expr; check -assert; "
         "write_json gates.json; write_verilog -noattr gates.sv"
@@ -192,7 +205,7 @@ def mapped_pins(tmp, retained):
         if kind != "$_DFF_P_" or [pins["C"]] != ports["dst_clk"]:
             raise ValueError(f"Expected destination FF at q offset {j}")
         upstream = walk(pins["D"])
-        if {i for src, i in upstream if src == "q"} != ({j} if retained[j] else set()):
+        if {i for src, i in upstream if src == "q"} != ({j} if j in feedback else set()):
             raise ValueError(f"Wrong feedback pins at q offset {j}")
         for src, i in upstream:
             if src != "q":
@@ -217,6 +230,13 @@ def canonical(pins, split):
 def verify(rtl_only=False):
     columns = {name: cols for name, _, cols in examples()}
     retained = dict(holds())
+    feedback = {}
+    for name, row, _ in examples():
+        live = {j for j, addrs in retained[name].items() if addrs}
+        extra = {j for src, _, j in extra_pins(row) if src == "q"}
+        if live & extra:
+            raise ValueError(f"{name}: repeated mapped-only feedback")
+        feedback[name] = live | extra
     totals = Counter()
     for split in (False, True):
         structural = {k: canonical(pins, split) for k, _, pins in cases(split=split, view="mapped")}
@@ -229,7 +249,7 @@ def verify(rtl_only=False):
                 if active != canonical(pins, split):
                     raise ValueError(f"{name}: unexpected settled pins {active}")
                 if not rtl_only:
-                    actual = mapped_pins(tmp, retained[name])
+                    actual = mapped_pins(tmp, feedback[name])
                     if actual != structural[name]:
                         raise ValueError(f"{name}: unexpected mapped pins {actual}")
                     replay(tmp, "gates.sv", columns[name], retained[name])
@@ -241,7 +261,7 @@ def verify(rtl_only=False):
                 totals["absent"] += 8 - len(active[src])
                 totals["missed_zero"] += len(active[src] - zero[src])
                 if not rtl_only:
-                    totals["mapped_extra"] += len(structural[name][src] - active[src])
+                    totals[src + "_extra"] += len(structural[name][src] - active[src])
             totals["holds"] += sum(map(len, retained[name].values()))
     print(
         f"Verified {len(columns)} writes in two FF layouts, 256 captures each. Unique labels: {dict(totals)}"

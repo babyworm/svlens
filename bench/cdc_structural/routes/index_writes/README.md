@@ -2,7 +2,7 @@
 
 Each design launches a two-bit payload `p` and a two-bit address `addr`
 on `src_clk`. A second clock writes selected bits of the four-bit register
-`q`. The 18 examples cover masked and unrestricted addresses, both packed
+`q`. The 24 examples cover masked and unrestricted addresses, both packed
 range directions, two-bit writes, overlapping assignments and full clears.
 
 ## Use the labels
@@ -62,7 +62,7 @@ python3 -B bench/cdc_structural/routes/index_writes/check_writes.py
 ```
 
 Icarus 12.0 checked all 256 binary combinations of address, payload and
-previous word in each of 36 designs. The testbench launches the inputs,
+previous word in each of 48 designs. The testbench launches the inputs,
 deposits the old word into the capture FFs and then pulses the receiver
 clock. It compares every capture with the table. Isolated bit flips test
 both launch influence and retention of each old bit. Starting only at
@@ -70,17 +70,24 @@ zero would hide both address paths in `write_zero`.
 
 Yosys 0.72+34 (`f91aacab1`) ran `read_slang`, `proc`, `techmap` and
 `opt_expr`. The checker traces each receiver D back to source Qs and
-feedback Qs. It identifies FFs by clock and pins. All 9,216 mapped
+feedback Qs. It identifies FFs by clock and pins. All 12,288 mapped
 captures matched the corresponding RTL samples.
 
 | View | Data | Control | Absent | Definition |
 | --- | ---: | ---: | ---: | --- |
-| `settled` | 44 | 47 | 197 | An isolated launch bit change can affect a captured bit |
-| `mapped` | 48 | 47 | 193 | A pin path exists at this synthesis stage |
+| `settled` | 68 | 69 | 247 | An isolated launch bit change can affect a captured bit |
+| `mapped` | 80 | 71 | 233 | A pin path exists at this synthesis stage |
 
-Counts cover the 18 distinct updates once. Of 288 address and destination
-combinations, 170 retain the old bit. In `same_key` and `same_reverse`,
+Counts cover the 24 distinct updates once. Of 384 address and destination
+combinations, 218 retain the old bit. In `same_key` and `same_reverse`,
 the later assignment always wins at the selected bit. The earlier payload
 still feeds two muxes after mapping. The `mapped_extra` entries list these
-payload-to-destination offsets as `i>j`. Synthesis choices can change such
-paths. Neither view establishes a timing hazard or metastability.
+payload-to-destination offsets as `i>j`. The `a` and `q` prefixes name
+address and feedback paths. The counts above exclude receiver feedback.
+
+The `+:` and `-:` examples include both declaration directions and a
+nonzero lower bound. The two sliding writes can start at adjacent bits.
+Offset 1 is overwritten at every binary address, but still has a mapped
+feedback pin. Four additional payload paths and one address path survive
+per sliding design as well. Synthesis choices can change such paths.
+Neither view establishes a timing hazard or metastability.

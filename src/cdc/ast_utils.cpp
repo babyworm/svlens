@@ -1934,6 +1934,12 @@ std::vector<bool> redundantTaskWrites(const slang::ast::StatementList& list) {
 
 // Check after binding: two different inputs may be copies of the same FF.
 // Keep compound expressions and nested muxes, whose pins can arrive separately.
+bool sameTaskSignal(const slang::ast::Expression& lhs, const slang::ast::Expression& rhs) {
+    const auto* l = lhs.as_if<slang::ast::NamedValueExpression>();
+    const auto* r = rhs.as_if<slang::ast::NamedValueExpression>();
+    return l && r && &l->symbol == &r->symbol;
+}
+
 bool sameTaskCopy(const slang::ast::Statement& a, const slang::ast::Statement& b) {
     using namespace slang::ast;
     const auto copy = [](const Statement& stmt) {
@@ -1943,12 +1949,7 @@ bool sameTaskCopy(const slang::ast::Statement& a, const slang::ast::Statement& b
     };
     const auto* x = copy(a);
     const auto* y = copy(b);
-    const auto same = [](const Expression& lhs, const Expression& rhs) {
-        const auto* l = lhs.as_if<NamedValueExpression>();
-        const auto* r = rhs.as_if<NamedValueExpression>();
-        return l && r && &l->symbol == &r->symbol;
-    };
-    return x && y && same(x->left(), y->left()) && same(x->right(), y->right());
+    return x && y && sameTaskSignal(x->left(), y->left()) && sameTaskSignal(x->right(), y->right());
 }
 
 const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level) {
@@ -2193,6 +2194,20 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 return const_cast<Expression*>(&e);
             if (lhs && rhs)
                 return nodes.emplace<BinaryExpression>(op->op, *e.type, *lhs, *rhs, e.sourceRange, op->opRange);
+        }
+        if (const auto* mux = e.as_if<ConditionalExpression>();
+            mux && !singleUse && mux->conditions.size() == 1 && !mux->conditions.front().pattern) {
+            const auto* select = self(self, *mux->conditions.front().expr, depth + 1);
+            auto* yes = self(self, mux->left(), depth + 1);
+            auto* no = self(self, mux->right(), depth + 1);
+            if (!select || !yes || !no)
+                return nullptr;
+            if (sameTaskSignal(*yes, *no) && yes->type->isMatching(*e.type))
+                return yes;
+            const ConditionalExpression::Condition condition{select};
+            return nodes.emplace<ConditionalExpression>(
+                *e.type, nodes.copyFrom<ConditionalExpression::Condition>({&condition, 1}), mux->opLoc, *yes, *no,
+                e.sourceRange, mux->knownSide() != nullptr, mux->knownSide() == &mux->left());
         }
         return nullptr;
     };

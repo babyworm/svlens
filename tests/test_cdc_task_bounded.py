@@ -9,6 +9,7 @@ BIN = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench.cdc_structural.score.route_pairs import observe
 from bench.cdc_structural.score.score import analyze
+from bench.cdc_structural.tasks.bindings.boundaries.check_labels import cases as boundary
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
 from bench.cdc_structural.tasks.bounded.check_labels import cases
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
@@ -17,7 +18,8 @@ from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 class BoundedTasks(unittest.TestCase):
     def test_crossings_and_graph_keep_the_sampled_source(self):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),
-                          bindings("packing"), bindings("casts")):
+                          bindings("packing"), bindings("casts"), boundary("aliases"),
+                          (c for c in bindings("locals") if c.name in ("if_direct", "ternary"))):
             if case.limit:
                 continue
             rule, category = ("Ac_cdc01", "VIOLATION")

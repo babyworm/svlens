@@ -1,9 +1,9 @@
 # Task bindings across Yosys lowering stages
 
-These 21 SystemVerilog designs exercise repeated expressions, aliases,
+These 27 SystemVerilog designs exercise repeated expressions, aliases,
 lane writes and wildcard priority. Launch FFs `p` and `t` use `src_clk`.
 An automatic task on `dst_clk` writes `q` and sometimes `snapshot`.
-The 29 receivers give 58 candidate pairs. A separate undriven control
+The 35 receivers give 70 candidate pairs. A separate undriven control
 checks that an invalid input stays out of the scored population.
 
 ## Run and import
@@ -41,10 +41,10 @@ when the number of active pairs stays the same.
 
 | Reference | Data | Control | Both | Absent |
 | --- | ---: | ---: | ---: | ---: |
-| Settled binary `case.roles` | 30 | 5 | 0 | 23 |
-| `proc -noopt` | 26 | 14 | 4 | 14 |
-| `proc` or `case.pin_roles` | 26 | 11 | 4 | 17 |
-| `proc; opt` | 29 | 6 | 0 | 23 |
+| Settled binary `case.roles` | 32 | 13 | 0 | 25 |
+| `proc -noopt` | 28 | 22 | 4 | 16 |
+| `proc` or `case.pin_roles` | 28 | 19 | 4 | 19 |
+| `proc; opt` | 31 | 14 | 0 | 25 |
 
 Use `case.sources` for binary sensitivity and `case.pin_roles` for a
 structural comparison against `proc`. A path through a mux select or
@@ -78,17 +78,22 @@ Physical glitch and sampling risk require timing and protocol evidence.
   writes the automatic local in `complementary_if`, so it reads X.
   Swapping the overlapping patterns changes the winner at `p=t=1`
   and adds a control path from `p`.
+* **case_keys** compares a signal in a case item with a signal in the
+  selector. A Z item acts as a wildcard in `casez_key`. The two keys
+  of `case_multi` cover opposite binary values. Moving the wildcard
+  between the two bits swaps the control input. Removing it requires
+  both controls.
 
 ## Verification scope
 
-The [shared replay](../../bounded/check_labels.py) checks 336 RTL inputs
+The [shared replay](../../bounded/check_labels.py) checks 432 RTL inputs
 over 0, 1, X and Z, then derives binary sensitivity by toggling one launch
-at a time. Yosys SAT verifies 84 original binary states and 160 probes
+at a time. Yosys SAT verifies 108 original binary states and 240 probes
 that fix selector reads while leaving all data reads free to follow the
-launch FFs. All 252 binary simulations of the three generated netlists
-agree with RTL. Each stage also sees 252 input vectors containing X or Z.
+launch FFs. All 324 binary simulations of the three generated netlists
+agree with RTL. Each stage also sees 324 input vectors containing X or Z.
 The checker reports receiver differences separately. The reference counts
-are 41, 43 and 47 respectively. A binary proof cannot establish four-state
+are 88, 90 and 92 respectively. A binary proof cannot establish four-state
 equivalence.
 
 `undriven()` reads `v[1]` after writing only `v[0]`. Icarus must observe

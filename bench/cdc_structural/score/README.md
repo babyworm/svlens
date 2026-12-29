@@ -155,7 +155,7 @@ python3 -B "$d/tasks/bindings/predecessors/check_labels.py" --sat
   structural pin roles, including the three repeated guard circuits.
   The same set carries separate labels for the sampled value after all
   inputs settle. [Boundary cases](../tasks/bindings/boundaries/README.md)
-  add 58 candidate pairs. Only Yosys `proc` pin labels feed these
+  add 70 candidate pairs. Only Yosys `proc` pin labels feed these
   structural scores. A path visible only before or after that stage can
   disagree with this reference. The undriven control is excluded.
 * [Function results in task calls](../tasks/bindings/actuals/README.md)

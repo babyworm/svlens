@@ -24,7 +24,7 @@ def roles(top, dest):
             if int(cell["parameters"]["CLK_POLARITY"], 2) != 1:
                 raise ValueError("Unexpected FF clock polarity")
             outputs = pins["Q"]
-        elif kind in ("$mux", "$pmux", "$not", "$logic_not", "$xor", "$eq"):
+        elif kind in ("$mux", "$pmux", "$not", "$logic_not", "$xor", "$eq", "$reduce_or"):
             outputs = pins["Y"]
         else:
             raise ValueError(f"Unexpected gate {kind}")

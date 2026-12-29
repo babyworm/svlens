@@ -69,6 +69,22 @@ def designs():
             name,
             Task(f"casez (GUARD) {first} {last} default: q <= 1'b0; endcase", guard="{l,r}", selector="tp"),
         )
+    for keyword in ("case", "casez"):
+        yield (
+            keyword + "_key",
+            Task(f"{keyword} (1'b1) GUARD: q <= r; default: q <= 1'b0; endcase", guard="l"),
+        )
+    for name, keyword, pattern in (
+        ("case_multi", "case", "2'b01, 2'b10"),
+        ("casez_high", "casez", "2'b1?"),
+        ("casez_low", "casez", "2'b?1"),
+        ("casez_both", "casez", "2'b11"),
+    ):
+        yield (
+            name,
+            Task(f"{keyword} (GUARD) {pattern}: q <= 1'b1; default: q <= 1'b0; endcase",
+                 guard="{l,r}", selector="tp"),
+        )
 
 
 def cases(family=None):

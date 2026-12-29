@@ -2789,16 +2789,29 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     }
     case slang::ast::StatementKind::List: {
         auto& list = stmt.as<slang::ast::StatementList>();
-        bool adjacent = false;
+        size_t previous = 0;
         for (auto* child : list.list) {
             const size_t before = assignments.size();
             if (child)
                 collect(*child, assignments);
-            const bool single = child && child->kind == slang::ast::StatementKind::ExpressionStatement &&
-                                assignments.size() == before + 1;
-            if (adjacent && single && replacesWrite(assignments[before - 1], assignments.back()))
-                assignments.erase(assignments.end() - 2);
-            adjacent = single;
+            const auto* expr = child ? child->as_if<slang::ast::ExpressionStatement>() : nullptr;
+            const auto count = assignments.size() - before;
+            const bool group = expr && count && count <= TaskExpansion::maxStatements &&
+                               (count == 1 || expr->expr.kind == slang::ast::ExpressionKind::Call);
+            if (previous && group) {
+                // The last unconditional NBA wins per register, even if a
+                // task also schedules other registers. Keep blocking writes
+                // in groups because another step may read their result.
+                const auto middle = assignments.begin() + before;
+                const auto stale = std::remove_if(middle - previous, middle, [&](const AssignInfo& earlier) {
+                    if ((previous != 1 || count != 1) && !earlier.assignment->isNonBlocking())
+                        return false;
+                    return std::any_of(middle, assignments.end(),
+                                       [&](const AssignInfo& later) { return replacesWrite(earlier, later); });
+                });
+                assignments.erase(stale, middle);
+            }
+            previous = group ? count : 0;
         }
         break;
     }

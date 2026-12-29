@@ -14,49 +14,98 @@
 
 namespace svlens {
 
-// A narrower unsigned index can exclude high elements. Literal bits in
-// a concatenation may also exclude interleaved elements, e.g. {row,1'b0}.
+// Only fixed bits can exclude a mux input. Two uses of the same address
+// bit can select different branches of the synthesized mux tree.
 struct IndexMask {
     uint64_t fixed = 0;
     uint64_t value = 0;
     bool allows(int64_t i) const { return (uint64_t(i) & fixed) == value; }
 };
 
-inline IndexMask indexMask(const slang::ast::Expression& index, slang::ConstantRange declared) {
+inline IndexMask fixedIndexBits(const slang::ast::Expression& expr, unsigned depth = 0) {
     using namespace slang::ast;
+    using BO = BinaryOperator;
+    if (depth > 16 || !expr.type->isIntegral())
+        return {};
+    const auto width = expr.type->getBitWidth();
+    if (!width || width > 32)
+        return {};
+    const auto all = (uint64_t{1} << width) - 1;
+    // Constant folding may stop at the first variable in a concatenation.
+    const auto* literal = expr.as_if<IntegerLiteral>();
+    const auto* c = expr.getConstant();
+    if (literal || (c && c->isInteger())) {
+        auto number = literal ? literal->getValue() : c->integer();
+        if (number.hasUnknown() || number.getBitWidth() != width)
+            return {};
+        number.setSigned(false);
+        if (const auto value = number.as<uint64_t>())
+            return {all, *value & all};
+        return {};
+    }
+    auto child = [depth](const Expression& part) { return fixedIndexBits(part, depth + 1); };
+    if (const auto* concat = expr.as_if<ConcatenationExpression>()) {
+        IndexMask mask;
+        auto shift = width;
+        for (const auto* part : concat->operands()) {
+            if (!part || !part->type->isIntegral() || part->type->getBitWidth() > shift)
+                return {};
+            shift -= part->type->getBitWidth();
+            const auto field = child(*part);
+            mask.fixed |= field.fixed << shift;
+            mask.value |= field.value << shift;
+        }
+        return shift ? IndexMask{} : mask;
+    }
+    if (const auto* cast = expr.as_if<ConversionExpression>()) {
+        const auto& source = *cast->operand().type;
+        if (!source.isIntegral())
+            return {};
+        auto input = child(cast->operand());
+        const bool sign =
+            cast->conversionKind == ConversionKind::Propagated ? expr.type->isSigned() : source.isSigned();
+        if (!sign && source.getBitWidth() < width)
+            input.fixed |= all << source.getBitWidth();
+        return {input.fixed & all, input.value & all};
+    }
+    if (const auto* unary = expr.as_if<UnaryExpression>();
+        unary && unary->op == UnaryOperator::BitwiseNot && unary->operand().type->getBitWidth() == width) {
+        const auto a = child(unary->operand());
+        return {a.fixed, a.fixed ^ a.value};
+    }
+    const auto* op = expr.as_if<BinaryExpression>();
+    if (!op || op->left().type->getBitWidth() != width)
+        return {};
+    if ((op->op == BO::BinaryAnd || op->op == BO::BinaryOr) && op->right().type->getBitWidth() == width) {
+        const auto a = child(op->left()), b = child(op->right());
+        const auto both = a.fixed & b.fixed;
+        if (op->op == BO::BinaryOr)
+            return {both | a.value | b.value, a.value | b.value};
+        return {both | (a.fixed ^ a.value) | (b.fixed ^ b.value), a.value & b.value};
+    }
+    const bool left = op->op == BO::LogicalShiftLeft || op->op == BO::ArithmeticShiftLeft;
+    if (!left && op->op != BO::LogicalShiftRight && op->op != BO::ArithmeticShiftRight)
+        return {};
+    const auto count = child(op->right());
+    const auto bits = op->right().type->getBitWidth();
+    if (!bits || bits > 32 || count.fixed != (uint64_t{1} << bits) - 1)
+        return {};
+    const auto n = std::min<uint64_t>(count.value, width);
+    const auto a = child(op->left());
+    if (left)
+        return {((a.fixed << n) | ((uint64_t{1} << n) - 1)) & all, (a.value << n) & all};
+    const bool sign = op->op == BO::ArithmeticShiftRight && op->left().type->isSigned();
+    return {(a.fixed >> n) | (sign ? 0 : all ^ (all >> n)), a.value >> n};
+}
+
+inline IndexMask indexMask(const slang::ast::Expression& index, slang::ConstantRange declared) {
     if (!index.type->isIntegral() || index.type->isSigned() || index.getConstant())
         return {};
     const auto width = index.type->getBitWidth();
     if (!width || width > 32)
         return {};
-    IndexMask mask{~uint64_t{0} << width};
-    if (const auto* concat = index.as_if<ConcatenationExpression>()) {
-        auto shift = width;
-        for (const auto* part : concat->operands()) {
-            if (!part || !part->type->isIntegral() || part->type->getBitWidth() > shift)
-                return {};
-            const auto bits = part->type->getBitWidth();
-            shift -= bits;
-            // Constant folding can stop at the first variable, leaving
-            // later literals without a cached value.
-            const auto* literal = part->as_if<IntegerLiteral>();
-            const auto* c = part->getConstant();
-            if (!literal && (!c || !c->isInteger()))
-                continue;
-            auto number = literal ? literal->getValue() : c->integer();
-            if (number.hasUnknown() || number.getBitWidth() != bits)
-                return {};
-            number.setSigned(false);
-            const auto value = number.as<uint64_t>();
-            if (!value)
-                return {};
-            const auto field = (uint64_t{1} << bits) - 1;
-            mask.fixed |= field << shift;
-            mask.value |= (*value & field) << shift;
-        }
-        if (shift)
-            return {};
-    }
+    auto mask = fixedIndexBits(index);
+    mask.fixed |= ~uint64_t{0} << width;
     // Leave unknown, out-of-bounds and unrestricted selections alone.
     if (int64_t(mask.value) < declared.lower() || int64_t(mask.value | ~mask.fixed) > declared.upper() ||
         (uint64_t{1} << std::popcount(~mask.fixed)) == declared.fullWidth())

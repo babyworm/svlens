@@ -329,6 +329,7 @@ void readThrough(const slang::ast::Expression& port, SignalBits& read) {
 
 // A variable index selects data through a mux. Its clock can be different
 // from those of the data inputs, including for nested member selects.
+void collectAddressReads(const slang::ast::Expression& index, std::vector<SignalBits>& reads);
 void collectIndexReads(const slang::ast::Expression& expr, std::vector<SignalBits>& reads) {
     using EK = slang::ast::ExpressionKind;
     if (const auto* inside = modportValue(expr)) {
@@ -342,12 +343,12 @@ void collectIndexReads(const slang::ast::Expression& expr, std::vector<SignalBit
         const auto& select = expr.as<slang::ast::ElementSelectExpression>();
         collectIndexReads(select.value(), reads);
         if (!select.selector().getConstant())
-            collectReads(select.selector(), reads);
+            collectAddressReads(select.selector(), reads);
     } else if (expr.kind == EK::RangeSelect) {
         const auto& select = expr.as<slang::ast::RangeSelectExpression>();
         collectIndexReads(select.value(), reads);
         if (!select.left().getConstant())
-            collectReads(select.left(), reads);
+            collectAddressReads(select.left(), reads);
     }
 }
 
@@ -1756,6 +1757,16 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
     via.logic |= computedValue(expr);
     for (auto& read : reads)
         push(std::move(read), via);
+}
+
+// The selector feeds control pins even when its expression is just a wire.
+// Use the same projection as for data so a truncated or masked address
+// bit cannot create a control path in either graph traversal.
+void collectAddressReads(const slang::ast::Expression& index, std::vector<SignalBits>& reads) {
+    routeReads(index, {}, {}, [&](SignalBits read, Projection via) {
+        if (!via.inactive)
+            reads.push_back(std::move(read));
+    });
 }
 
 // The parts of a value that are logic, as they would be on a wire: an operator, or a function

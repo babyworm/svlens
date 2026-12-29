@@ -40,6 +40,7 @@ from crowded_prefix.check_prefix import cases as prefix_cases
 from crowded_prefix.check_prefix import pressure as prefix_pressure
 from enable.check_labels import designs as enabled_stages
 from fsm_influence.check_fsm import cases as fsm_influence_cases
+from index_masks.check_masks import cases as masked_indices
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes as page_writes
@@ -148,6 +149,31 @@ class RouteEvidence(unittest.TestCase):
                     self.assertEqual(actual, expected)
                     self.assertEqual([(r["source"], r["dest"], r["rule"], r["category"]) for r in rows],
                                      [("top.src", "top.q", "Ac_cdc01", "VIOLATION")] if expected else [])
+
+    def test_indexed_reads_keep_only_reachable_data_and_live_address_bits(self):
+        for split in (False, True):
+            for name, rtl, pins in masked_indices(split=split):
+                for args in ((), ("--extended-checks",)):
+                    with self.subTest(packing=split, name=name, args=args):
+                        rows, net = self.run_case(rtl, *args)
+                        warnings = [r["source"] for r in rows if r["rule"].startswith("Ac_cdc")
+                                    and r["category"] != "INFO" and r["dest"] == "top.q"]
+                        self.assertCountEqual(warnings, ["top." + ff for ff, offsets in pins.items() if offsets])
+                        actual = {ff: set() for ff in pins}
+                        for (a, b, flags, *path), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                            source = net["nodes"][a]["name"].removeprefix("top.")
+                            self.assertEqual(net["nodes"][b]["name"], "top.q")
+                            control = source.startswith("a")
+                            self.assertEqual(flags & (16 | 32 | 64), 16 if control else 0)
+                            self.assertTrue(path)
+                            item = net["bit_maps"][ref]
+                            lanes = [item[k] for k in ("primary", "alternate") if k in item] + item.get("more", [])
+                            self.assertEqual(len(lanes), item["count"])
+                            for lane in lanes:
+                                self.assertEqual(lane["kind"] == "control", control)
+                                self.assertEqual(lane["dest"], [0, 1])
+                                actual[source].update(range(*lane["source"]))
+                        self.assertEqual(actual, pins)
 
     def test_reachable_columns_filter_the_data_bits_and_reset_sources(self):
         for name, rtl, pins, resets in column_reads():

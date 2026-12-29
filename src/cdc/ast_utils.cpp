@@ -2148,12 +2148,24 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         // Preserve slang's constant value on unchanged mask expressions.
         // Rebuilding even the implicit bit-to-logic cast loses that value.
-        if (const auto* conv = e.as_if<ConversionExpression>(); conv && conv->isImplicit()) {
+        if (const auto* conv = e.as_if<ConversionExpression>();
+            conv &&
+            (conv->isImplicit() || (conv->conversionKind == ConversionKind::Explicit && e.type->isSimpleBitVector() &&
+                                    conv->operand().type->isSimpleBitVector()))) {
             if (auto* operand = self(self, conv->operand(), depth + 1)) {
                 if (operand == &conv->operand())
                     return const_cast<Expression*>(&e);
                 return nodes.emplace<ConversionExpression>(*e.type, conv->conversionKind, *operand, e.sourceRange);
             }
+        }
+        if (const auto* cast = e.as_if<CallExpression>();
+            cast && cast->isSystemCall() && cast->arguments().size() == 1 &&
+            (cast->getSubroutineName() == "$signed" || cast->getSubroutineName() == "$unsigned")) {
+            // Preserve the sign change until the enclosing width conversion.
+            if (auto* value = self(self, *cast->arguments()[0], depth + 1);
+                value && value->type->isIntegral() && value->type->getBitWidth() == e.type->getBitWidth())
+                return nodes.emplace<ConversionExpression>(*e.type, ConversionKind::Explicit, *value, e.sourceRange);
+            return nullptr;
         }
         if (const auto* op = e.as_if<UnaryExpression>(); op && !OpInfo::isLValue(op->op)) {
             // Keep one or two inversions because ~~Z evaluates to X.

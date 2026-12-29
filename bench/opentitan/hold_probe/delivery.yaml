@@ -1,0 +1,11 @@
+transfers:
+  - name: first_response
+    source_clock: otp_clk
+    dest_clock: main_clk
+    reset: rst_n
+    reset_active: 0
+    accept: grant
+    sent: payload
+    take: take
+    received: sample
+    clock_model: periodic

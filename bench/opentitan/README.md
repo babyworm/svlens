@@ -413,6 +413,10 @@ and ambiguous counts before publishing any rate. The control group
 covers SPI alone. These are path detection measures. Neither these
 rates nor a direct D input determine source stability on the full chip.
 
+The [first SRAM acknowledgement](hold_probe/README.md) compares the
+data-hold window with delivery of the original value. A single synthetic
+rewrite at the earliest eligible edge can precede that window.
+
 Additional checks isolate one edge in [USB](hold_usb/README.md),
 [Ibex](hold_ibex/README.md) and [the TAPs](hold_tap/README.md).
 They cover specific data routes and leave later state, clocks and

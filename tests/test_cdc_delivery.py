@@ -10,6 +10,9 @@ from pathlib import Path
 
 BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/data_hold"
+sys.path.insert(0, str(BENCH.parent / "opentitan"))
+from hold_probe.check import compare as compare_probe
+
 CONTRACT = (BENCH / "delivery.yaml").read_text()
 STAGED = (BENCH / "staged.sv").read_text()
 
@@ -64,6 +67,16 @@ class Delivery(unittest.TestCase):
                                        early=case["early"])
                     self.assertEqual(check["status"], case["delivery"])
                     self.assertEqual(check["clock_model"], "periodic")
+
+    def test_first_acknowledgement_distinguishes_early_overwrite_from_late_change(self):
+        fixture = BENCH.parent / "opentitan/hold_probe"
+        with (fixture / "expected.csv").open() as stream:
+            cases = list(csv.DictReader(stream))
+        self.assertEqual(len({c["id"] for c in cases}), 6)
+        for case in cases:
+            with self.subTest(case=case["id"]), tempfile.TemporaryDirectory() as tmp:
+                compare_probe(Path(tmp), BIN, int(case["write_edge"]), int(case["otp_per_main"]),
+                              (int(case["late_phases"]), int(case["mismatch_phases"])))
 
     def test_delivery_and_data_hold_against_sweep(self):
         with (BENCH / "sweep.csv").open() as stream:

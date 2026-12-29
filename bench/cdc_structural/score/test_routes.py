@@ -63,7 +63,7 @@ class RouteScores(unittest.TestCase):
             cases.add(key)
             counts[case.family] += len(case.alerts)
             kinds.update(role for _, _, role in case.graph)
-        self.assertEqual(kinds, {"data": 314, "control": 99, "both": 34, "absent": 236})
+        self.assertEqual(kinds, {"data": 316, "control": 99, "both": 34, "absent": 238})
         self.assertEqual(
             counts,
             {
@@ -77,7 +77,7 @@ class RouteScores(unittest.TestCase):
                 "tasks/rewrite/sync": 16,
                 "tasks/rewrite/in_budget": 8,
                 "tasks/rewrite/over_budget": 8,
-                "tasks/bindings/formals": 32,
+                "tasks/bindings/formals": 36,
                 "tasks/bindings/packing": 32,
                 "tasks/bindings/casts": 32,
                 "tasks/bindings/locals": 22,

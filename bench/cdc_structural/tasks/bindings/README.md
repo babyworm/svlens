@@ -1,10 +1,10 @@
 # Short automatic task bindings
 
-These 55 original designs use two launch FFs, `p` and `t`, on
+These 56 original designs use two launch FFs, `p` and `t`, on
 `src_clk`. The task runs on `dst_clk` and writes one or two scalar
 receivers, `q` and sometimes `snapshot`. Each call fits the task
-expansion budgets. The 162 candidate pairs include both launches for
-each of the 81 capture FFs.
+expansion budgets. The 166 candidate pairs include both launches for
+each of the 83 capture FFs.
 
 ## Replay
 
@@ -36,7 +36,7 @@ All crossing candidates have a single receiving stage.
 
 | Family | Cases | Comparisons |
 | --- | ---: | --- |
-| formals | 8 | Input assignment, compound update, aliased actuals, a nested call and an unchanged caller. An earlier scheduled write retains the pre-update value. |
+| formals | 9 | Input assignment, compound update, aliased actuals, a nested call and an unchanged caller. An earlier scheduled write retains the pre-update value. |
 | packing | 8 | A packed actual versus local concatenation, opposite declarations, replication, truncation, separate lane writes and one overwritten lane. |
 | casts | 8 | Sign and zero extension from the formal versus explicit signed, unsigned and width casts. The low lane stays observable in `snapshot`. |
 | locals | 9 | Procedural and ternary selection, blocking assignments in branches, defaults, case and casez, and local reads around a conditional update. |
@@ -61,7 +61,7 @@ All crossing candidates have a single receiving stage.
   FF inputs, and whether the source reaches the receiver through data,
   select or both kinds of pin. Use `case.pin_roles[dest][src]` when
   scoring the structural FF graph or crossing rules. These labels
-  include 81 data, 11 control, 3 both and 67 absent pairs.
+  include 83 data, 11 control, 3 both and 69 absent pairs.
 
 [guard_pins.csv](guard_pins.csv) records the three differences between
 the two views. In `repeat_true` and `repeat_false`, the settled value is
@@ -72,15 +72,14 @@ the otherwise unreachable arm. Yosys verifies that the receiver then
 samples `t`. This models one possible arrival order. It establishes
 neither a physical delay nor a CDC waiver.
 
-The full replay covers 880 Icarus combinations, 55 netlists and 368
-Yosys SAT checks. Of those SAT checks, 220 use the original RTL, 136
+The full replay covers 896 Icarus combinations, 56 netlists and 372
+Yosys SAT checks. Of those SAT checks, 224 use the original RTL, 136
 force the tied guards, and 12 separate the outer and inner guards.
 
 ## Regression baseline
 
-The 0.5.4 test build v94 (executable SHA-256
-`46efd024b3d3ea16aef39a2a4b112d03e77cca17b7dd4c9066ba4fc275479e39`)
-gave the same counts in normal and extended modes. Against the pin
+For the original 55 cases at `71b1596` the normal and extended modes
+gave the same counts. Against the pin
 labels, the [pair scorer](../../score/README.md) found 33 of 95 active
 crossings and no false violations among the 67 exclusions. No
 `Setup_task` notice explained the missing pairs.
@@ -99,3 +98,8 @@ The graph also marked the selector `t` in `global_mux_actual` as data.
 The two unsettled mux paths from `t` in `repeat_true` and
 `repeat_false` received warnings with a settled-independence note.
 They remain positive structural labels.
+
+
+The added `read_updated_input` control checks `r = r; r = l; r = r;`.
+The last assignment reads the new copy of `l`. Discarding the middle
+assignment as overwritten would incorrectly select the original `r`.

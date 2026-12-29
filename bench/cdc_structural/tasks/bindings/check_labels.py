@@ -59,6 +59,7 @@ def designs():
     update = "snapshot <= r; r = l; q <= r;"
     yield "direct_copy", Task("q <= l; snapshot <= r;")
     yield "replace_input", Task(update)
+    yield "read_updated_input", Task("snapshot <= r; r = r; r = l; r = r; q <= r;")
     yield "swap_inputs", Task(update, args="t, p")
     yield "update_input", Task("snapshot <= r; r ^= l; q <= r;")
     yield "independent_copies", Task("r = 1'b0; snapshot <= l; q <= r;", args="p, p")

@@ -1,6 +1,7 @@
 family,name,q,p,t,snapshot,snapshot_p,snapshot_t
 formals,direct_copy,t_i,absent,data,p_i,data,absent
 formals,replace_input,t_i,absent,data,p_i,data,absent
+formals,read_updated_input,t_i,absent,data,p_i,data,absent
 formals,swap_inputs,p_i,data,absent,t_i,absent,data
 formals,update_input,p_i ^ t_i,data,data,p_i,data,absent
 formals,independent_copies,1'b0,absent,absent,p_i,data,absent

@@ -2132,7 +2132,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         if (!write || write->isNonBlocking() || write->isCompound() || write->timingControl)
             return {};
         const auto* lhs = write->left().as_if<NamedValueExpression>();
-        if (!lhs || !locals.contains(&lhs->symbol))
+        // A formal on the RHS can read an earlier write to itself.
+        if (!lhs || lhs->symbol.kind == SymbolKind::FormalArgument || !locals.contains(&lhs->symbol))
             return {};
         const auto& value = write->right();
         if (const auto* input = value.as_if<NamedValueExpression>();
@@ -2222,7 +2223,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         if (!write->isNonBlocking()) {
             // A blocking write replaces this call's binding. Earlier NBAs
             // keep the value that was current when they were scheduled.
-            if (guarded || !lhs || !locals.contains(&lhs->symbol))
+            if (guarded || !lhs)
+                return nullptr;
+            // Inputs are copies. Evaluate the RHS before shadowing the
+            // call-site value, even when two formals share one actual.
+            if (!locals.contains(&lhs->symbol) &&
+                (!lhs->type->isSimpleBitVector() ||
+                 !std::ranges::any_of(formals, [&](const auto* port) { return port == &lhs->symbol; })))
                 return nullptr;
             if (write->isCompound())
                 write = writtenOut(*write);

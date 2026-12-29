@@ -9,19 +9,22 @@ BIN = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bench.cdc_structural.score.route_pairs import observe
 from bench.cdc_structural.score.score import analyze
+from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
 from bench.cdc_structural.tasks.bounded.check_labels import cases
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
 
 class BoundedTasks(unittest.TestCase):
     def test_crossings_and_graph_keep_the_sampled_source(self):
-        for case in chain(cases(), cases(boundaries=True), priority()):
+        for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals")):
             if case.limit:
                 continue
             rule, category = ("Ac_cdc01", "VIOLATION")
             if case.second:
                 rule, category = ("Ac_cdc02", "CAUTION") if case.logic else ("Ac_cdc01", "INFO")
-            pairs = [("top." + src, "top." + dst) for dst, sources in case.sources.items() for src in sources]
+            roles = getattr(case, "pin_roles", case.roles)
+            pairs = [("top." + src, "top." + dst) for dst, reads in roles.items()
+                     for src, role in reads.items() if role != "absent"]
             for options in ((), ("--extended-checks",)):
                 with self.subTest(case=case.name, options=options):
                     rows, net = analyze(BIN, case.rtl, options, graph=True)
@@ -35,7 +38,7 @@ class BoundedTasks(unittest.TestCase):
                     for (src, dst), routes in graph.items():
                         route, = routes
                         self.assertTrue(route["path"])
-                        role = "data" if dst == "top.qq" else case.roles[dst[4:]][src[4:]]
+                        role = "data" if dst == "top.qq" else roles[dst[4:]][src[4:]]
                         self.assertEqual(route["role"], role, (src, dst))
                         kinds = {"data": ["aligned"], "control": ["control"], "both": ["aligned", "control"]}
                         self.assertCountEqual(route["lanes"], [

@@ -29,8 +29,10 @@ module tpd_inner(input logic [1:0] i_x, output logic o_y);
     for (int k = 0; k < 2; k++) o_y = o_y ^ i_x[k];
   end
 endmodule
-module tpd_wrap(input logic i_a, input logic i_b, output logic o_a, output logic o_b);
+module tpd_wrap(input logic i_a, input logic i_b, output logic o_a, output logic o_b, output logic o_live);
+  // The two reads cancel for binary i_a. A zero in one slot preserves it.
   tpd_inner u_in(.i_x({i_a, i_a}), .o_y(o_a));
+  tpd_inner u_live(.i_x({i_a, 1'b0}), .o_y(o_live));
   assign o_b = i_b;
 endmodule
 
@@ -66,11 +68,11 @@ module tpd_sink(input logic i_x);
 endmodule
 
 module trace_port_deps(input logic clk, input logic i_b);
-  logic a, c, m1, m2, r1, r2, w1, w2, p1, p2, iw, ix, v1, v2;
+  logic a, c, m1, m2, r1, r2, w1, w2, live, p1, p2, iw, ix, v1, v2;
   tpd_src  u_src (.o_a(a), .o_c(c));
   tpd_mid  u_mid (.i_a(a), .i_b(i_b), .o_b1(m1), .o_b2(m2));
   tpd_reg  u_reg (.clk(clk), .i_a(a), .i_b(c), .o_b1(r1), .o_b2(r2));
-  tpd_wrap u_wrap(.i_a(a), .i_b(c), .o_a(w1), .o_b(w2));
+  tpd_wrap u_wrap(.i_a(a), .i_b(c), .o_a(w1), .o_b(w2), .o_live(live));
   tpd_prim u_prim(.i_a(a), .i_b(c), .o_a(p1), .o_b(p2));
   tpd_iow  u_iow (.i_a(a), .i_b(c), .o_a(iw));
   tpd_iox  u_iox (.i_a(a), .io_x(), .o_a(ix));
@@ -81,6 +83,7 @@ module trace_port_deps(input logic clk, input logic i_b);
   tpd_sink u_r2(.i_x(r2));
   tpd_sink u_w1(.i_x(w1));
   tpd_sink u_w2(.i_x(w2));
+  tpd_sink u_live(.i_x(live));
   tpd_sink u_p1(.i_x(p1));
   tpd_sink u_p2(.i_x(p2));
   tpd_sink u_ix(.i_x(ix));

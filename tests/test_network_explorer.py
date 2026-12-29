@@ -288,6 +288,9 @@ class NetworkExplorer(unittest.TestCase):
 
     def test_conn_follow_only_the_dependent_output_through_an_instance(self):
         self.open_report("conn", "trace_port_deps", path=Path(__file__).parent / "sv/trace_port_deps.sv")
+        self.signal("trace_port_deps.u_wrap.i_a")
+        expect(self.inspector.locator('[data-follow="trace_port_deps.u_wrap.o_live"]')).to_have_count(1)
+        expect(self.inspector.locator('[data-follow="trace_port_deps.u_wrap.o_a"]')).to_have_count(0)
         self.signal("trace_port_deps.u_src.o_a")
         for target in ("u_mid.i_a", "u_mid.o_b1", "u_m1.i_x"):
             name = "trace_port_deps." + target

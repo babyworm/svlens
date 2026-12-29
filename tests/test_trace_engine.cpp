@@ -314,6 +314,7 @@ TEST_CASE("Extractor records which inputs each output can depend on", "[TraceEng
     CHECK(inputsOf("u_wrap.u_in.o_y") == Set{"trace_port_deps.u_wrap.u_in.i_x"});
     CHECK(inputsOf("u_wrap.o_a") == Set{"trace_port_deps.u_wrap.i_a"});
     CHECK(inputsOf("u_wrap.o_b") == Set{"trace_port_deps.u_wrap.i_b"});
+    CHECK(inputsOf("u_wrap.o_live") == Set{"trace_port_deps.u_wrap.i_a"});
     CHECK(inputsOf("u_src.o_a").empty());
     // Not modeled (gate primitive): unknown, so the trace follows them.
     CHECK_FALSE(dependsOn(graph, "trace_port_deps.u_prim.o_a"));
@@ -335,7 +336,9 @@ TEST_CASE("TraceEngine fan-out follows only outputs that depend on the reached i
     CHECK_FALSE(has("  trace_port_deps.u_mid.o_b2 -> trace_port_deps.u_m2.i_x"));
     CHECK(has("  trace_port_deps.u_reg.o_b1 -> trace_port_deps.u_r1.i_x"));
     CHECK_FALSE(has("  trace_port_deps.u_reg.o_b2 -> trace_port_deps.u_r2.i_x"));
-    CHECK(has("  trace_port_deps.u_wrap.o_a -> trace_port_deps.u_w1.i_x"));
+    CHECK(has("  trace_port_deps.u_wrap.o_live -> trace_port_deps.u_live.i_x"));
+    CHECK_FALSE(has("  trace_port_deps.u_wrap.o_a -> trace_port_deps.u_w1.i_x"));
+    CHECK_FALSE(has("  trace_port_deps.u_wrap.u_in.o_y -> trace_port_deps.u_w1.i_x"));
     CHECK_FALSE(has("  trace_port_deps.u_wrap.o_b -> trace_port_deps.u_w2.i_x"));
     CHECK(has("  trace_port_deps.u_prim.o_a -> trace_port_deps.u_p1.i_x"));
     CHECK(has("  trace_port_deps.u_prim.o_b -> trace_port_deps.u_p2.i_x"));
@@ -343,6 +346,13 @@ TEST_CASE("TraceEngine fan-out follows only outputs that depend on the reached i
 
     // Fan-in from u_r2 goes back through u_reg.i_b only, not i_a or clk.
     std::set<std::string> fanIn;
+    for (const auto& sink : {"u_live", "u_w1"}) {
+        const auto hops = TraceEngine(graph).traceFanIn(std::string("trace_port_deps.") + sink + ".i_x");
+        CHECK_FALSE(hops.empty());
+        const bool reaches = std::ranges::any_of(
+            hops, [](const auto& hop) { return hop.connection.source.fullPath() == "trace_port_deps.u_src.o_a"; });
+        CHECK(reaches == (std::string_view(sink) == "u_live"));
+    }
     for (const auto& hop : TraceEngine(graph).traceFanIn("trace_port_deps.u_r2.i_x"))
         fanIn.insert(hop.connection.dest.fullPath());
     CHECK(fanIn == std::set<std::string>{"trace_port_deps.u_r2.i_x", "trace_port_deps.u_reg.i_b"});

@@ -1710,7 +1710,9 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
             for (auto& index : indices)
                 push(std::move(index), {via.output, false, true, "index", via.inactive});
             via.positional &= signal->exact;
-            if (!via.splitRows) {
+            // A full selected word still maps column j to output j. Merging
+            // the candidate rows here would connect every column to every D.
+            if (!via.splitRows && (!via.positional || signal->stride <= 1)) {
                 const auto rows = signal->count;
                 signal->mergeWholeRows();
                 via.positional &= signal->count == rows; // every row goes to the same bits

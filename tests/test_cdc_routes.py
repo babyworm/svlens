@@ -569,6 +569,18 @@ endmodule""")
                     actual[source].update((i, j, role) for i in left for j in right)
         self.assertEqual(actual, expected)
 
+    def test_word_lookup_keeps_matching_columns(self):
+        for name, rtl, pins in selected_words():
+            if not name.startswith("lookup_"):
+                continue
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    self.check_q_pins(net, pins)
+                    self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
+                                           and r["rule"] == "Ac_cdc01" and r["category"] != "INFO"],
+                                          ["top.words", "top.addr_q"])
+
     def test_byte_loop_keeps_the_selected_payload_and_mask_bits(self):
         for name, rtl, pins in selected_words():
             if name.startswith(("flags_", "lookup_")):

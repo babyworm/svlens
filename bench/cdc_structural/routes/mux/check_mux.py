@@ -45,10 +45,11 @@ def classify(rtl):
         if name == "first_q":
             if flop["CLK"] != wires["dst_clk"]:
                 raise ValueError("Wrong capture clock")
-            (capture,) = flop["D"]
         elif flop["CLK"] != wires["src_clk"] or flop["D"] != wires[name[:-1] + "i"]:
             raise ValueError(f"Wrong launch FF for {name}")
         signals[q] = name, [(state >> i) & 1 for state in STATES]
+
+    (capture,) = flops[tuple(wires["first_q"])]["D"]
 
     def table(bit, role):
         if bit in ("0", "1"):

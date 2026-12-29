@@ -140,7 +140,7 @@ bool isConstantZero(const slang::ast::Expression* expr) {
 
 // A size cast inside a concatenation preserves the low ordinals of a named
 // net. Other conversions still require the ordinary port-level fallback.
-bool narrowsNamedValue(const slang::ast::ConversionExpression& cast) {
+bool resizesNamedValue(const slang::ast::ConversionExpression& cast) {
     using namespace slang::ast;
     const auto& operand = cast.operand();
     return cast.conversionKind == ConversionKind::Explicit &&
@@ -148,14 +148,15 @@ bool narrowsNamedValue(const slang::ast::ConversionExpression& cast) {
            cast.type->isIntegral() && operand.type->isIntegral() &&
            cast.type->isFourState() == operand.type->isFourState() &&
            cast.type->isSigned() == operand.type->isSigned() && cast.type->getBitWidth() &&
-           cast.type->getBitWidth() < operand.type->getBitWidth() && operand.type->getBitWidth() <= 4096;
+           operand.type->getBitWidth() && cast.type->getBitWidth() != operand.type->getBitWidth() &&
+           std::max(cast.type->getBitWidth(), operand.type->getBitWidth()) <= 4096;
 }
 
 bool hasNonIdentityConversion(const slang::ast::Expression& expr, bool allowPackedCast = false) {
     bool changesRepresentation = false;
     auto visitor = slang::ast::makeVisitor(
         [&](auto& self, const slang::ast::ConversionExpression& conversion) {
-            if (allowPackedCast && narrowsNamedValue(conversion))
+            if (allowPackedCast && resizesNamedValue(conversion))
                 return;
             // A packed port pattern can promote a literal from bit to logic.
             // This does not change any of the adjacent signal lanes.
@@ -744,6 +745,8 @@ bool hasKnownPadding(const slang::ast::Expression& value) {
     }
     if (const auto* repeat = value.as_if<ReplicationExpression>())
         return hasKnownPadding(repeat->concat());
+    if (const auto* cast = value.as_if<ConversionExpression>(); cast && resizesNamedValue(*cast))
+        return !cast->type->isSigned() && cast->type->getBitWidth() > cast->operand().type->getBitWidth();
     if (const auto* constant = value.getConstant(); constant && constant->isInteger())
         return !constant->integer().hasUnknown();
     return std::ranges::any_of(packedParts(value), [](const auto* part) { return hasKnownPadding(*part); });
@@ -974,6 +977,7 @@ struct ConnectionWidths {
     // netMap_ key whose name is already a full path.
     std::string name;
     bool positional = true;
+    bool signExtend = false;
 };
 
 std::optional<ConnectionWidths> connectionWidths(const slang::ast::Expression& expr, uint32_t portWidth) {
@@ -983,6 +987,7 @@ std::optional<ConnectionWidths> connectionWidths(const slang::ast::Expression& e
         current = &current->as<slang::ast::AssignmentExpression>().left();
     uint32_t narrowest = portWidth;
     bool positional = true;
+    bool signExtend = false;
     while (true) {
         if (!current->type || !current->type->isIntegral() || current->type->getBitWidth() == 0)
             return std::nullopt;
@@ -992,10 +997,12 @@ std::optional<ConnectionWidths> connectionWidths(const slang::ast::Expression& e
             if (current->kind == EK::NamedValue || current->kind == EK::HierarchicalValue)
                 name = current->as<slang::ast::ValueExpressionBase>().symbol.getHierarchicalPath();
             return ConnectionWidths{static_cast<uint32_t>(current->type->getBitWidth()), narrowest, std::move(name),
-                                    positional};
+                                    positional, signExtend};
         }
         const auto& conversion = current->as<slang::ast::ConversionExpression>();
         const auto& operand = conversion.operand();
+        if (current->type->getBitWidth() > operand.type->getBitWidth())
+            signExtend = operand.type->isSigned();
         if (current->type->isFourState() != operand.type->isFourState() ||
             (!conversion.isImplicit() && current->type->isSigned() != operand.type->isSigned()))
             positional = false;
@@ -2968,14 +2975,23 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
         }
         return true;
     }
-    if (const auto* cast = value.as_if<ConversionExpression>(); inputBinding && cast && narrowsNamedValue(*cast)) {
+    if (const auto* cast = value.as_if<ConversionExpression>(); inputBinding && cast && resizesNamedValue(*cast)) {
         const auto& signal = cast->operand();
-        auto wire = resolveWireRange(signal, scopePath, signal.type->getBitWidth());
+        const auto input = signal.type->getBitWidth();
+        const auto result = value.type->getBitWidth();
+        auto wire = resolveWireRange(signal, scopePath, input);
         if (!wire)
             return false;
         const auto step = wire->left >= wire->right ? 1 : -1;
-        wire->left = wire->right + step * int64_t(value.type->getBitWidth() - 1);
+        wire->left = wire->right + step * int64_t(std::min(input, result) - 1);
         add(*wire, offset, ConnectionKind::Direct);
+        // An unsigned extension adds no source. A signed extension
+        // repeats the leftmost bit in either declaration direction.
+        if (signal.type->isSigned() && result > input) {
+            wire->right = wire->left;
+            for (auto i = input; i < result; ++i)
+                add(*wire, offset + i, ConnectionKind::Direct);
+        }
         return true;
     }
     if (const auto* mux = value.as_if<ConditionalExpression>(); inputBinding && mux) {
@@ -3585,7 +3601,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
                                 (actual.kind == EK::Concatenation || actual.kind == EK::Conversion);
         if (sizedInput && actual.kind == EK::Conversion && widths && !widths->name.empty() &&
             actual.type->getBitWidth() == pinfo.width && widths->net < pinfo.width && widths->narrowest == widths->net)
-            graph_.explicitExtensions[pinfo.fullPath()] = widths->net;
+            graph_.explicitExtensions[pinfo.fullPath()] = {widths->net, widths->signExtend, widths->name};
         if ((direct || sizedInput) && !resolved.tieOff && selectors.empty() && pinfo.width &&
             (pinfo.direction == slang::ast::ArgumentDirection::In ||
              pinfo.direction == slang::ast::ArgumentDirection::Out) &&
@@ -6023,7 +6039,8 @@ void ConnectionExtractor::resolveConnections() {
             const auto* cast = whole && load.portRight && load.actual
                                    ? load.actual->as_if<slang::ast::ConversionExpression>()
                                    : nullptr;
-            const bool portCut = cast && narrowsNamedValue(*cast) && cast->operand().type->getBitWidth() == prefix &&
+            const bool portCut = cast && resizesNamedValue(*cast) && cast->type->getBitWidth() < prefix &&
+                                 cast->operand().type->getBitWidth() == prefix &&
                                  conn.sourceBits->high + 1 == load.width();
             if (portCut)
                 record(load.wire, load.width(), true);

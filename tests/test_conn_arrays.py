@@ -19,6 +19,7 @@ from loops.check_loops import designs as copy_loops
 from patterns.check_patterns import DESTS
 from patterns.check_patterns import cases as pattern_cases
 from repeated.check_repeated import cases as repeated_cases
+from signed_ports.check_sign import cases as signed_cases
 
 
 def span(bits):
@@ -167,6 +168,63 @@ endmodule"""
 
     def test_onehot_decode_does_not_lose_address_bits_after_a_default_write(self):
         self.check_request("decode", decode_cases(), 107)
+
+    def test_numeric_ports_distinguish_packed_fields_and_signed_carriers(self):
+        rtl = (HERE / "signed_ports/signed_ports.sv").read_text()
+        doc, _ = self.analyze(rtl, "top")
+        issues = [r for r in doc["issues"] if r["type"] == "TYPE_MISMATCH"]
+        targets = [r["dest"]["instance"] for r in issues]
+        expected = ["top." + name for name, _, _, changed in signed_cases() if changed]
+        self.assertCountEqual(targets, expected)
+        for item in issues:
+            self.assertEqual(item["severity"], "ERROR")
+            msg = item["detail"]
+            if item["source"]["port"] == "s":
+                self.assertIn("negative values", msg)
+            elif item["dest"]["instance"] == "top.raw_via_signed":
+                self.assertIn("sign-extension", msg)
+            else:
+                self.assertIn("can become negative", msg)
+        widths = {r["dest"]["instance"]: r["detail"].split(":")[0]
+                  for r in doc["issues"] if r["type"] == "WIDTH_MISMATCH"}
+        self.assertEqual(widths, {
+            "top." + name: kind + "-extension"
+            for kind, names in [("Zero", ("u_wider", "u_same_wider", "via_unsigned")),
+                                ("Sign", ("s_wider", "s_same_wider", "via_signed", "raw_via_signed"))]
+            for name in names
+        })
+
+    def test_explicit_extension_in_a_port_preserves_padding_and_neighboring_pins(self):
+        for signed in ("", "signed"):
+            for dim in ("[3:0]", "[0:3]"):
+                rtl = f"""module send(input logic [4:0] d, output logic {signed} {dim} q, output logic tag);
+                    assign q = d[3:0];
+                    assign tag = d[4];
+                endmodule
+                module sink(input logic [6:0] d); endmodule
+                module top(input logic [4:0] d);
+                    wire {signed} {dim} bus;
+                    wire tag;
+                    send tx(d, bus, tag);
+                    sink rx({{tag, 6'(bus)}});
+                endmodule"""
+                with self.subTest(signed=signed, dim=dim):
+                    doc, _ = self.analyze(rtl, "top")
+                    actual = []
+                    for row in doc["connections"]:
+                        if row["dest"] != "top.rx.d[6:0]":
+                            continue
+                        self.assertEqual(row["kind"], "direct")
+                        first, last = span(row["source_bits"])
+                        low, high = span(row["dest_bits"])
+                        pin = row["source"].split("[")[0]
+                        actual.extend((pin, i, j) for i, j in zip(range(first, last + 1),
+                                                                   range(low, high + 1), strict=True))
+                    expected = [("top.tx.tag", 0, 6), *(("top.tx.q", i, i) for i in range(4))]
+                    if signed:
+                        expected.extend([("top.tx.q", 3, 4), ("top.tx.q", 3, 5)])
+                    self.assertCountEqual(actual, expected)
+                    self.assertFalse(doc["issues"])
 
     def check_request(self, fixture, cases, width, destinations=("top.rx.d",)):
         rtl = (HERE / fixture / f"{fixture}.sv").read_text()

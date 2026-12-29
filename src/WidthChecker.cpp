@@ -71,7 +71,7 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
         const auto destWidth = !conn.extendedFrom && conn.destBits ? conn.destBits->width() : conn.dest.width;
         if (sourceWidth < destWidth && !conn.sourceBits && !conn.destBits && !graph.explicitExtensions.empty()) {
             const auto cast = graph.explicitExtensions.find(conn.dest.fullPath());
-            if (cast != graph.explicitExtensions.end() && cast->second == sourceWidth &&
+            if (cast != graph.explicitExtensions.end() && cast->second.width == sourceWidth &&
                 !graph.implicitWidthChanges.contains(conn.source.fullPath()))
                 continue;
         }
@@ -102,9 +102,10 @@ std::vector<Issue> WidthChecker::check(const ConnectionGraph& graph) const {
             report(conn, Issue::Severity::ERROR,
                    fmt::format("Truncation: {} → {}, bits [{}:{}] lost", bits(sourceWidth), bits(destWidth),
                                sourceWidth - 1, destWidth));
-        else if (conn.extendedFrom ? conn.signExtended : conn.source.isSigned && conn.dest.isSigned)
+        else if (graph.signExtends(conn).value_or(conn.source.isSigned && conn.dest.isSigned))
             report(conn, Issue::Severity::INFO,
-                   fmt::format("Sign-extension: {} → {} (likely intentional)", bits(sourceWidth), bits(destWidth)));
+                   fmt::format("Sign-extension: {} → {}{}", bits(sourceWidth), bits(destWidth),
+                               conn.source.isSigned && conn.dest.isSigned ? " (likely intentional)" : ""));
         else
             report(conn, Issue::Severity::WARN,
                    fmt::format("Zero-extension: {} → {}", bits(sourceWidth), bits(destWidth)));

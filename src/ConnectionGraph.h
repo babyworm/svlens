@@ -242,8 +242,28 @@ struct ConnectionGraph {
         bool dropsOnlyPadding = false;
     };
     std::unordered_map<std::string, ActualWidth> implicitWidthChanges;
-    // Net widths before an explicit lossless resize to the input port width.
-    std::unordered_map<std::string, uint32_t> explicitExtensions;
+    // Width and extension mode before an explicit resize to the port width.
+    std::unordered_map<std::string, ActualWidth> explicitExtensions;
+
+    // Widening uses the expression at the conversion, even if both
+    // endpoints declare a different signedness from the intervening net.
+    std::optional<bool> signExtends(const Connection& conn) const {
+        if (conn.extendedFrom)
+            return conn.signExtended;
+        if (conn.sourceBits || conn.destBits || conn.source.width >= conn.dest.width)
+            return {};
+        const auto input = conn.dest.fullPath();
+        for (const auto* changes : {&implicitWidthChanges, &explicitExtensions}) {
+            const auto found = changes->find(input);
+            if (found != changes->end() && found->second.width == conn.source.width)
+                return found->second.isSigned;
+        }
+        const auto output = implicitWidthChanges.find(conn.source.fullPath());
+        if (output != implicitWidthChanges.end() && output->second.width == conn.dest.width)
+            return conn.source.isSigned;
+        return {};
+    }
+
     std::unordered_set<std::string> unreadInputs;
     std::unordered_map<std::string, std::string> unreadOutputs; // child port -> local signal
 };

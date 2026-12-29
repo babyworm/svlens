@@ -62,3 +62,6 @@ drivers and fan-in at the affected word.
 selector. Bit 0 controls the two outer pairs of destination bits, bit 1
 the middle four. The same oracle checks all eight select pins. JSON with
 or without `--trace` must preserve the three intervals separately.
+
+[Signed port cases](signed_ports/README.md) distinguish numeric changes
+from field packing at 21 receivers, with an exhaustive Icarus check.

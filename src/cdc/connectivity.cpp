@@ -1470,7 +1470,8 @@ struct Origin {
     bool inactive = false;
     bool logic = false, guard = false; // as in Projection
     bool broadcast = false;
-    bool sampled = false; // this source lost a lane in a live projection
+    enum class Loss : uint8_t { None, SameSource, Mixed };
+    Loss loss = Loss::None;
     std::string_view operation;
     LogicPaths::Id path = 0;
     LogicPaths::Id fork = 0;
@@ -2353,7 +2354,7 @@ bool originBefore(const Origin& a, const Origin& b) {
 
 void mergeOrigin(Origin& prior, const Origin& origin, LogicPaths* evidence) {
     prior.repeated = true;
-    prior.sampled |= origin.sampled;
+    prior.loss = std::max(prior.loss, origin.loss);
     prior.logic |= origin.logic;
     if (prior.path == LogicPaths::missing) {
         prior.path = origin.path;
@@ -2416,7 +2417,7 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
             if (count && origin.control && !origin.positional && !origin.broadcast &&
                 paths[count - 1].output.hi == origin.output.lo && guard(paths[count - 1]) == guard(origin)) {
                 paths[count - 1].output.hi = origin.output.hi;
-                paths[count - 1].sampled |= origin.sampled;
+                paths[count - 1].loss = std::max(paths[count - 1].loss, origin.loss);
             } else {
                 paths[count++] = origin;
             }
@@ -2441,13 +2442,22 @@ bool keepExamples(Feed& feed) {
                 ++last;
             // Each survivor carries the loss through cached aliases and
             // coalescing. A hard cut that loses a source taints the whole FF.
-            const bool sampled = last - i >= (both ? 2u : 1u);
-            paths[i].sampled |= sampled;
-            paths[kept++] = paths[i];
-            if (both && i != last) {
-                paths[last].sampled |= sampled;
-                paths[kept++] = paths[last];
+            if (last - i >= (both ? 2u : 1u)) {
+                auto loss = Origin::Loss::SameSource;
+                for (size_t j = i; j <= last; ++j) {
+                    const auto& o = paths[j];
+                    // A later slice can narrow a multi-bit positional source.
+                    if (o.loss == Origin::Loss::Mixed || o.source != paths[i].source || o.broadcast ||
+                        (o.positional && o.source.hi - o.source.lo != 1)) {
+                        loss = Origin::Loss::Mixed;
+                        break;
+                    }
+                }
+                paths[i].loss = paths[last].loss = loss;
             }
+            paths[kept++] = paths[i];
+            if (both && i != last)
+                paths[kept++] = paths[last];
             i = last + 1;
         }
         paths.resize(kept);
@@ -2521,6 +2531,10 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
                 into.missing_sources = true;
             continue;
         }
+        // An indexed read or reduction maps all surviving occurrences to
+        // the same output range. One matching sample then covers the group.
+        if (origin.loss == Origin::Loss::SameSource && !via.positional && !via.broadcast)
+            origin.loss = Origin::Loss::None;
         if (origin.positional)
             origin.source = shifted(overlap, origin.source.lo - origin.output.lo);
         origin.output = via.positional ? shifted(overlap, via.output.lo - input.lo) : via.output;
@@ -3795,7 +3809,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         if (it == incoming.end())
             continue;
         auto& edge = edges[it->second];
-        edge.display_partial |= origin.sampled;
+        edge.display_partial |= origin.loss != Origin::Loss::None;
         edge.indexed_write |= indexed;
         edge.indexed_read |= indexed_read && !origin.control;
         edge.mux_select |= origin.control && (origin.operation == "?:" || origin.operation == "if");

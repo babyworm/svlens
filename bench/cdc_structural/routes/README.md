@@ -138,6 +138,29 @@ still needs a limit notice when a sibling is sampled. Only FF pairs
 missing mappings should show a partial path in these designs. Losing a
 whole source in [distinct.sv](distinct.sv) leaves every pair uncertain.
 
+## Dynamic reads of sampled buses
+
+Run `python3 -B check_sampled_select.py` with Icarus and Yosys on PATH.
+[The generator](check_sampled_select.py) produces 12 buses of 3,969,
+4,097 or 4,225 bits. The checks visit every in-range index and all
+binary launch inputs, 639,132 combinations in total. The wide receiver
+copies the bus. A second receiver selects one bit with a runtime index.
+A third uses that bit to control a mux.
+
+* `scalar` and `reduced` repeat a single source bit or a reduction
+  of the same three-bit interval. A nonpositional read maps every copy
+  from a given FF to the same destination bit and role. One retained
+  instance covers that mapping. Wide copies still need separate lanes.
+* `mixed` and `sliced` vary the source bit. At 4,097 bits the sampled
+  outputs for `src` omit bit 1 even though index 1 reads it. Keep the
+  partial marker. At 4,225 bits later copies happen to include all
+  three bits. The analysis keeps the warning because the retained
+  examples alone cannot establish that all dropped intervals recur.
+
+All six FF pairs per design are unprotected asynchronous reads. These
+are structural mapping checks. Different operators can share endpoints
+and still require distinct RTL examples.
+
 ## Per-pad output clocks
 
 [pads.sv](pads.sv) is a smaller selector bank inspired by the output

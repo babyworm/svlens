@@ -23,6 +23,7 @@ from check_project import (
 )
 from check_project import expected as projection_labels
 from check_readers import readers
+from check_sampled_select import cases as sampled_selects
 from check_stages import stages
 from check_wide import designs
 from cone.check_cone import cases as cone_cases
@@ -572,6 +573,42 @@ endmodule"""
                 crossing, = [r for r in rows if r["source"] == "top.tag_q"]
                 expected = ("INFO", "two_ff") if label == "tag" else ("VIOLATION", "none")
                 self.assertEqual((crossing["category"], crossing["sync_type"]), expected)
+
+    def test_selected_lanes_fold_only_a_shared_source_interval(self):
+        for form, width, n, rtl in sampled_selects():
+            split = form in ("mixed", "sliced")
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(form=form, n=n, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    expected = {("top." + a, "top." + b) for a in ("src", "tag")
+                                for b in ("wide", "seen", "guarded")}
+                    self.assertCountEqual([(r["source"], r["dest"]) for r in rows
+                                           if r["category"] == "VIOLATION"], expected)
+                    for (a, b, flags, *steps), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                        src, dst = net["nodes"][a]["name"], net["nodes"][b]
+                        expected.remove((src, dst["name"]))
+                        self.assertTrue(steps)
+                        self.assertEqual(bool(dst.get("trace_issues")), n >= 32)
+                        bits = net["bit_maps"][ref]
+                        wide = dst["name"] == "top.wide"
+                        varies = split and src == "top.src"
+                        limited = n >= 32 and (varies or (wide and not split))
+                        self.assertEqual(bool(flags & 64), limited, (src, dst["name"]))
+                        if wide:
+                            continue
+                        control = dst["name"] == "top.guarded"
+                        self.assertEqual(bool(flags & 16), control)
+                        if not varies:
+                            self.assertEqual(bits["count"], 1)
+                            self.assertEqual(bits["primary"], {
+                                "kind": "control" if control else "dependency",
+                                "source": [0, width if src == "top.src" else 1], "dest": [0, 1]})
+                        else:
+                            self.assertEqual(bits["count"], 2 if n == 32 else 3)
+                            if n == 32:
+                                self.assertEqual([bits[k]["source"] for k in ("primary", "alternate")],
+                                                 [[0, 1], [2, 3]])
+                    self.assertFalse(expected)
 
     def test_sampled_bus_keeps_complete_tag_routes_per_pair(self):
         for mode, n, rtl, lo, repeat in sampled_pairs():

@@ -1,0 +1,115 @@
+// Invert ffRange for one RTL bit, including ascending and unpacked indices.
+// A split writer without declaration metadata uses its FF offset instead.
+function bitOffset(node,text) {
+  text = text.trim();
+  if (!text) return null;
+  const packed = node.element_packed || node.packed;
+  const dims = [...(node.dimensions || [])];
+  if (packed?.length) dims.push(packed);
+  if (!dims.length) dims.push([node.width-1,0]);
+  if (!/^(?:-?\d+|(?:\[-?\d+\])+)$/.test(text)) return NaN;
+  const values = text.match(/-?\d+/g).map(Number);
+  if (dims.length!==values.length) return NaN;
+  let offset = 0;
+  for (const [i,[left,right]] of dims.entries()) {
+    const bit = values[i];
+    if (bit<Math.min(left,right) || bit>Math.max(left,right)) return NaN;
+    offset = offset*(Math.abs(left-right)+1)+Math.abs(right-bit);
+  }
+  return offset;
+}
+
+function bitsTab(state,tab,box,edge,ordered) {
+  const {a,b,bitMap:map} = edge;
+  const button = tab('Bits · '+number(map.count),()=>{
+    const lanes = [map.primary].concat(map.alternate || [],map.more || []);
+    const filter = state.bitFilter ||= {role:'',source:'',dest:'',page:0};
+    const controls = add(box,'div',null,'nx-bit-controls');
+    const role = add(controls,'select');
+    role.id = 'nx-bits-role';
+    role.setAttribute('aria-label','Bit role');
+    option(role,'All roles');
+    option(role,'Data','data');
+    option(role,'Control','control');
+    role.value = filter.role;
+    function input(node,label,key) {
+      const el = add(controls,'input');
+      el.type = 'search';
+      el.value = filter[key];
+      el.placeholder = label;
+      el.setAttribute('aria-label',label);
+      el.title = node.name+' · '+(node.dimensions ? 'Enter indices such as [1][2]' :
+        node.packed ? 'Enter an RTL bit index' : 'Enter a zero-based FF offset');
+      return el;
+    }
+    const source = input(a,'Launch bit','source'), dest = input(b,'Capture bit','dest');
+    const results = add(controls,'span',null,'nx-muted nx-space');
+    results.setAttribute('role','status');
+    const size = 32;
+    const prev = pageButton('Previous mappings','‹',-1);
+    const next = pageButton('Next mappings','›',1);
+    function pageButton(name,text,step) {
+      const el = add(controls,'button',text);
+      el.setAttribute('aria-label',name);
+      el.title = name;
+      el.onclick = ()=>{filter.page+=step; render();};
+      return el;
+    }
+    if (edge.flags & 64 || lanes.length!==map.count)
+      add(box,'p','Partial mapping · further dependencies may be missing.','nx-muted');
+    const rows = add(box,'div',null,'nx-bit-rows');
+    function choose(lane) {
+      saveView();
+      state.mapping = ordered && (lane===map.primary || lane===map.alternate) ? null : lane;
+      state.branch = lane===map.alternate ? 1 : 0;
+      delete state.hop;
+      inspect(state);
+      drawGraph(state);
+      box.querySelector('[data-mapping][aria-pressed=true]')?.focus({preventScroll:true});
+    }
+    function render() {
+      const src = bitOffset(a,source.value), dst = bitOffset(b,dest.value);
+      source.setAttribute('aria-invalid',String(Number.isNaN(src)));
+      dest.setAttribute('aria-invalid',String(Number.isNaN(dst)));
+      const inside = (bit,[lo,hi]) => bit==null || (bit>=lo && bit<hi);
+      const matches = [];
+      lanes.forEach((lane,i)=>{
+        if (role.value && (lane.kind==='control')!==(role.value==='control')) return;
+        if (!inside(src,lane.source) || !inside(dst,lane.dest)) return;
+        if (src!=null && dst!=null && (lane.kind==='aligned' || lane.aligned) &&
+            src-lane.source[0]!==dst-lane.dest[0]) return;
+        matches.push(i);
+      });
+      const start = filter.page*size, end = Math.min(start+size,matches.length);
+      results.textContent = Number.isNaN(src) || Number.isNaN(dst) ? 'Invalid index or outside the FF' :
+        matches.length ? number(start+1)+'–'+number(end)+' of '+number(matches.length) : 'No matching mappings';
+      prev.disabled = start===0;
+      next.disabled = end>=matches.length;
+      rows.replaceChildren();
+      for (const i of matches.slice(start,end)) {
+        const lane = lanes[i], control = lane.kind==='control';
+        const item = add(rows,'button');
+        item.dataset.mapping = i;
+        item.setAttribute('aria-pressed',String(state.routeBits===lane));
+        item.onclick = ()=>choose(lane);
+        badge(item,control ? 'Control' : 'Data',control ? 'var(--amber)' : 'var(--accent)');
+        for (const [node,range] of [[a,lane.source],[b,lane.dest]]) {
+          if (node===b) add(item,'span','→','nx-muted');
+          const suffix = ffRange(node,range);
+          add(item,'code',leaf(node.name)+suffix,'nx-elide').title = node.name+suffix;
+        }
+        const kind = lane.aligned || lane.kind==='aligned' ? 'Aligned' : lane.kind==='broadcast' ? 'Replicated' :
+          control ? 'Selector' : 'Range';
+        add(item,'span',kind,'nx-muted');
+        add(item,'span',ordered && i<(map.alternate?2:1) ? 'Path '+(i+1) : 'Pins only','nx-muted');
+      }
+      box.scrollTop = 0;
+    }
+    role.onchange = source.oninput = dest.oninput = ()=>{
+      Object.assign(filter,{source:source.value,dest:dest.value,role:role.value,page:0});
+      render();
+    };
+    render();
+  });
+  button.id = 'nx-bits-tab';
+}

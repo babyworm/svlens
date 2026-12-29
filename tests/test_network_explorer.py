@@ -16,6 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
 sys.path.insert(0, str(BENCH.parent / "cdc_structural"))
+from routes.bit_maps.check_maps import RTL as mapped_rtl
 from routes.fsm_influence.check_fsm import cases as fsm_influence_cases
 from tasks.bindings.boundaries.check_labels import undriven
 from tasks.bindings.effects.check_labels import order_probes
@@ -642,6 +643,66 @@ clock -name aclk -domain D -period 10
                 node = self.scene.locator(f'[data-node$=".{label.split("[")[0]}"]')
                 expect(node.locator("text", has_text=label)).to_have_count(1)
         return labels[0], labels[-1]
+
+    def test_bits_tab_follows_non_example_pins_without_borrowing_an_rtl_path(self):
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=mapped_rtl)
+        row, = [r for r in report["crossings"] if r["dest"] == "top.mixed"]
+        self.finding(row["id"], row["id"])
+        self.inspector.locator("#nx-bits-tab").click()
+        mappings = self.inspector.locator("[data-mapping]")
+        expect(mappings).to_have_count(8)
+        self.inspector.locator("#nx-bits-role").select_option("control")
+        expect(mappings).to_have_count(2)
+        self.inspector.get_by_label("Capture bit").fill("7")
+        expect(mappings).to_have_count(1)
+        mappings.press("Enter")
+        wire = self.scene.locator('[data-edge][data-to="top.mixed"]')
+        expect(wire).to_have_attribute("data-kind", "control")
+        for signal in ("word", "mixed"):
+            expect(self.scene.locator(f'[data-node="top.{signal}"]')).to_contain_text(signal + "[7]")
+        strip = self.page.locator("#nx-path")
+        expect(strip).to_contain_text("No ordered RTL steps")
+        expect(strip.locator("[data-hop-name]")).to_have_count(0)
+        expect(self.inspector.locator("#nx-path-tab")).to_have_count(0)
+        wire.press("Enter")
+        expect(strip).to_contain_text("word[7]")
+        self.page.locator("#nx-back").click()
+        expect(mappings).to_have_count(1)
+        expect(mappings).to_have_attribute("aria-pressed", "true")
+        self.inspector.get_by_label("Capture bit").fill("3")
+        expect(mappings).to_have_count(1)
+        mappings.click()
+        expect(strip.locator("[data-hop-name]").last).to_contain_text("mixed[3:2]")
+        expect(self.inspector.locator("#nx-path-tab")).to_have_count(1)
+        self.inspector.locator("#nx-bits-role").select_option("data")
+        self.inspector.get_by_label("Launch bit").fill("4")
+        expect(mappings).to_have_count(0)
+        self.inspector.get_by_label("Launch bit").fill("5")
+        expect(mappings).to_have_count(1)
+        self.inspector.get_by_label("Capture bit").fill("99")
+        expect(self.inspector).to_contain_text("outside")
+
+    def test_bit_filters_use_rtl_indices_and_page_long_pin_lists(self):
+        rtl = """module top(input logic a, b, input logic [0:95] d, output logic [100:5] q);
+        logic [0:95] p;
+        always_ff @(posedge a) p <= d;
+        always_ff @(posedge b) q <= {BITS};
+        endmodule""".replace("BITS", ",".join(f"p[{i}]" for i in reversed(range(96))))
+        report = self.open_report("cdc", "top", rtl=rtl)
+        row, = report["crossings"]
+        self.finding(row["id"], row["id"])
+        self.inspector.locator("#nx-bits-tab").click()
+        rows = self.inspector.locator("[data-mapping]")
+        expect(rows).to_have_count(32)
+        self.inspector.get_by_label("Next mappings").click()
+        expect(rows.first).to_have_attribute("data-mapping", "32")
+        self.inspector.get_by_label("Previous mappings").click()
+        expect(rows.first).to_have_attribute("data-mapping", "0")
+        self.inspector.get_by_label("Capture bit").fill("[5]")
+        expect(rows).to_have_count(1)
+        expect(rows).to_contain_text("p[0]")
+        rows.click()
+        expect(self.page.locator("#nx-path")).to_contain_text("q[5]")
 
     def test_path_bits_use_declared_ranges_at_both_ffs(self):
         self.open_path("slices")

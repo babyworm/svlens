@@ -67,15 +67,31 @@ function pathTab(state,tab,box) {
     if (matches.length===1) edge = matches[0];
   }
   if (!edge || isReview(edge)) return;
-  const {a,b} = edge;
+  const {a,b,bitMap:map} = edge;
   const primary = pathSteps(edge.route);
   strip.hidden = false;
   strip.scrollLeft = 0;
+  const ordered = primary?.length && primary[primary.length-1].name===b.name;
+  if (map && (map.count>1 || !ordered)) bitsTab(state,tab,box,edge,ordered);
+  // The endpoint ranges survive even when a particular lane has no
+  // saved RTL steps. Never pair it with another lane's example path.
+  if (state.mapping) {
+    state.routeEdge = edge;
+    state.routeKind = state.mapping.kind==='control' ? 'control' : 'data';
+    state.routeBits = state.mapping;
+    const label = add(strip,'strong',edge.flags & 64 ? 'Partial trace' : 'Bit mapping');
+    add(label,'small',state.routeKind==='control' ? 'Control' : 'Data');
+    add(strip,'code',leaf(a.name)+ffRange(a,state.mapping.source));
+    add(strip,'span','→');
+    add(strip,'code',leaf(b.name)+ffRange(b,state.mapping.dest));
+    add(strip,'span','No ordered RTL steps for this mapping');
+    return;
+  }
   if (!primary) {
     add(strip,'span','Path exceeds the display limit of 2,048 steps','nx-muted');
     return;
   }
-  if (!primary.length || primary[primary.length-1].name!==b.name) {
+  if (!ordered) {
     const reason = edge.flags & 64 ? 'Partial trace · no ordered path recorded for this FF pair' :
       network.path_limited ? 'Path export limited · intermediate steps unavailable' :
       'No ordered path recorded for this FF pair';
@@ -83,7 +99,6 @@ function pathTab(state,tab,box) {
     return;
   }
 
-  const map = edge.bitMap;
   const other = edge.fork ? pathSteps(edge.route,edge.fork) : map?.alternate && primary;
   const valid = other?.length && other[other.length-1].name===b.name;
   const diff = valid ? primary.findIndex((step,i)=>step!==other[i]) : -1;
@@ -185,6 +200,7 @@ function pathTab(state,tab,box) {
       const note = edge.mixed ? 'Data and control reach this FF.' : map?.count>1 ?
         number(map.count)+' bit mappings recorded.' : 'Multiple branches reach this FF.';
       add(info,'p',note+(choices.length>1 ? ' Two examples available.' : ' One example shown.'),'nx-muted');
+      if (map?.more) button(info,'Inspect all '+number(map.count)+' mappings',()=>$('bits-tab').click());
     }
     if (partial || retained) traceNote(info,b,'dest',edge);
     if (f) {

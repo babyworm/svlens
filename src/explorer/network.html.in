@@ -101,6 +101,7 @@ const document = view.document;
 const $ = id => document.getElementById('nx-' + id);
 @explorer_scene@
 @explorer_rtl@
+@explorer_bits@
 @explorer_path@
 @explorer_view@
 }

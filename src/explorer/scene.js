@@ -244,6 +244,7 @@ function drawGraph(state) {
       'aria-label':label + ' from ' + e.a.name + ' to ' + e.b.name + detail});
     if (e===state.via) g.setAttribute('data-followed','');
     activate(g, () => visit({edge:e, origin: active ? state.index ?? state.origin : undefined,
+      mapping:e===state.routeEdge ? state.mapping : undefined,
       branch:e===state.routeEdge ? state.branch : undefined, hop:e===state.routeEdge ? state.hop : undefined}));
     draw(g,'title',{},label+' · '+e.a.name+' → '+e.b.name+detail);
     let path;

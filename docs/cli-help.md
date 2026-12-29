@@ -567,6 +567,14 @@ examples. It prefers one data and one control route when both exist.
 Selecting a route highlights the first differing step. The active wire
 is solid for data and dashed for control. Back restores your selection.
 
+Open **Bits** to filter the retained mappings by data or control and by
+launch or capture bit. Enter a declared index such as `5` or `[2][3]`.
+For a split FF without declaration bounds, use its zero-based FF offset.
+The list shows 32 ranges per page. Selecting a row highlights both FFs
+and their wire. **Pins only** means the report has no ordered RTL steps
+for that mapping. Select a **Path** row to return to a recorded example.
+Partial mappings may omit dependencies even when a filter has no results.
+
 Try `tests/sv/cdc_path_mixed.sv` with `--top cdc_path_mixed`. In the same
 FF pair, `payload_q[0]` feeds the MUX data input through `masked`, while
 `payload_q[1]` drives its select through `control_branch`. The rule and

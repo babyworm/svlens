@@ -52,7 +52,34 @@ def samples(items, *, shared=False, inline=False):
                 f"    always_ff @(posedge dst_clk) begin {equivalent} end\n"
                 "endmodule\n"
             )
-        elif shared:
-            rtl = rtl.replace("logic p, t;", "logic p, t, saved;")
-            rtl = rtl.replace(") receive(", ") begin saved = p; receive(").replace(");\nendmodule", "); end\nendmodule")
+        elif shared and "saved" in rtl:
+            local = name.startswith("block_")
+            if not local:
+                rtl = rtl.replace("logic p, t;", "logic p, t, saved;")
+            decl = "logic saved; " if local else ""
+            rtl = rtl.replace(") receive(", f") begin {decl}saved = p; receive(")
+            rtl = rtl.replace(");\nendmodule", "); end\nendmodule")
         yield name, rtl
+
+
+def contexts():
+    for name, value, equivalent in (
+        ("inner_call", "z", "q <= t; snapshot <= p;"),
+        ("outer_call", "x", "q <= p; snapshot <= p;"),
+    ):
+        helper = f"function automatic logic choose(const ref logic x, input logic z); choose = {value}; endfunction"
+        yield name, Task("q <= choose(r, choose(l, l)); snapshot <= r;", helper=helper), equivalent
+    for name, source, sample in (("block_read", "saved, t", "p"), ("block_swap", "t, saved", "t")):
+        yield name, Task(
+            "q <= r; snapshot <= l;", "const ref logic r, const ref logic l", source
+        ), f"q <= {sample}; snapshot <= {'t' if sample == 'p' else 'p'};"
+    for name, body, sample in (
+        ("function_before", "take = x; x = y;", "p"),
+        ("function_after", "x = y; take = x;", "t"),
+        ("function_xor", "x = x ^ y; take = x;", "p ^ t"),
+    ):
+        helper = f"function automatic logic take(ref logic x, input logic y); {body} endfunction"
+        current = "p ^ t" if name == "function_xor" else "t"
+        yield name, Task(
+            "q <= r; snapshot <= saved;", args="take(saved, t), t", helper=helper
+        ), f"q <= {sample}; snapshot <= {current};"

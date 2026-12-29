@@ -2386,8 +2386,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             }
         }
         if (ref) {
-            if (auto alias = references.find(&ref->symbol); alias != references.end())
+            if (auto alias = references.find(&ref->symbol); alias != references.end()) {
+                // A variable in the calling always block is outside this
+                // frame. The block's normal reaching-write pass binds it.
+                if (!level && isBlockLocal(alias->second->symbol) && !locals.contains(&alias->second->symbol))
+                    return const_cast<NamedValueExpression*>(alias->second);
                 return self(self, *alias->second, depth + 1);
+            }
             if (current && instanceSignal(ref->symbol))
                 current->try_emplace(&ref->symbol);
             if (const auto it = locals.find(&ref->symbol); it != locals.end()) {
@@ -2476,7 +2481,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             std::vector<Local> copies;
             for (size_t i = 0; i < inputs.size(); ++i) {
                 if (!inputs[i] || locals.contains(ports[i]) ||
-                    (ports[i]->direction != ArgumentDirection::In && !addReference(*ports[i], *inputs[i])))
+                    (ports[i]->direction != ArgumentDirection::In && ports[i]->direction != ArgumentDirection::Ref))
                     return nullptr;
                 const auto before = expansion.expressions;
                 auto* arg = bindActual(self, *inputs[i], depth + 1, siblings, allowWrites);
@@ -2491,6 +2496,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 return nullptr;
             std::vector<const ValueSymbol*> frame{callee->returnValVar};
             for (size_t i = 0; i < ports.size(); ++i) {
+                if (ports[i]->direction == ArgumentDirection::Ref && !addReference(*ports[i], *inputs[i]))
+                    return nullptr;
                 locals.emplace(ports[i], copies[i]);
                 frame.push_back(ports[i]);
             }
@@ -2515,8 +2522,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 if (!write || write->isNonBlocking() || write->isCompound() || write->timingControl)
                     return false;
                 const auto* lhs = write->left().as_if<NamedValueExpression>();
-                if (!lhs || !lhs->type->isSimpleBitVector() || references.contains(&lhs->symbol))
+                if (!lhs || !lhs->type->isSimpleBitVector())
                     return false;
+                if (auto alias = references.find(&lhs->symbol); alias != references.end()) {
+                    if (!instanceSignal(alias->second->symbol))
+                        return false;
+                    lhs = alias->second;
+                }
                 const bool shared = instanceSignal(lhs->symbol);
                 if (shared ? !allowWrites : !locals.contains(&lhs->symbol))
                     return false;

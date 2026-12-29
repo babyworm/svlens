@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[4]))
 from bench.cdc_structural.tasks.bindings.actuals.check_labels import fixtures, verify
 from bench.cdc_structural.tasks.bindings.references.designs import (
+    contexts,
     designs,
     live,
     samples,
@@ -27,10 +28,14 @@ def controls(inline=False):
     yield from fixtures(HERE / "controls.csv", dict(samples(live(), shared=True, inline=inline)))
 
 
+def scope_controls(inline=False):
+    yield from fixtures(HERE / "contexts.csv", dict(samples(contexts(), shared=True, inline=inline)))
+
+
 def compare_slang(tmp, tables):
     # Native lowering is a comparison target. Never derive labels from it.
     counts = Counter()
-    for case in chain(cases(), controls()):
+    for case in chain(cases(), controls(), scope_controls()):
         (tmp / "original.sv").write_text(case.rtl)
         script = "read_slang --top top original.sv; proc; opt; check -assert; write_verilog -noattr native.sv"
         proc = subprocess.run(
@@ -55,7 +60,7 @@ def check_originals(tmp, tables):
     # Compile the unmodified task syntax into one simulation. Exercise
     # successive launches so a stale alias cannot pass just on reset.
     sources, instances, prints = [], [], []
-    for case in chain(cases(), controls()):
+    for case in chain(cases(), controls(), scope_controls()):
         unit = "case_" + case.name
         sources.append(case.rtl.replace("module top(", f"module {unit}("))
         instances.append(f"{unit} dut_{unit}(.src_clk, .dst_clk, .p_i, .t_i, .q(), .snapshot());")
@@ -107,6 +112,7 @@ if __name__ == "__main__":
         root = Path(work)
         results = verify("Inline", cases(True), {}, root, args.sat)
         results.update(verify("Inline controls", controls(True), {}, root, args.sat))
+        results.update(verify("Scope controls", scope_controls(True), {}, root, args.sat))
         check_originals(root, results)
         if args.compare_slang:
             compare_slang(root, results)

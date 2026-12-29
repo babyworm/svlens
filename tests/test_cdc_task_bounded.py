@@ -112,7 +112,7 @@ class BoundedTasks(unittest.TestCase):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),
                           bindings("packing"), bindings("casts"), bindings("functions"), boundary("aliases"), actuals(),
                           predecessors.cases(), predecessors.controls(), bindings("locals"), boundary("case_keys"),
-                          references.cases(), references.controls(),
+                          references.cases(), references.controls(), references.scope_controls(),
                           (c for c in boundary("selectors") if c.name != "complementary_if"),
                           boundary("slices"), (c for c in boundary("lanes") if c.name != "xor_lane")):
             if case.limit:

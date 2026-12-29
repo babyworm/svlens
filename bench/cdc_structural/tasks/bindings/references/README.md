@@ -5,7 +5,7 @@ actual variable. Even a `const ref` reader can see writes made through a
 different name during the same call. An earlier nonblocking assignment
 keeps the value that it sampled.
 
-[designs.py](designs.py) emits 18 single-bit receivers. Each has two source
+[designs.py](designs.py) defines 18 scored circuits. Each has two source
 FFs and two destination FFs. [labels.csv](labels.csv) lists 48 candidate
 pairs, including 25 live paths. [controls.csv](controls.csv) adds 24 pairs,
 including 12 live paths. These six controls first set `saved = p` and then
@@ -19,6 +19,11 @@ and 35 absent paths.
   the write goes through a second name for the same variable.
 * `write_ref` exposes the write through the original variable. Checking the
   value of the formal alone would miss a lost update in the caller.
+
+[contexts.csv](contexts.csv) adds seven separate controls for nested
+calls to the same function, block-local variables and function writes
+through references. The 28 pairs contain 16 data dependencies and 12
+absences. These controls stay outside the main score.
 
 ## Reproduce
 
@@ -40,13 +45,14 @@ cover the inline controls only. They do not prove reference semantics on
 the original designs.
 
 In a run with Verilator 5.032, Icarus 12.0 and Yosys 0.72+34
-(`f91aacab1`), all 576 original binary captures matched. All 72 inline
-SAT checks and 216 binary netlist captures passed. Four inline X/Z captures
+(`f91aacab1`), all 800 original binary captures matched. All 100 inline
+SAT checks and 300 binary netlist captures passed. Four inline X/Z captures
 differed after optimization.
 
 Add `--compare-slang` to compare the original RTL lowered by Yosys
-`read_slang`. The same build matched two designs (`discard` and `copy`).
-In 15 others the first mismatch included X on a binary vector. In
-`write_ref`, launch 01 produced 10 instead of 11. The comparison reports
+`read_slang`. The same build matched three designs (`discard`, `copy` and
+`inner_call`). In 19 others the first mismatch included X on a binary
+vector. The remaining three lost a write through a reference. For
+example, `write_ref` produced 10 instead of 11 for 01. The checker reports
 the first mismatch per design. This measures the behavior of that frontend
 and synthesis flow on these examples. It does not measure CDC detection.

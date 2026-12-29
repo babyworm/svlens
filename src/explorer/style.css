@@ -222,7 +222,8 @@ body.nx-active > :not(#nx) { display: none !important; }
 #nx-open { margin-left:auto; }
 #nx-open, #trace-path button, .detail-issue-item button { cursor:pointer; border:1px solid #3d6376; color:#78ebd3; font-weight:600; background:#182f40; border-radius:5px; padding:7px 12px; }
 @media(max-width:940px) {
-  #nx #nx-totals, #nx-guide, #nx-toolbar label { display:none; }
+  #nx #nx-totals, #nx-guide, #nx-toolbar label, #nx-path .nx-example { display:none; }
+  #nx-path { gap:6px; padding:5px 10px; }
   #nx .nx-columns { grid-template-columns:1fr; gap:10px; }
   #nx .nx-columns > div + div { padding-left:0; border-left:0; }
 }

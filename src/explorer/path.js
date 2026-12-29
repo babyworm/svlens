@@ -71,11 +71,13 @@ function pathTab(state,tab,box) {
   const primary = pathSteps(edge.route);
   strip.hidden = false;
   strip.scrollLeft = 0;
-  const ordered = primary?.length && primary[primary.length-1].name===b.name;
+  const reaches = steps => steps?.length && steps[steps.length-1]?.name===b.name;
+  const ordered = reaches(primary);
+  const extra = state.mapping && pathSteps(extraPath(edge,map?.more?.indexOf(state.mapping)));
   if (map && (map.count>1 || !ordered)) bitsTab(state,tab,box,edge,ordered);
   // The endpoint ranges survive even when a particular lane has no
   // saved RTL steps. Never pair it with another lane's example path.
-  if (state.mapping) {
+  if (state.mapping && !reaches(extra)) {
     state.routeEdge = edge;
     state.routeKind = state.mapping.kind==='control' ? 'control' : 'data';
     state.routeBits = state.mapping;
@@ -84,14 +86,15 @@ function pathTab(state,tab,box) {
     add(strip,'code',leaf(a.name)+ffRange(a,state.mapping.source));
     add(strip,'span','→');
     add(strip,'code',leaf(b.name)+ffRange(b,state.mapping.dest));
-    add(strip,'span','No ordered RTL steps for this mapping');
+    add(strip,'span',extra===null ? 'Path exceeds the display limit of 2,048 steps' :
+      'No ordered RTL steps for this mapping');
     return;
   }
-  if (!primary) {
+  if (!primary && !extra) {
     add(strip,'span','Path exceeds the display limit of 2,048 steps','nx-muted');
     return;
   }
-  if (!ordered) {
+  if (!ordered && !extra) {
     const reason = edge.flags & 64 ? 'Partial trace · no ordered path recorded for this FF pair' :
       network.path_limited ? 'Path export limited · intermediate steps unavailable' :
       'No ordered path recorded for this FF pair';
@@ -100,7 +103,7 @@ function pathTab(state,tab,box) {
   }
 
   const other = edge.fork ? pathSteps(edge.route,edge.fork) : map?.alternate && primary;
-  const valid = other?.length && other[other.length-1].name===b.name;
+  const valid = ordered && reaches(other);
   const diff = valid ? primary.findIndex((step,i)=>step!==other[i]) : -1;
   function describe(steps, mapping) {
     const control = mapping ? mapping.kind==='control' : steps.some(s=>s.control);
@@ -110,9 +113,10 @@ function pathTab(state,tab,box) {
       mapping?.kind==='aligned' ? 'Lane mapping' : mapping?.kind==='broadcast' ? 'Bit replication' : 'Range dependency';
     return {steps, ranges, mapping, label, role:control ? 'Control' : 'Data'};
   }
-  const choices = [describe(primary,map?.primary)];
+  const choices = ordered ? [describe(primary,map?.primary)] : [];
   if (valid && (diff>=0 || map?.alternate)) choices.push(describe(other,map?.alternate || map?.primary));
-  const selected = state.branch===1 && choices.length===2 ? 1 : 0;
+  if (extra) choices.push(describe(extra,state.mapping));
+  const selected = extra ? choices.length-1 : state.branch===1 && choices.length===2 ? 1 : 0;
   const {steps:path, ranges, role:branchRole, label:dependency} = choices[selected];
   // The graph is shared by every popup. Only this view changes its
   // highlighted wire when the user changes the displayed branch.
@@ -134,18 +138,21 @@ function pathTab(state,tab,box) {
   if (choices.length>1) {
     const picker = add(strip,'select');
     picker.id = 'nx-route-select';
+    if (!partial) label.className = 'nx-example';
+    picker.title = label.title;
     picker.setAttribute('aria-label','Choose a recorded FF route');
     const names = choices.map(c=>diff<0 ? '' : leaf(c.steps[Math.min(diff,c.steps.length-1)].name));
     const lane = (range,node) => range ? range.replace(/^ · /,'') : leaf(node.name);
     for (const [i,choice] of choices.entries()) {
       const [src,dst] = choice.ranges;
-      const hint = names[0]===names[1] && map?.alternate ?
+      const hint = extra || (names[0]===names[1] && map?.alternate) ?
         lane(src,a)+' → '+lane(dst,b) : shorten(names[i],24);
       option(picker,(i+1)+' · '+choice.role+' · '+hint,i);
     }
     picker.selectedIndex = selected;
     picker.onchange = ()=>{
       saveView();
+      state.mapping = null;
       state.branch = picker.selectedIndex;
       const length = choices[state.branch].steps.length;
       state.hop = diff<0 ? length : Math.min(diff+1,length);
@@ -154,7 +161,7 @@ function pathTab(state,tab,box) {
       inspect(state);
       $('path-tab').click();
       drawGraph(state);
-      $('route-select').focus({preventScroll:true});
+      $('route-select')?.focus({preventScroll:true});
     };
   }
   const capture = path[path.length-1];
@@ -199,7 +206,8 @@ function pathTab(state,tab,box) {
     if (multiple) {
       const note = edge.mixed ? 'Data and control reach this FF.' : map?.count>1 ?
         number(map.count)+' bit mappings recorded.' : 'Multiple branches reach this FF.';
-      add(info,'p',note+(choices.length>1 ? ' Two examples available.' : ' One example shown.'),'nx-muted');
+      add(info,'p',note+(extra ? ' Showing the selected mapping.' :
+        choices.length>1 ? ' Two examples available.' : ' One example shown.'),'nx-muted');
       if (map?.more) button(info,'Inspect all '+number(map.count)+' mappings',()=>$('bits-tab').click());
     }
     if (partial || retained) traceNote(info,b,'dest',edge);

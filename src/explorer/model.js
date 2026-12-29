@@ -103,6 +103,7 @@ if (cdc) {
     if (edge && prefix && replacement) edge.fork = {prefix,replacement};
     const bits = network.edge_bits?.[i];
     if (edge && bits != null) edge.bitMap = network.bit_maps[bits];
+    if (edge && network.more_paths?.[i]) edge.morePaths = network.more_paths[i];
   }
 } else {
   for (const e of report.connections)

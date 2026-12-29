@@ -17,6 +17,7 @@ BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
 sys.path.insert(0, str(BENCH.parent / "cdc_structural"))
 from routes.bit_maps.check_maps import RTL as mapped_rtl
+from routes.bit_maps.check_maps import with_wires
 from routes.fsm_influence.check_fsm import cases as fsm_influence_cases
 from tasks.bindings.boundaries.check_labels import undriven
 from tasks.bindings.effects.check_labels import order_probes
@@ -644,8 +645,53 @@ clock -name aclk -domain D -period 10
                 expect(node.locator("text", has_text=label)).to_have_count(1)
         return labels[0], labels[-1]
 
+    def test_follow_selected_lane_through_its_own_wires_and_switch_back_to_examples(self):
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=with_wires())
+        strip = self.page.locator("#nx-path")
+        steps = strip.locator("[data-hop-name]")
+        for dest, bit, signal in (("again", 5, "via_again_5"), ("second", 5, "via_second_5"),
+                                  ("mixed", 7, "choose_7")):
+            with self.subTest(dest=dest):
+                row, = [r for r in report["crossings"] if r["dest"] == f"top.{dest}"]
+                self.finding(row["id"], row["id"])
+                self.inspector.locator("#nx-bits-tab").click()
+                if dest == "mixed":
+                    self.page.set_viewport_size({"width": 900, "height": 700})
+                role = "control" if dest == "mixed" else "data"
+                self.inspector.locator("#nx-bits-role").select_option(role)
+                self.inspector.get_by_label("Launch bit").fill(str(bit))
+                lane = self.inspector.locator("[data-mapping]")
+                expect(lane).to_have_count(1)
+                expect(lane).not_to_contain_text("Pins only")
+                lane.press("Enter")
+                expect(steps).to_have_count(3)
+                expect(steps.first).to_contain_text(f"word[{bit}]")
+                expect(steps.nth(1)).to_have_attribute("data-hop-name", f"top.{signal}")
+                expect(steps.last).to_contain_text(f"{dest}[{bit}]")
+                self.assertEqual(strip.evaluate("e=>e.scrollWidth-e.clientWidth"), 0)
+                steps.nth(1).click()
+                expect(self.inspector.locator(".nx-lines")).to_contain_text(f"wire {signal} = word[{bit}]")
+                wire = self.scene.locator(f'[data-edge][data-to="top.{dest}"]')
+                expect(wire).to_have_attribute("data-kind", role)
+                wire.press("Enter")
+                expect(steps.nth(1)).to_have_attribute("data-hop-name", f"top.{signal}")
+                self.page.locator("#nx-back").click()
+                expect(steps.nth(1)).to_have_attribute("aria-current", "true")
+                picker = strip.locator("#nx-route-select")
+                expect(picker.locator("option:checked")).to_contain_text(f"[{bit}]")
+                picker.select_option(index=0)
+                expect(strip.locator(f'[data-hop-name="top.{signal}"]')).to_have_count(0)
+                expect(steps.first).not_to_contain_text(f"word[{bit}]")
+
     def test_bits_tab_follows_non_example_pins_without_borrowing_an_rtl_path(self):
         report = self.open_report("cdc", "top", "--rtl-context", rtl=mapped_rtl)
+        # Earlier reports include the extra pin pairs without a path reference.
+        graph = self.page.locator("#network-data").text_content() or ""
+        network = json.loads(graph)
+        network.pop("more_paths", None)
+        html = self.work / "cdc_report.html"
+        html.write_text(html.read_text().replace(graph, json.dumps(network)))
+        self.page.reload()
         row, = [r for r in report["crossings"] if r["dest"] == "top.mixed"]
         self.finding(row["id"], row["id"])
         self.inspector.locator("#nx-bits-tab").click()

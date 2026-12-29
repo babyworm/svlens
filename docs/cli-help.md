@@ -564,7 +564,7 @@ read slice and every branch, including the path that skips the update.
 For an expansion limit, inspect the reported call depth or work budget.
 
 When branches reach the same FF, use the route selector next to
-**Example path** or **Partial trace**. The viewer shows up to two recorded
+**Example path** or **Partial trace**. The selector starts with up to two
 examples. It prefers one data and one control route when both exist.
 Selecting a route highlights the first differing step. The active wire
 is solid for data and dashed for control. Back restores your selection.
@@ -573,8 +573,10 @@ Open **Bits** to filter the retained mappings by data or control and by
 launch or capture bit. Enter a declared index such as `5` or `[2][3]`.
 For a split FF without declaration bounds, use its zero-based FF offset.
 The list shows 32 ranges per page. Selecting a row highlights both FFs
-and their wire. **Pins only** means the report has no ordered RTL steps
-for that mapping. Select a **Path** row to return to a recorded example.
+and their wire. A **Path** row also shows the recorded intermediate
+signals for that mapping. Click a signal to inspect the assignment
+and its location. **Pins only** means the report has no ordered RTL steps
+for that mapping.
 Partial mappings may omit dependencies even when a filter has no results.
 
 Try `tests/sv/cdc_path_mixed.sv` with `--top cdc_path_mixed`. In the same

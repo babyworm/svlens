@@ -19,6 +19,12 @@ function bitOffset(node,text) {
   return offset;
 }
 
+// Only the endpoints of a mapping can be shared across register pairs.
+function extraPath(edge,index) {
+  if (!(index>=0)) return 0;
+  return Array.isArray(edge.morePaths) ? edge.morePaths[index] : edge.morePaths;
+}
+
 function bitsTab(state,tab,box,edge,ordered) {
   const {a,b,bitMap:map} = edge;
   const button = tab('Bits · '+number(map.count),()=>{
@@ -101,7 +107,9 @@ function bitsTab(state,tab,box,edge,ordered) {
         const kind = lane.aligned || lane.kind==='aligned' ? 'Aligned' : lane.kind==='broadcast' ? 'Replicated' :
           control ? 'Selector' : 'Range';
         add(item,'span',kind,'nx-muted');
-        add(item,'span',ordered && i<(map.alternate?2:1) ? 'Path '+(i+1) : 'Pins only','nx-muted');
+        const examples = map.alternate ? 2 : 1;
+        const route = i<examples ? ordered && 'Path '+(i+1) : extraPath(edge,i-examples) && 'Path';
+        add(item,'span',route || 'Pins only','nx-muted');
       }
       box.scrollTop = 0;
     }

@@ -1,0 +1,86 @@
+"""Exercise interval parsing and the mask-to-storage score with synthetic reports."""
+
+import unittest
+
+if __package__:
+    from .compare_storage import score
+else:
+    from compare_storage import score
+
+
+def fixture():
+    graph: dict = {"nodes": [], "edges": [], "edge_bits": [], "bit_maps": [], "path_limited": False}
+    rows = []
+    for number in (24, *range(31, 43)):
+        stem = f"branch.u_sm1_{number}."
+        source = stem + "gen_arb_ppc.u_reqarb.gen_normal_case.mask"
+        dest = stem + "u_devicefifo.reqfifo.gen_normal_fifo.gen_depth_gt1.storage"
+        i = len(graph["nodes"])
+        graph["nodes"].extend([
+            {"name": source, "width": 2, "reset_async": True, "reset_polarity": "active_low"},
+            {"name": dest, "width": 212},
+        ])
+        graph["edges"].append([i, i + 1, 30])
+        graph["edge_bits"].append(len(rows))
+        primary = {"source": [0, 2], "dest": [1, 106], "kind": "control"}
+        graph["bit_maps"].append({"count": 2, "primary": primary})
+        rows.append({"source": source, "dest": dest, "rule": "Rdc_crossing", "source_domain": "clk_main_i",
+                         "dest_domain": "clk_main_i", "rationale": (
+                             "Same-clock [1:0] -> [105:1] control [1:0] -> [211:107] control"
+                             " path with asynchronous resets branch.rst_main_ni (active low) -> none.")})
+    return {"crossings": rows}, graph
+
+
+class StorageScore(unittest.TestCase):
+    def test_exact(self):
+        result = score(*fixture())
+        self.assertEqual((result["tp"], result["tn"], result["fp"], result["fn"]), (5460, 52, 0, 0))
+
+    def test_overlapping_full_width_routes_count_each_pin_once(self):
+        report, graph = fixture()
+        for row, mapping in zip(report["crossings"], graph["bit_maps"], strict=True):
+            row["rationale"] = ("Same-clock [0] -> [211:0] control [1:0] -> [211:0] control [1] -> [211:0] control"
+                                " path with asynchronous resets branch.rst_main_ni (active low) -> none.")
+            mapping.update(count=3, primary={"source": [0, 1], "dest": [0, 212], "kind": "control"})
+        result = score(report, graph)
+        self.assertEqual((result["tp"], result["fp"]), (5460, 52))
+        self.assertEqual(result["extra"][:4], [(24, 0, 0), (24, 0, 106), (24, 1, 0), (24, 1, 106)])
+
+    def test_unshown_gap_in_second_row_is_still_a_miss(self):
+        report, graph = fixture()
+        row = report["crossings"][0]
+        row["rationale"] = row["rationale"].replace("[211:107]", "[210:107]")
+        self.assertEqual(score(report, graph)["missing"], [(24, 0, 211), (24, 1, 211)])
+
+    def test_reject_incomplete_or_inconsistent_evidence(self):
+        for change in ("count", "missing", "duplicate", "mixed", "partial", "limit", "example", "bounds", "reset",
+                       "ambiguous"):
+            with self.subTest(change=change):
+                report, graph = fixture()
+                rows = report["crossings"]
+                if change == "count":
+                    graph["bit_maps"][0]["count"] += 1
+                elif change == "missing":
+                    rows.pop()
+                elif change == "duplicate":
+                    rows.append(rows[0])
+                elif change == "mixed":
+                    rows[0]["rationale"] = rows[0]["rationale"].replace("control", "data", 1)
+                elif change == "partial":
+                    graph["edges"][0][2] |= 64
+                elif change == "limit":
+                    graph["path_limited"] = True
+                elif change == "example":
+                    graph["bit_maps"][0]["primary"]["dest"] = [0, 212]
+                elif change == "bounds":
+                    rows[0]["rationale"] = rows[0]["rationale"].replace("[211:107]", "[212:107]")
+                elif change == "reset":
+                    graph["nodes"][1]["reset"] = "other_reset"
+                elif change == "ambiguous":
+                    rows[0]["rationale"] = rows[0]["rationale"].replace("[211:107]", "[211:210]")
+                with self.assertRaises(ValueError):
+                    score(report, graph)
+
+
+if __name__ == "__main__":
+    unittest.main()

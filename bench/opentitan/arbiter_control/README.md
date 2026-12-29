@@ -41,3 +41,6 @@ Each storage row has 105 request bits and [one spare input](https://github.com/l
 The unreset spare D pins at offsets 0 and 106 can change from one to zero on a write. The [feedback muxes](https://github.com/lowRISC/opentitan/blob/ed044fc9760bdf9fc075d0015ba1db07fa075355/hw/ip/prim/rtl/prim_fifo_sync.sv#L131-L147) hold Q otherwise. The mask reaches neither the spare input, the write enable nor the row selection. The checker traces all three and tests 26,624 spare D values, including prior Q equal to one. These 52 absent pairs need no assumption about initialization or synthesis removal.
 
 All results concern one binary combinational step within the stated boundary. Arbitrary Q states and payloads may be unreachable or protocol-invalid. External feedback can create paths outside the cut. These labels establish no whole-chip error rate, timing guarantee or CDC safety claim.
+
+[Compare svlens storage routes](comparison.md) against the 5,512 mask Q
+and storage D combinations, including both spare bit positions in each FIFO.

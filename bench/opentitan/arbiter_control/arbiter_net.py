@@ -22,15 +22,16 @@ def sockets():
         yield socket, indices, ports[indices[0]].device_depth, device
 
 
-def lower(checkout, yosys):
-    # The sibling checker imports its script-local helpers directly.
-    sys.path.insert(0, str(HERE.parent / "arbiter_paths"))
-    try:
-        from bench.opentitan.arbiter_paths.check_earlgrey import crossbar, cut
-        from bench.opentitan.arbiter_paths.check_oracle import executable, stage
-    finally:
-        sys.path.pop(0)
+# The sibling checker imports its script-local helpers directly.
+sys.path.insert(0, str(HERE.parent / "arbiter_paths"))
+try:
+    from bench.opentitan.arbiter_paths.check_earlgrey import crossbar, cut
+    from bench.opentitan.arbiter_paths.check_oracle import executable, stage
+finally:
+    sys.path.pop(0)
 
+
+def stage_cut(checkout, tmp):
     # Reuse the checked instance bindings. Leave payload and device ready free
     # so that a mux input cannot disappear through a tied-off test driver.
     rtl = cut(crossbar(checkout), slots()).split("module changed(")[0]
@@ -42,13 +43,18 @@ def lower(checkout, yosys):
         rtl = rtl.replace(f"tl_sm1_{socket}_ds_d2h = 66'd1",
                           f"tl_sm1_{socket}_ds_d2h = {{65'b0,device_ready[{device}]}}")
     assert rtl.count("payload[") == 41 and rtl.count("device_ready[") == 19
+    sources = stage(checkout, tmp)
+    sources.remove("probe.sv")
+    (tmp / "branch.sv").write_text(rtl)
+    return [*sources, "branch.sv"]
+
+
+def lower(checkout, yosys):
     with TemporaryDirectory() as scratch:
         tmp = Path(scratch)
-        sources = stage(checkout, tmp)
-        sources.remove("probe.sv")
-        (tmp / "branch.sv").write_text(rtl)
+        sources = stage_cut(checkout, tmp)
         (tmp / "read.ys").write_text(
-            f"read_slang --top branch {' '.join(sources)} branch.sv\nproc\nwrite_json branch.json\n"
+            f"read_slang --top branch {' '.join(sources)}\nproc\nwrite_json branch.json\n"
         )
         subprocess.run([executable(yosys), "-q", "-m", "slang", "-s", "read.ys"],
                        cwd=tmp, check=True, timeout=120)

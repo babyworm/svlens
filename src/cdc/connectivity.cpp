@@ -114,6 +114,7 @@ struct SignalBits {
     int64_t stride = 0;
     int64_t count = 1;
     bool below = false; // of an inout port: only what its instance and those inside it drive
+    std::vector<int64_t> offsets; // only for non-contiguous dimensions such as a[i].rows[j]
     bool operator==(const SignalBits&) const = default;
 
     const slang::ast::ValueSymbol* signal() const { return symbol ? symbol : external; }
@@ -130,12 +131,46 @@ struct SignalBits {
         all.exact = true;
         all.stride = 0;
         all.count = 1;
+        all.offsets.clear();
         return all;
+    }
+
+    int64_t rowOffset(int64_t i) const { return offsets.empty() ? i * stride : offsets[i]; }
+
+    void selectRows(int64_t rows, int64_t width) {
+        if (rows <= 0 || rows > kMaxIndexedRows / count || width <= 0 || width >= kAllBits / rows ||
+            bits.hi - bits.lo != rows * width) {
+            exact = false;
+            return;
+        }
+        // Consecutive dimensions can be flattened. A field or fixed
+        // index between them leaves a gap after each group of rows.
+        if (count > 1 && (!offsets.empty() || stride != rows * width)) {
+            std::vector<int64_t> nested;
+            nested.reserve(count * rows);
+            for (int64_t i = 0; i < count; ++i)
+                for (int64_t j = 0; j < rows; ++j)
+                    nested.push_back(rowOffset(i) + j * width);
+            offsets = std::move(nested);
+        }
+        count *= rows;
+        stride = width;
+        bits.hi = bits.lo + width;
+    }
+
+    // The emitted ranges are already shifted. Keep the dynamic-select
+    // marker, but never project the other rows a second time.
+    void emitRows(auto&& push) && {
+        for (int64_t i = 1; i < count; ++i)
+            push(SignalBits{symbol, external, shifted(bits, rowOffset(i)), exact, name, stride, 1, below});
+        count = 1;
+        offsets.clear();
+        push(std::move(*this));
     }
 
     // Contiguous full rows share one interval. Keep partial fields separate.
     void mergeWholeRows() {
-        if (stride && bits.hi - bits.lo == stride) {
+        if (stride && offsets.empty() && bits.hi - bits.lo == stride) {
             bits.hi += (count - 1) * stride;
             count = 1;
         }
@@ -219,12 +254,9 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
         const auto part = signal->exact ? selectedBits(expr, value) : std::nullopt;
         if (part) {
             signal->bits = shifted(*part, signal->bits.lo);
-        } else if (signal->exact && !signal->stride && expr.kind == EK::ElementSelect && expr.type &&
-                   expr.type->isIntegral() && !expr.type->isScalar() && value.type && value.type->hasFixedRange() &&
-                   value.type->getFixedRange().width() <= kMaxIndexedRows) {
-            signal->count = value.type->getFixedRange().width();
-            signal->stride = widthOf(expr);
-            signal->bits.hi = signal->bits.lo + signal->stride;
+        } else if (signal->exact && expr.kind == EK::ElementSelect && expr.type && expr.type->isIntegral() &&
+                   !expr.type->isScalar() && value.type && value.type->hasFixedRange()) {
+            signal->selectRows(value.type->getFixedRange().width(), widthOf(expr));
         } else {
             signal->exact = false;
         }
@@ -299,11 +331,7 @@ void appendSignalReads(SignalBits signal, const slang::ast::Expression& expr, st
     if (!signal.exact || signal.stride)
         collectIndexReads(expr, reads);
     signal.mergeWholeRows();
-    for (int64_t i = 1; i < signal.count; ++i) {
-        auto& copy = reads.emplace_back(signal);
-        copy.bits = shifted(copy.bits, i * signal.stride);
-    }
-    reads.push_back(std::move(signal));
+    std::move(signal).emitRows([&](SignalBits&& row) { reads.push_back(std::move(row)); });
 }
 
 struct FieldCopy {
@@ -949,7 +977,7 @@ void addDriver(const slang::ast::Expression& lhs, int64_t offset, const Driver& 
     if (!driver.flop_path.empty())
         target->mergeWholeRows();
     for (int64_t i = 0; i < target->count; ++i) {
-        driver.base = i * target->stride;
+        driver.base = target->rowOffset(i);
         driver.target = shifted(target->bits, driver.base);
         drivers.push_back(driver);
     }
@@ -1384,13 +1412,8 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
                 signal->mergeWholeRows();
                 via.positional &= signal->count == rows; // every row goes to the same bits
             }
-            for (int64_t row = 1; row < signal->count; ++row) {
-                auto copy = *signal;
-                copy.bits = shifted(copy.bits, row * signal->stride);
-                push(std::move(copy), via);
-            }
         }
-        push(std::move(*signal), via);
+        std::move(*signal).emitRows([&](SignalBits&& row) { push(std::move(row), via); });
         return;
     }
     switch (expr.kind) {
@@ -2222,8 +2245,27 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
         else
             paths[count++] = origin;
     }
-    feed.compacted = count;
     paths.resize(count);
+    if (count >= TraceGap::maxOrigins) {
+        // A guard on an indexed write can reach every adjacent word.
+        // One interval describes that same fanout without sampling away
+        // data lanes. Keep holes, distinct expressions and forks separate.
+        auto guard = [](const Origin& o) {
+            return std::tie(o.ff, o.port, o.source.lo, o.source.hi, o.control, o.positional, o.broadcast, o.inactive,
+                            o.guard, o.logic, o.repeated, o.operation, o.path, o.fork);
+        };
+        count = 0;
+        for (const auto& origin : paths) {
+            if (count && origin.control && !origin.positional && !origin.broadcast &&
+                paths[count - 1].output.hi == origin.output.lo && guard(paths[count - 1]) == guard(origin)) {
+                paths[count - 1].output.hi = origin.output.hi;
+            } else {
+                paths[count++] = origin;
+            }
+        }
+        paths.resize(count);
+    }
+    feed.compacted = count;
 }
 
 // On a genuine overflow, keep witnesses from different launch points.
@@ -2627,7 +2669,7 @@ struct WriteConditions {
             if (owner && row->stride && row->exact && row->stride == live->width &&
                 row->bits.hi - row->bits.lo == row->stride && lane < row->stride) {
                 for (int64_t i = 0; i < row->count; ++i) {
-                    auto bits = shifted(row->bits, i * row->stride);
+                    auto bits = shifted(row->bits, row->rowOffset(i));
                     if (zeroBit(*owner, *row->signal(), bits.lo + lane, depth + 1, false))
                         blockedRows[{from->path, live}].push_back(bits);
                 }
@@ -3808,7 +3850,7 @@ void reportPorts(const slang::ast::InstanceSymbol& inst, const std::unordered_ma
 
 std::optional<std::pair<int64_t, int64_t>> writtenBits(const slang::ast::Expression& target) {
     if (const auto signal = signalBits(target)) // an index can pick each of the rows
-        return std::pair(signal->bits.lo, signal->bits.hi + (signal->count - 1) * signal->stride);
+        return std::pair(signal->bits.lo, signal->bits.hi + signal->rowOffset(signal->count - 1));
     // A modport port that is a concatenation has bits of its own.
     const auto& port = isSelect(target) ? selectedBase(target) : target;
     const auto bits = constantPart(target).value_or(BitRange{0, widthOf(port)});
@@ -3820,8 +3862,7 @@ std::vector<BitsRead> bitsRead(const slang::ast::Expression& expr) {
     collectReads(expr, reads);
     std::vector<BitsRead> result;
     for (const auto& read : reads)
-        result.push_back(
-            {&canonicalSignal(*read.signal()), read.bits.lo, read.bits.hi + (read.count - 1) * read.stride});
+        result.push_back({&canonicalSignal(*read.signal()), read.bits.lo, read.bits.hi});
     return result;
 }
 

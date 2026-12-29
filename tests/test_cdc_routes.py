@@ -20,6 +20,8 @@ from check_stages import stages
 from check_wide import designs
 from enable.check_labels import designs as enabled_stages
 from mux.check_mux import cases as mux_cases
+from pages.check_pages import cases as page_cases
+from pages.check_pages import writes as page_writes
 from tasks.rewrite.check_labels import cases as task_updates
 from tasks.rewrite.limits import cases as task_limits
 
@@ -154,22 +156,78 @@ endmodule""")
 
     def test_mux_keeps_only_the_lanes_that_reach_the_capture(self):
         for name, rtl, labels in mux_cases():
-            wanted = {"top." + src: role for src, role in labels.items() if role != "absent"}
-            for options in ((), ("--extended-checks",)):
-                with self.subTest(name=name, options=options):
-                    rows, net = self.run_case(rtl, *options)
-                    nodes = net["nodes"]
-                    actual = {}
-                    for a, b, flags, *route in net["edges"]:
-                        self.assertEqual(nodes[b]["name"], f"top.{name}.first_q")
-                        source = nodes[a]["name"]
-                        self.assertNotIn(source, actual)
-                        actual[source] = ("control" if flags & 16 else "data") if route else "missing"
-                        self.assertFalse(flags & (32 | 64))
-                    self.assertEqual(actual, wanted)
-                    self.assertCountEqual(
-                        [(r["source"], r["dest"], r["category"]) for r in rows if r["rule"] == "Ac_cdc01"],
-                        [(source, f"top.{name}.first_q", "VIOLATION") for source in wanted])
+            self.check_projection(name, rtl, labels, f"top.{name}.first_q")
+
+    def test_dynamic_indices_do_not_mix_struct_members(self):
+        for name, rtl, labels in page_cases():
+            self.check_projection(name, rtl, labels, "top.first_q")
+
+    def test_indexed_writes_only_reach_the_selected_field(self):
+        for name, rtl, labels in page_writes():
+            self.check_projection(name, rtl, labels, "top.first_q")
+
+    def test_dynamic_row_budget_counts_the_product_of_dimensions(self):
+        for columns in (16, 17):
+            # Each candidate record carries the same launch data in both
+            # cases. Beyond the projection budget keep a conservative cone.
+            rtl = f"""module top(input logic ca, cb, d, c, input logic [4:0] x, y, output logic q);
+    logic a, b;
+    logic [4:0] i, j;
+    always_ff @(posedge ca) begin i <= x; j <= y; a <= d; b <= c; end
+    typedef struct packed {{logic unused, keep;}} rec;
+    wire rec [15:0][{columns-1}:0] rows = {{{16*columns}{{b,a}}}};
+    always_ff @(posedge cb) q <= rows[i][j].keep;
+endmodule"""
+            with self.subTest(columns=columns):
+                _, net = self.run_case(rtl)
+                found = {net["nodes"][a]["name"] for a, *_ in net["edges"]}
+                expected = {"top.a", "top.i", "top.j"}
+                if columns > 16:
+                    expected.add("top.b")
+                self.assertEqual(found, expected)
+
+    def test_guard_intervals_can_join_only_adjacent_output_bits(self):
+        base = (CASES / "pages/guards.sv").read_text()
+        sparse = base.replace("[addr] = {2{data[j]}}", "[addr][0] = data[j]")
+        for rtl, partial in ((base, False), (sparse, True)):
+            with self.subTest(sparse=partial):
+                rows, net = self.run_case(rtl)
+                self.assertFalse(rows)
+                nodes = net["nodes"]
+                receiver, = [n for n in nodes if n["name"] == "top.q"]
+                self.assertEqual(receiver.get("trace_issues", []),
+                                 [{"kind": "origin_limit", "limit": 4096}] if partial else [])
+                expected = {"top.addr", "top.data"} | {f"top.g[{i}].valid" for i in range(18)}
+                self.assertCountEqual((nodes[e[0]]["name"] for e in net["edges"]), expected)
+                for i, (a, b, flags, *path) in enumerate(net["edges"]):
+                    self.assertTrue(path)
+                    self.assertEqual(nodes[b]["name"], "top.q")
+                    self.assertEqual(bool(flags & 64), partial)
+                    self.assertEqual(bool(flags & 16), nodes[a]["name"] != "top.data")
+                    bits = net["bit_maps"][net["edge_bits"][i]]
+                    if partial:
+                        lo, hi = bits["primary"]["dest"]
+                        self.assertEqual((lo % 2, hi - lo), (0, 1))
+                    elif nodes[a]["name"] == "top.data":
+                        self.assertEqual(bits["count"], 256)
+
+    def check_projection(self, name, rtl, labels, target):
+        wanted = {"top." + src: role for src, role in labels.items() if role != "absent"}
+        for options in ((), ("--extended-checks",)):
+            with self.subTest(name=name, options=options):
+                rows, net = self.run_case(rtl, *options)
+                nodes = net["nodes"]
+                actual = {}
+                for a, b, flags, *route in net["edges"]:
+                    self.assertEqual(nodes[b]["name"], target)
+                    source = nodes[a]["name"]
+                    self.assertNotIn(source, actual)
+                    actual[source] = ("control" if flags & 16 else "data") if route else "missing"
+                    self.assertFalse(flags & (32 | 64))
+                self.assertEqual(actual, wanted)
+                self.assertCountEqual(
+                    [(r["source"], r["dest"], r["category"]) for r in rows if r["rule"] == "Ac_cdc01"],
+                    [(source, target, "VIOLATION") for source in wanted])
 
     def test_incomplete_trace_names_each_cause_and_only_its_affected_inputs(self):
         rtl = (CASES / "limits.sv").read_text()

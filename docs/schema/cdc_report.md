@@ -307,6 +307,13 @@ had `st` as the source of all of them, more rows for `s[1:0]`, `v[0]` for
 ports of a memory if one of them also clears an entry. A waiver for such a flop
 needs the new path.
 
+For an indexed packed record such as `banks[i].pages[j].enable`, the graph
+keeps the selected field and records both index inputs as controls. It
+projects up to 256 possible rows in total across dynamic dimensions.
+Beyond that budget the remaining selection can include unrelated fields.
+A guard reaching adjacent output words can share an interval when the
+source bits, role and logic path match. Holes between writes stay separate.
+
 A register that a block writes by a path, such as a member of an interface, has
 the path of its declaration, `top.bus.valid`, in whatever scope the block is. If
 blocks in different generate scopes write one array by a signal or a loop, their

@@ -96,6 +96,8 @@ endmodule
 
 def score(report):
     net = Network(report)
+    if net.edges is None or len(net.edges) % 6:
+        raise ValueError("Incomplete network edge table")
     expected = labels()
     frequencies = Counter(net.names)
     matched = defaultdict(list)

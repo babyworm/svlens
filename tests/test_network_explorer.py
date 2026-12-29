@@ -309,7 +309,7 @@ class NetworkExplorer(unittest.TestCase):
                 edge = self.scene.locator('[data-from="top.sel.q[1:0]"][data-to="top.r.d[7:0]"]')
                 expect(edge).to_have_count(1)
                 self.assertTrue(edge.locator(".nx-wire").get_attribute("stroke-dasharray"))
-                self.assertIn("Selector", edge.get_attribute("aria-label"))
+                self.assertIn("Selector", edge.get_attribute("aria-label") or "")
                 edge.press("Enter")
                 expect(self.inspector).to_contain_text("Bit 0 can affect [1:0], [7:6]")
                 expect(self.inspector).to_contain_text("Bit 1 can affect [5:2]")

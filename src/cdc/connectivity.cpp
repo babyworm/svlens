@@ -39,6 +39,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -2310,7 +2311,11 @@ struct Feed {
     // storage. They are immutable and live until the walk finishes.
     const std::vector<Origin>* shared = nullptr;
     LogicPaths::Id suffix = 0;
+    // Folded copies share bit ranges. Retain their individual path IDs
+    // so the order of joins and the alternate RTL examples stay stable.
+    std::shared_ptr<const std::vector<LogicPaths::Id>> projected;
     const std::vector<Origin>& routes() const { return shared ? *shared : origins; }
+    LogicPaths::Id pathAt(size_t i) const { return projected ? (*projected)[i] : routes()[i].path; }
 };
 
 auto originKey(const Origin& o) {
@@ -2458,11 +2463,29 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         })) {
         into.shared = &routes;
         into.suffix = suffix;
+        into.projected = from.projected;
+        return;
+    }
+    if (soleCachedInput && into.origins.empty() && !via.positional && !via.control && !via.inactive && !via.broadcast &&
+        !via.guard && !via.logic && via.operation.empty() && input == via.output && !routes.empty() &&
+        std::ranges::all_of(routes,
+                            [&](const Origin& o) { return !o.positional && !o.broadcast && o.output == input; })) {
+        into.shared = &routes;
+        if (paths) {
+            auto ids = std::make_shared<std::vector<LogicPaths::Id>>();
+            ids->reserve(routes.size());
+            for (size_t i = 0; i < routes.size(); ++i) {
+                const auto id = from.pathAt(i);
+                ids->push_back(routes[i].ff && !routes[i].inactive ? paths->join(id, suffix) : id);
+            }
+            into.projected = std::move(ids);
+        }
         return;
     }
     if (into.origins.empty())
         into.origins.reserve(routes.size());
-    for (auto origin : routes) {
+    for (size_t i = 0; i < routes.size(); ++i) {
+        auto origin = routes[i];
         const auto overlap = intersect(origin.output, input);
         if (overlap.empty()) {
             if (!via.inactive && !origin.inactive && from.incomplete)
@@ -2494,7 +2517,7 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         if (!via.operation.empty())
             origin.operation = via.operation;
         if (paths && origin.ff && !origin.inactive)
-            origin.path = paths->join(origin.path, suffix);
+            origin.path = paths->join(from.pathAt(i), suffix);
         // Charge the budget after clipping and projection. Keep the compacted
         // prefix searchable so a nearly full net tolerates repeated reads.
         if (into.origins.size() >= TraceGap::maxOrigins && into.compacted != into.origins.size())
@@ -3074,6 +3097,7 @@ private:
             into.undriven = cached.undriven;
             into.shared = &cached.routes();
             into.suffix = cached.suffix;
+            into.projected = cached.projected;
             return;
         }
         const auto& parent = stack.back();

@@ -168,6 +168,15 @@ other layouts can still contribute conservative dependencies.
   bit tracking. A dynamic read may select several rows while the receiving
   bit remains known. FIFO pointer synchronization alone cannot establish
   that the data is stable at capture.
+* For a variable `+:` or `-:` read, fixed unsigned address bits can
+  restrict the possible windows, including overlapping ones. The walk
+  tracks up to 256 candidates across nested dimensions. An unknown
+  range or a partially out-of-bounds window keeps a conservative
+  dependency. A repeated address bit can drive multiple mux levels.
+  The [indexed read cases](../bench/cdc_structural/routes/index_reads/README.md)
+  compare settled values and mapped Q/D pins separately. Synthesis can
+  introduce extra mux inputs when converting a declared index to a
+  packed offset. Check the target netlist for these paths.
 * Signed child outputs replicate the sign bit on extension. Unsigned
   extension contributes no FF dependency in the padded bits. Simple
   constant bit masks up to 4,096 bits can exclude inactive inputs.

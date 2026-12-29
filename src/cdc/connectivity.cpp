@@ -143,6 +143,59 @@ struct SignalBits {
 
     int64_t rowOffset(int64_t i) const { return offsets.empty() ? i * stride : offsets[i]; }
 
+    // Keep offsets for overlapping windows. Equal first/last span alone
+    // cannot distinguish a gap followed by an overlap from uniform rows.
+    void useOffsets(std::vector<int64_t> nested, int64_t width) {
+        const auto base = nested.front();
+        bits = {bits.lo + base, bits.lo + base + width};
+        count = int64_t(nested.size());
+        stride = width;
+        bool uniform = true;
+        for (int64_t i = 0; i < count; ++i) {
+            nested[i] -= base;
+            uniform &= nested[i] == i * width;
+        }
+        if (uniform)
+            nested.clear();
+        offsets = std::move(nested);
+    }
+
+    // A read selects a window with one address for all result bits. A
+    // write can also shift masks and feed old bits back to the same D.
+    void readWindows(slang::ConstantRange declared, int64_t width, svlens::IndexMask mask, int64_t elements,
+                     bool down) {
+        const int64_t size = declared.fullWidth();
+        const auto freeBits = ~mask.fixed;
+        const auto rows = uint64_t{1} << std::popcount(freeBits);
+        const auto element = width / elements;
+        if (rows > uint64_t(kMaxIndexedRows / count) || element <= 0 || width % elements ||
+            element >= kAllBits / size || bits.hi - bits.lo != size * element) {
+            exact = false;
+            return;
+        }
+        std::vector<int64_t> nested;
+        nested.reserve(count * rows);
+        // Enumerate only the variable address bits. Widen the whole read
+        // if any start would select a partially out-of-range window.
+        uint64_t subset = 0;
+        do {
+            const int64_t index = int64_t(mask.value | subset);
+            int64_t start = declared.isLittleEndian() ? index - declared.right : declared.right - index;
+            if (declared.isLittleEndian() == down)
+                start -= elements - 1;
+            if (start < 0 || start + elements > size) {
+                exact = false;
+                return;
+            }
+            for (int64_t i = 0; i < count; ++i)
+                nested.push_back(rowOffset(i) + start * element);
+            subset = (subset - freeBits) & freeBits;
+        } while (subset);
+        std::ranges::sort(nested);
+        nested.erase(std::unique(nested.begin(), nested.end()), nested.end());
+        useOffsets(std::move(nested), width);
+    }
+
     void selectRows(slang::ConstantRange declared, int64_t width, svlens::IndexMask mask, int64_t elements = 1,
                     bool down = false) {
         const int64_t rows = declared.fullWidth() / elements;
@@ -173,18 +226,10 @@ struct SignalBits {
                 exact = false;
                 return;
             }
-            // emitRows starts at bits, including when row zero is excluded.
-            const auto base = nested.front();
-            bits.lo += base;
-            count = int64_t(nested.size());
-            for (auto& offset : nested)
-                offset -= base;
-            if (nested.back() == (count - 1) * width)
-                nested.clear();
-            offsets = std::move(nested);
-        } else {
-            count *= rows;
+            useOffsets(std::move(nested), width);
+            return;
         }
+        count *= rows;
         stride = width;
         bits.hi = bits.lo + width;
     }
@@ -233,7 +278,7 @@ std::optional<BitRange> constantPart(const slang::ast::Expression& expr) {
 // The signal `expr` names, through selects and packed struct members, and
 // its bits; nullopt for anything else, a constant included (parameters,
 // type parameters and enum values, as in collectReferencedSignals).
-std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
+std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool read = false) {
     using EK = slang::ast::ExpressionKind;
     switch (expr.kind) {
     case EK::NamedValue:
@@ -248,7 +293,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
         else
             signal.symbol = &symbol;
         if (const auto* value = modportValue(expr)) {
-            auto part = signalBits(*value);
+            auto part = signalBits(*value, read);
             if (part)
                 part->useFromOutside();
             return part;
@@ -258,7 +303,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
     }
     case EK::MemberAccess: {
         const auto& access = expr.as<slang::ast::MemberAccessExpression>();
-        auto signal = signalBits(access.value());
+        auto signal = signalBits(access.value(), read);
         if (!signal)
             return std::nullopt;
         // A struct member is a fixed part of the struct's bits, the first one on top as in a pattern.
@@ -277,7 +322,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
     case EK::ElementSelect:
     case EK::RangeSelect: {
         const auto& value = selectedBase(expr);
-        auto signal = signalBits(value);
+        auto signal = signalBits(value, read);
         if (!signal)
             return std::nullopt;
         // Use the declared row offset even across a copy. A later field
@@ -300,11 +345,14 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
             const auto& part = expr.as<RangeSelectExpression>();
             const auto range = value.type->getFixedRange();
             const auto mask = svlens::indexMask(part.left(), range);
-            if (part.getSelectionKind() != RangeSelectionKind::Simple && mask.fixed)
-                signal->selectRows(range, widthOf(expr), mask, expr.type->getFixedRange().fullWidth(),
-                                   part.getSelectionKind() == RangeSelectionKind::IndexedDown);
-            else
+            const auto count = expr.type->getFixedRange().fullWidth();
+            const bool down = part.getSelectionKind() == RangeSelectionKind::IndexedDown;
+            if (part.getSelectionKind() == RangeSelectionKind::Simple || !mask.fixed)
                 signal->exact = false;
+            else if (read && count > 1)
+                signal->readWindows(range, widthOf(expr), mask, count, down);
+            else
+                signal->selectRows(range, widthOf(expr), mask, count, down);
         } else {
             signal->exact = false;
         }
@@ -486,7 +534,7 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
     case EK::MemberAccess:
     case EK::ElementSelect:
     case EK::RangeSelect:
-        if (auto signal = signalBits(expr)) {
+        if (auto signal = signalBits(expr, true)) {
             appendSignalReads(std::move(*signal), expr, reads);
         } else if (bool logic = false; modportValue(expr) || constantPart(expr)) {
             feedingBits(expr, {}, reads, logic);
@@ -686,7 +734,7 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
     case EK::MemberAccess:
     case EK::ElementSelect:
     case EK::RangeSelect:
-        if (auto signal = signalBits(expr)) {
+        if (auto signal = signalBits(expr, true)) {
             if (signal->exact)
                 signal->bits = intersect(shifted(want, signal->bits.lo), signal->bits);
             logic |= !signal->exact || signal->stride != 0;
@@ -1785,7 +1833,7 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         for (auto& read : reads)
             push(std::move(read), {via.output, false, false, {}, true});
     };
-    if (auto signal = signalBits(expr)) {
+    if (auto signal = signalBits(expr, true)) {
         signal->name = referenceName(expr);
         if (signal->exact)
             signal->bits = intersect(shifted(want, signal->bits.lo), signal->bits);

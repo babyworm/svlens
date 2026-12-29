@@ -44,6 +44,7 @@ from enable.check_labels import designs as enabled_stages
 from fsm_influence.check_fsm import cases as fsm_influence_cases
 from index_masks.check_masks import cases as masked_indices
 from index_padding.check_padding import cases as padded_writes
+from index_reads.check_reads import cases as indexed_reads
 from index_writes.check_writes import cases as indexed_writes
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
@@ -66,6 +67,7 @@ from tasks.rewrite.limits import cases as task_limits
 from bench.opentitan.csr_snapshot import check_snapshot
 from bench.opentitan.i2c_index.check_index import cases as i2c_indices
 from bench.opentitan.score_pins import measure
+from bench.opentitan.spi_filter import check_filter
 from bench.opentitan.word_index.check_words import cases as selected_words
 
 
@@ -585,8 +587,14 @@ endmodule""")
                                           ["top.words", "top.addr_q"])
 
     def test_register_readback_copies_shared_fields_before_private_writes(self):
-        widths = {"top." + name: n for name, n in (check_snapshot.SOURCES | check_snapshot.SINKS).items()}
-        for name, rtl, pins in check_snapshot.cases():
+        self.check_register_pins(check_snapshot)
+
+    def test_spi_filter_columns_follow_the_opcode_window(self):
+        self.check_register_pins(check_filter)
+
+    def check_register_pins(self, reference):
+        widths = {"top." + name: n for name, n in (reference.SOURCES | reference.SINKS).items()}
+        for name, rtl, pins in reference.cases():
             truth = {("top." + s, "top." + d): p for (s, d), p in pins.items()}
             for args in ((), ("--extended-checks",)):
                 with self.subTest(name=name, args=args):
@@ -648,6 +656,32 @@ endmodule"""
                         "addr": {(1, j, "control") for j in range(2)},
                         "payload": {(i, i % 2, "data") for i in range(4)},
                     })
+
+    def test_part_select_reads_follow_slang_mux_inputs_in_both_register_layouts(self):
+        for split in (False, True):
+            for name, rtl, pins in indexed_reads(split=split, view="slang"):
+                for args in ((), ("--extended-checks",)):
+                    with self.subTest(name=name, split=split, args=args):
+                        rows, net = self.run_case(rtl, *args)
+                        self.check_q_pins(net, pins)
+                        self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
+                                               and r["rule"] == "Ac_cdc01" and r["category"] == "VIOLATION"],
+                                              ["top." + src for src, lanes in pins.items() if lanes])
+
+    def test_part_select_reads_cannot_drop_inputs_on_a_partial_window(self):
+        for select in ("{addr[1],addr[0],1'b1} +: 2", "{addr[1],addr[0],1'b0} -: 2"):
+            rtl = f"""module top(input logic ca, cb, input logic [1:0] a, input logic [7:0] p, output logic [1:0] q);
+    logic [1:0] addr;
+    logic [7:0] payload;
+    always_ff @(posedge ca) begin addr <= a; payload <= p; end
+    always_ff @(posedge cb) q <= payload[{select}];
+endmodule"""
+            with self.subTest(select=select):
+                _, net = self.run_case(rtl, "--extended-checks")
+                self.check_q_pins(net, {
+                    "addr": {(i, j, "control") for i in range(2) for j in range(2)},
+                    "payload": {(i, j, "data") for i in range(8) for j in range(2)},
+                })
 
     def test_guarded_padding_keeps_prior_and_competing_controls(self):
         for name, rtl, pins in padded_writes():

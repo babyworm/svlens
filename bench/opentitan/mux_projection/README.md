@@ -110,3 +110,32 @@ are outside the comparison. This test cannot establish full-chip CDC
 accuracy, data-hold safety or the absence of false negatives. See the
 [small mux cases](../../cdc_structural/routes/mux/README.md) for
 independently checked positive and negative labels.
+
+## Fixed inventories for USB and SPI
+
+[slots.py](slots.py) generates the expected pairs before reading any
+reported edge. It uses the pinned Earlgrey checkout described above.
+Run it on one CDC HTML report. Pass the flattened netlist to check the
+entire inventory against the D, enable and asynchronous inputs.
+
+```sh
+python3 -B bench/opentitan/mux_projection/slots.py after/cdc_report.html \
+  --net build/ff-audit/net.json --strict
+```
+
+* USB has twelve endpoints. In `hw/ip/usbdev/rtl/usbdev.sv` lines 481–486,
+  endpoint i reads its own ready and pending bits. Exclude the twelve
+  self-holds because the graph omits self edges. This leaves twelve
+  same-slot ready-to-pending pairs and 264 absent pairs across slots.
+* SPI has sixteen opcode slots. The mapping in
+  `hw/ip/spi_device/rtl/spi_device.sv` lines 374–386 preserves slot
+  numbers. The decoder in `spi_cmdparse.sv` lines 157–170 uses slots
+  0 through 10, with 11 through 15 reserved for passthrough in
+  `spi_device_pkg.sv` lines 154–175. Check every slot against each
+  of three consumers, for 33 candidate pairs and 15 absent pairs.
+
+Missing and duplicate endpoint bindings invalidate the score. A missing
+edge counts as a miss for a positive label. An edge without a route
+counts as present but fails the separate trace requirement in strict
+mode. These are structural dependencies. Shared clock domains,
+declarations and conditional logic can all affect a CDC verdict.

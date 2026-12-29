@@ -3962,7 +3962,7 @@ using KnownRoutes = std::set<std::tuple<const FFNode*, const FFNode*, BitRoute>>
 void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordered_map<FFNode*, size_t>& incoming,
                      std::vector<FFEdge>& edges, const std::unordered_map<std::string, FFNode*>& outputs,
                      const LocalValues& locals, KnownRoutes& known, HierarchyWalk& walk,
-                     std::optional<BitRange> window = {}) {
+                     const std::vector<BitRange>& replaced, std::optional<BitRange> window = {}) {
     auto target = signalBits(*assign.target);
     const auto width = std::max(dest->bitSpan(), 1);
     const auto written = target ? shifted(target->bits, -startOf(*dest, target->bits.lo)) : BitRange{};
@@ -4034,7 +4034,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
                 });
                 if (resolved && !stopped && parts.size() > 1) {
                     for (const auto part : parts)
-                        traceAssignment(assign, dest, incoming, edges, outputs, locals, known, walk, part);
+                        traceAssignment(assign, dest, incoming, edges, outputs, locals, known, walk, replaced, part);
                     return;
                 }
             }
@@ -4133,7 +4133,15 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         feed.compacted = 0;
     }
     coalesce(feed, g_extended->paths);
-    auto eachWrite = [&](BitRange bits, bool aligned, auto&& emit) {
+    auto eachWrite = [&](BitRange bits, bool aligned, auto&& live) {
+        auto emit = [&](BitRange row) {
+            if (replaced.empty()) {
+                live(row, int64_t{0});
+                return;
+            }
+            for (auto part : without(row, replaced))
+                live(part, part.lo - row.lo);
+        };
         if (!byRow || bits.empty()) {
             emit(bits);
             return;
@@ -4149,26 +4157,43 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     };
     for (const auto& range : feed.undriven)
         if (const auto bits = intersect(range, slice); !bits.empty())
-            eachWrite(bits, false, [&](BitRange dst) { dest->outside_data.emplace_back(int(dst.lo), int(dst.hi)); });
+            eachWrite(bits, false,
+                      [&](BitRange dst, int64_t) { dest->outside_data.emplace_back(int(dst.lo), int(dst.hi)); });
     for (const auto& origin : feed.origins) {
         if (origin.inactive) {
             if (const auto it = incoming.find(origin.ff); it != incoming.end())
                 g_extended->masked.insert(it->second);
             continue;
         }
+        auto dst = intersect(origin.output, slice);
         if (origin.port) {
-            if (g_extended->summary)
-                g_extended->ports.at(origin.port).uses.push_back({origin.source, dest});
+            if (g_extended->summary) {
+                auto& uses = g_extended->ports.at(origin.port).uses;
+                if (replaced.empty())
+                    uses.push_back({origin.source, dest});
+                else
+                    eachWrite(dst, origin.positional, [&](BitRange out, int64_t offset) {
+                        auto bits = origin.source;
+                        if (origin.positional) {
+                            bits.lo += offset;
+                            bits.hi = bits.lo + out.hi - out.lo;
+                        }
+                        uses.push_back({bits, dest});
+                    });
+            }
             continue;
         }
         auto src = intersect(origin.source, {0, std::max(1, origin.ff->bitSpan())});
-        auto dst = intersect(origin.output, slice);
         auto routes = [&](auto&& record) {
             const bool aligned = origin.positional && src.hi - src.lo == dst.hi - dst.lo;
-            eachWrite(dst, aligned, [&](BitRange out) {
-                record(BitRoute{int(src.lo), int(src.hi), int(out.lo), int(out.hi), origin.control, aligned,
-                                origin.broadcast});
+            bool emitted = false;
+            eachWrite(dst, aligned, [&](BitRange out, int64_t offset) {
+                const auto lo = src.lo + (aligned ? offset : 0);
+                const auto hi = aligned ? lo + out.hi - out.lo : src.hi;
+                record(BitRoute{int(lo), int(hi), int(out.lo), int(out.hi), origin.control, aligned, origin.broadcast});
+                emitted = true;
             });
+            return emitted;
         };
         if (origin.ff == dest) {
             if (origin.control)
@@ -4198,13 +4223,15 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             g_extended->unmapped.insert(it->second);
             continue;
         }
-        routes([&](BitRoute route) {
+        const bool live = routes([&](BitRoute route) {
             const bool fresh = known.emplace(origin.ff, dest, route).second;
             if (auto* paths = g_extended->paths)
                 paths->record(edge, origin.path, origin.fork, route, fresh);
             if (fresh)
                 edge.bit_routes.push_back(route);
         });
+        if (!live)
+            g_extended->masked.insert(it->second);
     }
 }
 
@@ -4562,6 +4589,34 @@ static void markPrimitiveSources(const slang::ast::PrimitiveInstanceSymbol& inst
             markPinSources(*pin, output_map);
 }
 
+// Nonblocking writes only compete at the capture edge. Later conditional
+// writes can be skipped, and a blocking read must still see the old Q.
+std::vector<BitRange> replacedColumns(const AssignInfo& write, const FFNode& ff, std::span<const AssignInfo> later) {
+    auto direct = [](const AssignInfo& w) {
+        return w.assignment && w.assignment->isNonBlocking() && !w.assignment->isLValueArg() &&
+               !w.assignment->isCompound() && !w.assignment->timingControl && !w.in_loop &&
+               w.target == &w.assignment->left();
+    };
+    if (later.empty() || later.size() > kMaxIndexedRows || !direct(write))
+        return {};
+    const auto* symbol = writtenVariable(*write.target);
+    // Only apply variable offsets to a whole packed register. Split
+    // writers may number both D ranges starting at local bit zero.
+    if (!symbol || symbol != ff.variable || !symbol->getType().isIntegral() ||
+        widthOf(&symbol->getType()) != ff.bitSpan())
+        return {};
+    std::vector<BitRange> columns;
+    for (const auto& next : later) {
+        if (!direct(next) || !next.guards.empty() || !next.path.empty() || !next.jumps.empty() ||
+            writtenVariable(*next.target) != symbol)
+            continue;
+        const auto fixed = signalBits(*next.target);
+        if (fixed && fixed->symbol == symbol && !fixed->uncertainSelection())
+            columns.push_back(fixed->bits);
+    }
+    return merged(std::move(columns));
+}
+
 // The module body and generate scopes use the same rules for indexed
 // destinations and for controls shared with the data being written.
 static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, const slang::ast::Scope& scope,
@@ -4595,6 +4650,15 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
     std::unordered_map<FFNode*, std::unordered_map<FFNode*, size_t>> incoming;
     KnownRoutes known;
     auto connect = [&](const AssignInfo& assign, FFNode* dest, const LocalValues& localValues) {
+        const auto later = std::span(assignments).subspan(&assign - assignments.data() + 1);
+        const auto replaced = replacedColumns(assign, *dest, later);
+        if (!replaced.empty()) {
+            if (const auto place = signalBits(*assign.target); place && place->symbol == dest->variable) {
+                const auto end = place->bits.hi + place->rowOffset(place->count - 1);
+                if (std::ranges::any_of(replaced, [&](auto r) { return r.lo <= place->bits.lo && r.hi >= end; }))
+                    return;
+            }
+        }
         auto value = connectionReads(assign, localValues);
         const auto dataCount = value.data.size();
         if (!localValues.empty())
@@ -4640,7 +4704,7 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         }
         if (g_extended && g_instance_frame) {
             HierarchyWalk walk(output_map, g_extended->memo, *g_instance_facts);
-            traceAssignment(assign, dest, sources, edges, output_map, localValues, known, walk);
+            traceAssignment(assign, dest, sources, edges, output_map, localValues, known, walk, replaced);
         }
     };
     for (auto& assign : assignments) {

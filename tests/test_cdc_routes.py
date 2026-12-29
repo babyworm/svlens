@@ -585,14 +585,39 @@ endmodule""")
     def test_masked_indexed_writes_match_mapped_pins(self):
         for split in (False, True):
             for name, rtl, pins in indexed_writes(split=split, view="mapped"):
-                if name in ("last_zero", "trailing_clear"):
-                    continue
                 with self.subTest(name=name, split=split):
                     rows, net = self.run_case(rtl)
                     self.check_q_pins(net, pins)
                     self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
                                            and r["rule"] == "Ac_cdc01" and r["category"] != "INFO"],
                                           ["top." + src for src, lanes in pins.items() if lanes])
+
+    def test_only_a_later_fixed_write_can_remove_a_scheduled_column(self):
+        for guard in ("", "if (enable) "):
+            for bounds, index in (("3:0", 1), ("0:3", 2)):
+                for lhs in ("q[(addr & 2'b10) +: 2]", "q"):
+                    fixed = lhs == "q"
+                    count = 4 if fixed else 2
+                    rtl = f"""module top(input logic ca, cb, e, x, input logic [1:0] a, input logic [3:0] d,
+           output logic [{bounds}] q);
+    logic [1:0] addr;
+    logic [3:0] payload;
+    logic enable, final_bit;
+    always_ff @(posedge ca) begin addr <= a; payload <= d; enable <= e; final_bit <= x; end
+    always_ff @(posedge cb) begin
+        {lhs} <= payload[{count - 1}:0];
+        {guard}q[{index}] <= final_bit;
+    end
+endmodule"""
+                    with self.subTest(guard=guard, bounds=bounds, lhs=lhs):
+                        columns = set(range(4)) if guard else {0, 2, 3}
+                        _, net = self.run_case(rtl, "--extended-checks")
+                        self.check_q_pins(net, {
+                            "addr": set() if fixed else {(1, j, "control") for j in columns},
+                            "payload": {(j % count, j, "data") for j in columns},
+                            "final_bit": {(0, 1, "data")},
+                            "enable": {(0, 1, "control")} if guard else set(),
+                        })
 
     def test_part_select_reads_keep_columns_in_both_declaration_orders(self):
         for bounds in ("3:0", "0:3"):

@@ -1078,7 +1078,7 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
         return {};
     // A packed shift can span several synchronizer stages. Keep those
     // copies together unless there is a capture condition inside the loop.
-    if (capture ? step == write.path.begin() : step + 1 != write.path.end())
+    if (capture && step == write.path.begin())
         return {};
     const auto* loop = step->statement->as_if<ForLoopStatement>();
     if (!loop || loop->loopVars.size() != 1 || !loop->initializers.empty() || !loop->stopExpr ||
@@ -1090,9 +1090,11 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
     if (!var->getInitializer())
         return {};
     auto indices = indicesOf(*write.target);
+    const auto targetIndices = indices.size();
+    const bool outerGuard = !capture && step + 1 != write.path.end();
     // Keep priority grants of a packed request together. The memory
     // write check removes read-only rows using their shared write bit.
-    if (indices.empty() && (capture || widthOf(*write.target) != 1))
+    if (indices.empty() && (capture || outerGuard || widthOf(*write.target) != 1))
         return {};
 
     // Header evaluation is valid only if the body leaves the counter alone.
@@ -1137,6 +1139,7 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
     eval.createLocal(var, std::move(init));
     constexpr size_t maxBindings = 4096;
     LoopPasses passes;
+    size_t rows = 0;
     for (;;) {
         const auto more = loop->stopExpr->eval(eval);
         if (!more)
@@ -1146,16 +1149,30 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
         if (!more.isTrue() || passes.size() == kMaxIndexedRows || indices.size() > maxBindings / (passes.size() + 1))
             return {};
         auto& pass = passes.emplace_back();
-        for (const auto* expr : indices) {
+        size_t dynamic = 0;
+        for (size_t i = 0; i < indices.size(); ++i) {
+            const auto* expr = indices[i];
             const auto number = expr->eval(eval);
             const auto index = number.isInteger() ? number.integer().as<int32_t>() : std::nullopt;
-            if (!index)
-                return {};
+            if (!index) {
+                // word[slot][8*i +: 8] has a fixed column in each pass even
+                // when slot is a signal. Keep that index as a live control.
+                if (capture || i >= targetIndices)
+                    return {};
+                ++dynamic;
+                continue;
+            }
             pass.emplace_back(expr, *index);
         }
+        if ((outerGuard || dynamic) && dynamic == targetIndices)
+            return {};
         const FixedIndices scope(pass);
         const auto target = signalBits(*write.target);
-        if (!target || target->uncertainSelection() || !loop->steps.front()->eval(eval))
+        if (!target || !target->exact || (target->stride && capture) || !loop->steps.front()->eval(eval))
+            return {};
+        // addDriver creates one driver with its own bindings for each row.
+        rows += target->count;
+        if (indices.size() > maxBindings / rows)
             return {};
     }
     return passes;

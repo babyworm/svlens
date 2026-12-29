@@ -62,6 +62,7 @@ from tasks.rewrite.check_labels import cases as task_updates
 from tasks.rewrite.limits import cases as task_limits
 
 from bench.opentitan.i2c_index.check_index import cases as i2c_indices
+from bench.opentitan.word_index.check_words import cases as selected_words
 
 
 class RouteEvidence(unittest.TestCase):
@@ -546,6 +547,69 @@ endmodule""")
                         self.assertIn(start, offsets, src)
                         self.assertEqual(end, start + 1, src)
                 self.assertCountEqual(found, [s for s, (_, offsets) in labels.items() if offsets])
+
+    def check_q_pins(self, net, expected):
+        actual = {src: set() for src in expected}
+        for (a, b, flags, *path), ref in zip(net["edges"], net["edge_bits"], strict=True):
+            source = net["nodes"][a]["name"].removeprefix("top.")
+            self.assertIn(source, expected)
+            self.assertEqual(net["nodes"][b]["name"], "top.q")
+            self.assertFalse(flags & 64)
+            self.assertTrue(path)
+            self.assertEqual(self.path_names(net, path[0])[-1], "top.q")
+            item = net["bit_maps"][ref]
+            lanes = [item[k] for k in ("primary", "alternate") if k in item] + item.get("more", [])
+            self.assertEqual(len(lanes), item["count"])
+            for lane in lanes:
+                left, right = range(*lane["source"]), range(*lane["dest"])
+                role = "control" if lane["kind"] == "control" else "data"
+                if lane["kind"] == "aligned" or lane.get("aligned"):
+                    actual[source].update((i, j, role) for i, j in zip(left, right, strict=True))
+                else:
+                    actual[source].update((i, j, role) for i in left for j in right)
+        self.assertEqual(actual, expected)
+
+    def test_byte_loop_keeps_the_selected_payload_and_mask_bits(self):
+        for name, rtl, pins in selected_words():
+            if name.startswith(("flags_", "lookup_")):
+                continue
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    self.check_q_pins(net, pins)
+                    # The read_guard data pin is present even when both Boolean
+                    # enables cannot be true in the same settled evaluation.
+                    warnings = [r for r in rows if r["rule"] == "Ac_cdc01"
+                                and r["dest"] == "top.q" and r["category"] != "INFO"]
+                    self.assertCountEqual([r["source"] for r in warnings], ["top." + src for src in pins])
+                    for row in warnings:
+                        check = row.get("hold_check") or {}
+                        self.assertEqual(bool(check.get("settled_data_independent")), name == "read_guard")
+                        if name == "read_guard":
+                            self.assertEqual(check["status"], "unproven")
+
+    def test_byte_loop_row_budget_never_installs_a_prefix(self):
+        # Two write indices and one read index per driver. 85*16*3 fits
+        # in 4096 bindings. One more row requires the whole dependency.
+        for n in (85, 86):
+            rtl = f"""module top(input logic ca, cb, input logic [6:0] sel, input logic [15:0] din, output logic q);
+    logic [6:0] slot;
+    logic [15:0] data;
+    logic [{n-1}:0][15:0] word;
+    always_ff @(posedge ca) begin slot<=sel; data<=din; end
+    always_comb begin
+        word='0;
+        for(int i=0; i<16; i++) word[slot][i]=data[i];
+    end
+    always_ff @(posedge cb) q<=word[0][0];
+endmodule
+"""
+            with self.subTest(rows=n):
+                _, net = self.run_case(rtl)
+                self.check_q_pins(net, {
+                    "data": {(i, 0, "data") for i in range(1 if n == 85 else 16)},
+                    "slot": {(i, 0, "control") for i in range(7)},
+                })
 
     def test_counted_loop_keeps_the_last_pass_or_falls_back_in_full(self):
         # Opposite packed directions and descending iteration. At 257

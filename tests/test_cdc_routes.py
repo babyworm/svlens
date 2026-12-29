@@ -14,6 +14,7 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
 sys.path.insert(0, str(CASES.parent))
+sys.path.insert(0, str(CASES.parents[2]))
 from bit_maps.check_maps import RTL as mapped_rtl
 from bit_maps.check_maps import pins as mapped_pins
 from bit_maps.check_maps import with_wires
@@ -33,6 +34,7 @@ from check_sampled_select import cases as sampled_selects
 from check_sign import extensions
 from check_stages import stages
 from check_wide import designs
+from comb_order.check_order import cases as ordered_reads
 from cone.check_cone import cases as cone_cases
 from cone.check_windows import cases as window_cases
 from control_cover.check_cover import cases as control_selectors
@@ -58,6 +60,8 @@ from syndrome.check_syndrome import pressure as syndrome_pressure
 from tasks.bounded.check_labels import cases as bounded_tasks
 from tasks.rewrite.check_labels import cases as task_updates
 from tasks.rewrite.limits import cases as task_limits
+
+from bench.opentitan.i2c_index.check_index import cases as i2c_indices
 
 
 class RouteEvidence(unittest.TestCase):
@@ -96,14 +100,14 @@ class RouteEvidence(unittest.TestCase):
                             actual.extend((a, b, role) for a in src for b in dst)
                     self.assertCountEqual(actual, expected, name)
 
-    def test_additional_mapping_steps_are_local_to_their_own_ff_pair(self):
-        def names(net, ref):
-            if ref > 0:
-                return [net["steps"][ref - 1]["name"]]
-            self.assertLess(ref, 0)
-            i = (-ref - 1) * 2
-            return names(net, net["joins"][i]) + names(net, net["joins"][i + 1])
+    def path_names(self, net, ref):
+        if ref > 0:
+            return [net["steps"][ref - 1]["name"]]
+        self.assertLess(ref, 0)
+        i = (-ref - 1) * 2
+        return self.path_names(net, net["joins"][i]) + self.path_names(net, net["joins"][i + 1])
 
+    def test_additional_mapping_steps_are_local_to_their_own_ff_pair(self):
         for args in ((), ("--extended-checks",)):
             with self.subTest(args=args):
                 for rtl in (with_wires(), mapped_rtl):
@@ -118,7 +122,7 @@ class RouteEvidence(unittest.TestCase):
                             refs = [refs] * len(extra)
                         for path, lane in zip(refs, extra, strict=True):
                             self.assertTrue(path)
-                            steps = names(net, path)
+                            steps = self.path_names(net, path)
                             self.assertEqual(steps[-1], dest)
                             if rtl == mapped_rtl:
                                 self.assertEqual(steps, [dest])
@@ -129,6 +133,54 @@ class RouteEvidence(unittest.TestCase):
                                 self.assertEqual(steps, ["top.choose_7", dest])
                             counts += 1
                     self.assertEqual(counts, 24)
+
+    def test_blocking_read_uses_the_value_visible_at_that_statement(self):
+        for name, rtl, pins in ordered_reads():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    actual = {dest: set() for dest in pins}
+                    for a, b, flags, *path in net["edges"]:
+                        source = net["nodes"][a]["name"].removeprefix("top.")
+                        dest = net["nodes"][b]["name"].removeprefix("top.")
+                        self.assertFalse(flags & 64)
+                        self.assertTrue(path)
+                        actual[dest].add(source)
+                    self.assertEqual(actual["snap_q"], pins["snap_q"])
+                    warnings = [(r["source"][4:], r["dest"][4:]) for r in rows
+                                if r["rule"] == "Ac_cdc01" and r["category"] != "INFO"]
+                    self.assertCountEqual(warnings, [(src, dst) for dst, sources in pins.items() for src in sources])
+
+    def test_i2c_interrupt_only_reads_the_current_case_arm(self):
+        for name, rtl, pins in i2c_indices():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    actual = {key: set() for key in pins}
+                    for (a, b, flags, *path), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                        key = tuple(net["nodes"][i]["name"].removeprefix("top.") for i in (a, b))
+                        if key not in pins:
+                            continue
+                        item = net["bit_maps"][ref]
+                        self.assertEqual(item["count"], 1)
+                        self.assertFalse(flags & 64)
+                        actual[key].update(range(*item["primary"]["source"]))
+                        if key[1] != "acq_q":
+                            self.assertEqual(flags & 48, 16)
+                            steps = self.path_names(net, path[0])
+                            self.assertEqual(steps[-1], "top." + key[1])
+                            if name != "direct" or key[1] != "intr_q":
+                                self.assertIn("top.sda_temp", steps)
+                    self.assertEqual(actual, pins)
+                    warnings = [r["source"] for r in rows if r["rule"] == "Ac_cdc01"
+                                and r["dest"] == "top.mio_oe_retreg_q" and r["category"] != "INFO"]
+                    self.assertCountEqual(warnings, ["top.state_q"] + [
+                        "top." + src for (src, dest), bits in pins.items() if dest == "mio_oe_retreg_q" and bits
+                    ])
+                    if args:
+                        ports = {r["source"] for r in rows if r["rule"] == "Port_input" and r["dest"] == "top.intr_q"}
+                        self.assertIn("top.fmt_byte_i[7:0]", ports)
+                        self.assertNotIn("top.tx_fifo_rdata_i[7:0]", ports)
 
     def test_case_selectors_keep_only_the_synthesized_control_pins(self):
         for name, rtl, expected in case_fields():

@@ -44,6 +44,7 @@
 #include <memory>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <tuple>
 #include <unordered_set>
@@ -922,10 +923,18 @@ struct DriverInventory {
     std::unordered_map<const slang::ast::ValueSymbol*, std::vector<Driver>> written; // Driver::writer is set
 };
 
+// A read inside always_comb can see a different value from an output
+// read after the block. Keep the intervening signal in the path.
+struct ReachingStores {
+    const slang::ast::Statement* block;
+    std::vector<const slang::ast::Expression*> values;
+};
+
 // Facts about one instance that do not depend on its hierarchical path.
 struct InstanceFacts {
     const slang::ast::InstanceSymbol* inst = nullptr;
     DriverInventory* inventory = nullptr;
+    std::map<std::pair<const slang::ast::Expression*, const slang::ast::ValueSymbol*>, ReachingStores> local_reads;
     // A bidirectional or opaque terminal can drive an alias or expose a stage.
     std::unordered_set<const slang::ast::ValueSymbol*> opaque;
     std::unordered_map<const slang::ast::ValueSymbol*, std::vector<BitRange>> aliased_bits;
@@ -1162,6 +1171,71 @@ bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& fact
     return !passes.empty();
 }
 
+// Keep only stores that can reach this read in the current execution.
+// Without a complete earlier store a latch could still supply the value.
+void recordLocalReads(const slang::ast::Statement& block, const std::vector<AssignInfo>& writes, InstanceFacts& facts) {
+    using namespace slang::ast;
+    std::unordered_map<const ValueSymbol*, std::vector<const AssignInfo*>> stores;
+    for (const auto& write : writes)
+        if (const auto* symbol = writtenVariable(*write.target))
+            stores[symbol].push_back(&write);
+    std::erase_if(stores, [](const auto& entry) {
+        if (entry.second.size() < 2)
+            return true;
+        return std::ranges::any_of(entry.second, [&](const AssignInfo* w) {
+            const auto& assignment = *w->assignment;
+            return w->in_loop || !w->jumps.empty() || assignment.isNonBlocking() || assignment.isCompound() ||
+                   assignment.isLValueArg() || namedSignal(assignment.left()) != entry.first;
+        });
+    });
+    if (stores.empty())
+        return;
+    std::unordered_set<const Statement*> entered;
+    // Bound the total number of candidate stores inspected per block.
+    size_t remaining = 32768;
+    auto remember = [&](const BlockRead& at, const AssignInfo& before) {
+        for (const auto* expr : at.expressions) {
+            std::vector<SignalBits> reads;
+            collectReads(*expr, reads);
+            for (const auto& read : reads) {
+                const auto found = stores.find(read.symbol);
+                if (found == stores.end() || facts.local_reads.contains({expr, read.symbol}))
+                    continue;
+                const auto& candidates = found->second;
+                if (candidates.size() > remaining) {
+                    remaining = 0;
+                    return;
+                }
+                remaining -= candidates.size();
+                ReachingStores live{&block, {}};
+                for (const auto* prior : std::views::reverse(candidates)) {
+                    if (prior >= &before)
+                        continue;
+                    const auto reach = reaches(*prior, at);
+                    if (reach == Reach::None)
+                        continue;
+                    live.values.push_back(&prior->assignment->right());
+                    if (reach == Reach::All) {
+                        if (live.values.size() < candidates.size())
+                            facts.local_reads.emplace(std::pair{expr, read.symbol}, std::move(live));
+                        break;
+                    }
+                }
+            }
+        }
+    };
+    for (const auto& write : writes) {
+        if (!remaining)
+            break;
+        // A guard runs once, before any write inside the selected branch.
+        for (size_t i = 0; i < write.path.size(); ++i)
+            if (entered.insert(write.path[i].statement).second && !write.in_loop)
+                remember(conditionsOf(write, i), write);
+        if (!write.in_loop && !write.assignment->isLValueArg())
+            remember(readBy(write), write);
+    }
+}
+
 // The combinational drivers and child output connections of `scope` and
 // the generate blocks inside it.
 void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_path, InstanceFacts& facts) {
@@ -1263,6 +1337,8 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
             if (combinational) {
                 std::vector<AssignInfo> writes;
                 collectAssignments(body, writes);
+                if (block.procedureKind == PK::AlwaysComb && writes.size() > 1)
+                    recordLocalReads(body, writes, facts);
                 const AssignInfo* last = nullptr;
                 for (const auto& write : writes) {
                     // One driver per assignment; a task output has one per value it can take.
@@ -3138,6 +3214,7 @@ private:
         std::string_view transfer;
         bool variable_target = false;
         bool local_read = false;
+        const ReachingStores* stores = nullptr;
     };
 
     // A signal being resolved: what it found so far and what is left.
@@ -3161,14 +3238,14 @@ private:
         while (!todo.empty()) {
             const auto here = std::move(todo.back());
             todo.pop_back();
-            auto key = keyOf(*here.frame, here.signal);
+            auto key = keyOf(here);
             key += here.via.inactive ? '0' : '1';
             if (!visited.insert(std::move(key)).second)
                 continue;
             if (visited.size() > limit)
                 return false;
             Task task;
-            expand(*here.frame, here.signal, task);
+            expand(*here.frame, here.signal, task, here.stores);
             for (const auto& origin : task.feed.origins)
                 if (origin.ff)
                     found(origin, here.via.inactive);
@@ -3180,8 +3257,13 @@ private:
         return true;
     }
 
-    static std::string keyOf(const InstanceFrame& frame, const SignalBits& signal) {
-        std::string key = frame.path;
+    static std::string keyOf(const Pending& pending) {
+        const auto& signal = pending.signal;
+        std::string key = pending.frame->path;
+        if (pending.stores) {
+            key += '\n';
+            key += std::to_string(reinterpret_cast<std::uintptr_t>(pending.stores));
+        }
         key += '\n';
         if (!signal.symbol)
             key += '@';
@@ -3277,7 +3359,7 @@ private:
     // resolution, a loop back to a signal still being resolved, or a new
     // task on the stack.
     void visit(const Pending& pending, Feed& into, size_t& into_low, Stack& stack) {
-        auto key = keyOf(*pending.frame, pending.signal);
+        auto key = keyOf(pending);
         // A reduction consumes the selected bits together. Preserve each
         // source lane and role, but avoid charging it once per intermediate
         // result. Positional readers of the same net need a separate entry.
@@ -3309,7 +3391,7 @@ private:
         task.index = memo_[key].index = ++expansions_;
         task.loop = loop_.size();
         task.key = std::move(key);
-        expand(*pending.frame, pending.signal, task);
+        expand(*pending.frame, pending.signal, task, pending.stores);
         if (fold) {
             for (auto& step : task.pending) {
                 step.via.output = bits;
@@ -3335,7 +3417,8 @@ private:
     }
 
     // The flop `signal` is, or the signals feeding it.
-    void expand(const InstanceFrame& frame, const SignalBits& signal, Task& task) {
+    void expand(const InstanceFrame& frame, const SignalBits& signal, Task& task,
+                const ReachingStores* stores = nullptr) {
         if (!signal.symbol) {
             if (const auto* owner = signal.external ? frameOf(ownerOf(*signal.external), frames()) : nullptr)
                 expand(*owner, {signal.external, {}, signal.bits}, task);
@@ -3465,8 +3548,11 @@ private:
         // assigns and combinational writes.
         if (drivers != facts.drivers.end()) {
             auto active = driversOf(drivers->second, facts.driver_index.at(&symbol), bits);
-            std::erase_if(active,
-                          [&](const Driver* d) { return d->both_ways && !drives(facts_, *d->child, *d->port); });
+            std::erase_if(active, [&](const Driver* d) {
+                if (stores && d->block == stores->block)
+                    return std::ranges::find(stores->values, d->value) == stores->values.end();
+                return d->both_ways && !drives(facts_, *d->child, *d->port);
+            });
             // Even a constant driver can contend with a scalar alias without
             // leaving a second FF origin. Check only drivers of the bits read.
             if (tracing() && active.size() > 1)
@@ -3545,6 +3631,13 @@ private:
                     }
                     continue;
                 }
+                const auto reaching = [&](const slang::ast::Expression* expression,
+                                          const SignalBits& read) -> const ReachingStores* {
+                    if (!driver->block || facts.local_reads.empty() || &from != &frame)
+                        return nullptr;
+                    auto it = facts.local_reads.find({expression, read.symbol});
+                    return it == facts.local_reads.end() ? nullptr : &it->second;
+                };
                 if (tracing()) {
                     const bool disabled = write_ && write_->excluded(from, *driver, drivers->second);
                     auto* expression = value;
@@ -3554,8 +3647,9 @@ private:
                                         : expression == driver->target_expr ? "index"
                                                                             : "if";
                         const bool local = driver->block && read.symbol == &symbol && &from == &frame;
+                        const auto* prior = reaching(expression, read);
                         task.pending.push_back({&from, std::move(read), logic, via, expression->sourceRange.start(), op,
-                                                driver->target_expr != nullptr, local});
+                                                driver->target_expr != nullptr, local, prior});
                     };
                     const auto target = intersect(bits, driver->target);
                     const auto* selected = write_ && from.path == write_->root.path && !driver->block && !driver->logic
@@ -3591,13 +3685,24 @@ private:
                     continue;
                 }
                 std::vector<SignalBits> reads;
+                auto enqueue = [&](const slang::ast::Expression* expression) {
+                    for (auto& read : reads) {
+                        const auto* prior = reaching(expression, read);
+                        task.pending.push_back(
+                            Pending{.frame = &from, .signal = std::move(read), .logic = logic, .stores = prior});
+                    }
+                    reads.clear();
+                };
                 feedingBits(*value, value_bits, reads, logic);
-                if (driver->target_expr)
+                enqueue(value);
+                if (driver->target_expr) {
                     collectIndexReads(*driver->target_expr, reads);
-                for (const auto* guard : driver->guards)
+                    enqueue(driver->target_expr);
+                }
+                for (const auto* guard : driver->guards) {
                     collectReads(*guard, reads);
-                for (auto& read : reads)
-                    task.pending.push_back(Pending{&from, std::move(read), logic});
+                    enqueue(guard);
+                }
             }
         }
         // A driver inside the module does not replace the parent, for an alias too is one.

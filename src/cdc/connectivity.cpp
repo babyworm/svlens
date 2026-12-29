@@ -27,6 +27,7 @@
 #include "slang/ast/types/Type.h"
 #include "slang/ast/types/NetType.h"
 #include "slang/ast/Expression.h"
+#include "slang/ast/EvalContext.h"
 #include "slang/ast/Statement.h"
 #include "slang/ast/ASTVisitor.h"
 #include "slang/util/SmallVector.h"
@@ -851,6 +852,7 @@ struct Driver {
     const slang::ast::Statement* choice = nullptr;
     const slang::ast::Statement* arm = nullptr;
     bool loop = false;
+    std::vector<FixedIndex> indices;
 };
 
 // A net's drivers by their lowest bit, and the highest bit any of them up to
@@ -1001,6 +1003,86 @@ private:
     bool delayed_;
 };
 
+// Keep a write to dst[i] paired with the reads for that same iteration.
+// Never install a prefix if the loop runs past the projection budget.
+bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& facts) {
+    using namespace slang::ast;
+    if (write.path.size() != 1 || !write.guards.empty() || !write.jumps.empty() ||
+        write.target != &write.assignment->left() || write.assignment->isLValueArg())
+        return false;
+    const auto* loop = write.path.front().statement->as_if<ForLoopStatement>();
+    if (!loop || loop->loopVars.size() != 1 || !loop->initializers.empty() || !loop->stopExpr ||
+        loop->steps.size() != 1)
+        return false;
+    const auto* var = loop->loopVars.front();
+    auto indices = indicesOf(*write.target);
+    if (!var->getInitializer() || indices.empty())
+        return false;
+
+    // Header evaluation is valid only if the body leaves the counter alone.
+    bool unsafe = false;
+    loop->body.visit(makeVisitor(
+        [&](auto& v, const AssignmentExpression& a) {
+            if (const auto* root = writtenVariable(a.left()); !root || root == var)
+                unsafe = true;
+            v.visitDefault(a);
+        },
+        [&](auto& v, const UnaryExpression& e) {
+            unsafe |= OpInfo::isLValue(e.op);
+            v.visitDefault(e);
+        },
+        [&](auto&, const CallExpression&) { unsafe = true; }));
+    if (unsafe)
+        return false;
+    source.value->visit(makeVisitor(
+        [&](auto& v, const ElementSelectExpression& e) {
+            if (!e.selector().getConstant())
+                indices.push_back(&e.selector());
+            v.visitDefault(e);
+        },
+        [&](auto& v, const RangeSelectExpression& e) {
+            for (const auto* bound : {&e.left(), &e.right()})
+                if (!bound->getConstant())
+                    indices.push_back(bound);
+            v.visitDefault(e);
+        }));
+    EvalContext eval(*var);
+    eval.pushEmptyFrame();
+    auto init = var->getInitializer()->eval(eval);
+    if (!init)
+        return false;
+    eval.createLocal(var, std::move(init));
+    constexpr size_t maxBindings = 4096;
+    std::vector<std::vector<FixedIndex>> passes;
+    for (;;) {
+        const auto more = loop->stopExpr->eval(eval);
+        if (!more)
+            return false;
+        if (more.isFalse())
+            break;
+        if (!more.isTrue() || passes.size() == kMaxIndexedRows || indices.size() > maxBindings / (passes.size() + 1))
+            return false;
+        auto& pass = passes.emplace_back();
+        for (const auto* expr : indices) {
+            const auto value = expr->eval(eval);
+            const auto index = value.isInteger() ? value.integer().as<int32_t>() : std::nullopt;
+            if (!index)
+                return false;
+            pass.emplace_back(expr, *index);
+        }
+        const FixedIndices scope(pass);
+        const auto target = signalBits(*write.target);
+        if (!target || target->uncertainSelection() || !loop->steps.front()->eval(eval))
+            return false;
+    }
+    for (auto& pass : passes) {
+        source.indices = std::move(pass);
+        const FixedIndices scope(source.indices);
+        addDriver(*write.target, 0, source, facts);
+    }
+    return !passes.empty();
+}
+
 // The combinational drivers and child output connections of `scope` and
 // the generate blocks inside it.
 void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_path, InstanceFacts& facts) {
@@ -1123,6 +1205,8 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                     }
                     source.logic = write.assignment->isCompound() || !source.guards.empty();
                     source.shared = block.procedureKind == PK::Always && !source.guards.empty();
+                    if (source.block && addLoopDrivers(write, source, facts))
+                        continue;
                     addDriver(write.assignment->left(), 0, source, facts);
                 }
             } else if (block.procedureKind == PK::AlwaysFF || block.procedureKind == PK::Always) {
@@ -3216,6 +3300,7 @@ private:
                     continue;
                 }
                 const auto& from = driver->writer ? *frameOf(driver->writer, frames()) : frame;
+                const FixedIndices scope(driver->indices);
                 // Another driver of some of the same bits makes a multiplexer.
                 bool logic = driver->logic || !driver->exact;
                 for (const auto* other : active)

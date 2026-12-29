@@ -18,6 +18,7 @@ from check_project import expected as projection_labels
 from check_readers import readers
 from check_stages import stages
 from check_wide import designs
+from cone.check_cone import cases as cone_cases
 from enable.check_labels import designs as enabled_stages
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
@@ -157,6 +158,39 @@ endmodule""")
     def test_mux_keeps_only_the_lanes_that_reach_the_capture(self):
         for name, rtl, labels in mux_cases():
             self.check_projection(name, rtl, labels, f"top.{name}.first_q")
+
+    def test_loop_indices_preserve_the_selected_endpoint(self):
+        for name, rtl, labels in cone_cases():
+            self.check_projection(name, rtl, labels, "top.first_q")
+
+    def test_counted_loop_keeps_the_last_pass_or_falls_back_in_full(self):
+        # Opposite packed directions and descending iteration. At 257
+        # passes even the first row must revert to the conservative cone.
+        for size in (2, 256, 257):
+            rtl = f"""module top(input logic ca, cb, d, e, output logic q);
+    logic a, b;
+    always_ff @(posedge ca) begin a <= d; b <= e; end
+    wire [{size-1}:0] src = {{{{{size-1}{{b}}}}, a}};
+    logic [0:{size-1}] dst;
+    always_comb for (int i = {size-1}; i >= 0; i--) dst[i] = src[i];
+    always_ff @(posedge cb) q <= dst[0];
+endmodule"""
+            with self.subTest(size=size):
+                rows, net = self.run_case(rtl)
+                sources = {net["nodes"][a]["name"] for a, *_ in net["edges"]}
+                self.assertEqual(sources, {"top.a", "top.b"} if size > 256 else {"top.a"})
+                self.assertIn("top.a", {r["source"] for r in rows if r["category"] == "VIOLATION"})
+
+    def test_runtime_loop_select_keeps_both_lanes_and_the_selector(self):
+        rtl = """module top(input logic ca, cb, d, e, sel, output logic q);
+    logic a, b, s;
+    always_ff @(posedge ca) begin a <= d; b <= e; s <= sel; end
+    wire [1:0] src = {b,a};
+    logic [1:0] dst;
+    always_comb for (int i = 0; i < 2; i++) dst[i] = src[i ^ s];
+    always_ff @(posedge cb) q <= dst[0];
+endmodule"""
+        self.check_projection("runtime", rtl, {"a": "data", "b": "data", "s": "control"}, "top.q")
 
     def test_dynamic_indices_do_not_mix_struct_members(self):
         for name, rtl, labels in page_cases():

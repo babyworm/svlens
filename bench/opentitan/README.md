@@ -5,6 +5,7 @@ queues](cdc_audit/README.md), [conditional holds after reset](cdc_audit/top-earl
 [46 focused hold cases](cdc_audit/top-earlgrey-window.md),
 [USB data-hold through power-on reset](hold_usb_clocks/README.md),
 [USB clock-valid and ASIC timing profiles](hold_usb_ast/README.md),
+[Arbiter and FIFO controls at the Q/D pins](arbiter_control/README.md),
 [FF path comparison with Yosys](mux_projection/README.md),
 [open output audit](conn_audit/README.md)
 and [external FIFO comparisons](../oss_fifo/README.md).

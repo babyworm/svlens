@@ -1,0 +1,13 @@
+name,updates,at00,at01,at10,at11,value0,value1,idx,en,prior,mapped_extra
+zero_match,"words = '0; words[idx] = {2'b00, value_q};",000000HL,00HL0000,000000HL,00HL0000,04,15,0145,-,-,-
+zero_flip,"words = '0; words[idx] = {2'b11, value_q};",000011HL,11HL0000,000011HL,11HL0000,04,15,01234567,-,-,-
+one_match,"words = '1; words[idx] = {2'b11, value_q};",111111HL,11HL1111,111111HL,11HL1111,04,15,0145,-,-,-
+one_partial,"words = '1; words[idx] = {1'b1, value_q, 1'b0};",11111HL0,1HL01111,11111HL0,1HL01111,15,26,012456,-,-,-
+mixed_rows,"words = 8'b1000_0100; words[idx] = {2'b10, value_q};",100010HL,10HL0100,100010HL,10HL0100,04,15,012345,-,-,-
+guard,"words = '0; if (en) words[idx] = {2'b00, value_q};",00000000,00000000,000000HL,00HL0000,04,15,0145,0145,-,-
+guarded_default,"words = '0; if (en) words = '1; words[idx] = {2'b00, value_q};",000000HL,00HL0000,111100HL,00HL1111,04,15,01234567,01234567,-,-
+prior_bit,"words = '0; words[0][2] = prior; words[idx] = {2'b00, value_q};",000000HL,00HL0P00,000000HL,00HL0P00,04,15,01245,-,2,-
+last_bit,"words = '0; words[idx] = {2'b11, value_q}; words[1][2] = prior;",0P0011HL,1PHL0000,0P0011HL,1PHL0000,04,15,0123457,-,6,-
+last_word,"words = '0; words[idx] = {2'b00, value_q}; words[0] = {4{prior}};",0000PPPP,00HLPPPP,0000PPPP,00HLPPPP,4,5,45,-,0123,-
+overwrite,"words = '0; words[idx] = {2'b11, prior, prior}; words[idx] = {2'b00, value_q};",000000HL,00HL0000,000000HL,00HL0000,04,15,0145,-,-,idx=2367 prior=0145
+twice_control,"words = '0; words[idx] = {2'b11, prior, prior}; if (en) words[idx] = {2'b00, value_q};",000011PP,11PP0000,000000HL,00HL0000,04,15,01234567,01234567,0145,-

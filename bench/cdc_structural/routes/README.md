@@ -22,6 +22,9 @@ The [masked register writes](index_writes/README.md) check all prior word
 values against per-address capture tables. They distinguish mapped pins,
 inputs that can change a capture, and feedback that retains old bits.
 
+The [padded word writes](index_padding/README.md) check which columns an
+index or enable can change after a default, partial or repeated assignment.
+
 The [case selector fields](case_fields/README.md) compare the bits used by
 synthesized comparisons with the inputs that can change the RTL output.
 They include first-match priority, ascending ranges and Z wildcards.

@@ -1702,9 +1702,13 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         routeReads(value, want, via, push);
         auto width = widthOf(value);
         if (want.hi > width && width && value.type->isSigned()) {
-            if (via.positional)
+            if (via.positional) {
                 via.output.lo += std::max<int64_t>(0, width - want.lo);
-            via.positional = false;
+                // Only the sign bit feeds the padding. A slice of that
+                // padding can select one copy or a repeated range.
+                via.positional = via.output.hi == via.output.lo + 1;
+                via.broadcast = !via.positional && !via.control && !via.logic;
+            }
             routeReads(value, {width - 1, width}, via, push);
         }
         return;

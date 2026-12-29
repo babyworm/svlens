@@ -24,6 +24,7 @@ from check_project import (
 from check_project import expected as projection_labels
 from check_readers import readers
 from check_sampled_select import cases as sampled_selects
+from check_sign import extensions
 from check_stages import stages
 from check_wide import designs
 from cone.check_cone import cases as cone_cases
@@ -58,6 +59,25 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_selected_extension_is_a_copy_or_a_replication_of_the_sign_bit(self):
+        for key, rtl, signed in extensions():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(key=key, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    expected = {"top.lo": ("aligned", [0, 1], [0, 1])}
+                    if signed:
+                        expected.update({"top.hi": ("aligned", [2, 3], [0, 1]),
+                                         "top.pad": ("broadcast", [2, 3], [0, 3])})
+                    self.assertCountEqual([(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"],
+                                          [("top.word", dst) for dst in expected])
+                    for (src, dst, flags, *_), index in zip(net["edges"], net["edge_bits"], strict=True):
+                        self.assertEqual(net["nodes"][src]["name"], "top.word")
+                        self.assertFalse(flags & 64)
+                        kind, bits, out = expected.pop(net["nodes"][dst]["name"])
+                        self.assertEqual(net["bit_maps"][index], {"count": 1, "primary": {
+                            "source": bits, "dest": out, "kind": kind}})
+                    self.assertFalse(expected)
 
     def test_enabled_second_stage_recognizes_only_value_preserving_self_reads(self):
         for name, rtl, role in enabled_stages():

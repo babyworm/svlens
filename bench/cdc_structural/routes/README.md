@@ -209,3 +209,14 @@ in each order. The chosen lane examples and the FF edge flags should
 be identical despite the route limit. For two reports from unchanged
 RTL, the [repeatability checker](../repeat/README.md) also compares the
 ordered intermediate steps, including their RTL locations.
+
+## Sign extension
+
+Run `python3 -B bench/cdc_structural/routes/check_sign.py` with Yosys on
+PATH. Eight designs use both declaration directions for a three-bit FF.
+They widen a signed or unsigned value, including explicit signedness
+changes. Of 24 candidate pairs, 16 reach a receiver and eight end in
+constant padding. The sign bit alone feeds the high selections. A single
+selected copy is aligned and a three-bit selection is a broadcast. The
+low bit always feeds a separate receiver. The script checks D and clock
+pins before optimization independently of the svlens graph.

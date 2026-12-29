@@ -481,6 +481,11 @@ shown in the graph. Possible writes include reset branches. Use **Events**
 to inspect the recorded counterexample. The highlighted lines reflect your
 selection and do not establish which branches executed.
 
+When a source column is available, the viewer marks the token at that
+UTF-8 byte position. Each excerpt scrolls independently to show the mark,
+including on long lines with tabs. A location without a usable column
+highlights the line only.
+
 In connectivity reports, compare the source and destination bindings or
 two overlapping drivers. For an open port, **Instance** shows the parent
 instantiation when available. **Declaration** shows the port definition.

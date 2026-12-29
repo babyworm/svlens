@@ -369,12 +369,15 @@ class NetworkExplorer(unittest.TestCase):
         self.inspector.locator('[data-site="18"]', has_text="Instance").click()
         panel = self.inspector.locator(".nx-code")
         expect(panel.locator('[aria-current=true]')).to_contain_text(".status()")
+        expect(panel.locator("mark")).to_have_text("u_block")
         expect(panel.locator("select")).not_to_contain_text("Binding")
         panel.locator("select").select_option(index=1)
         expect(panel.locator('[aria-current=true]')).to_contain_text("module pin_wrapper")
+        expect(panel.locator("mark")).to_have_text("status")
         self.signal(top + ".u_block.data")
         self.inspector.locator('[data-site="18"]', has_text="Binding").click()
         expect(panel.locator('[aria-current=true]')).to_contain_text(".data(partial)")
+        expect(panel.locator("mark")).to_have_text("partial")
 
     def test_open_pin_syntax_jumps_to_the_parent_connection(self):
         path = BENCH.parent / "conn_open/pins.sv"
@@ -904,6 +907,30 @@ clock -name aclk -domain D -period 10
         self.inspector.locator("#nx-path-tab").click()
         expect(self.inspector).to_contain_text("settled D")
         expect(self.inspector).to_contain_text("glitch")
+
+    def test_rtl_byte_column_selects_the_exact_use_and_scrolls_only_the_excerpt(self):
+        # The read follows wide characters, a tab and an earlier write to the same variable.
+        pad = "/* " + "이전 값 🌑 " * 22 + "*/\t"
+        rtl = undriven().rtl.replace("q <= v[1]", pad + "q <= v[1]")
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        row, = report["crossings"]
+        self.finding("Setup_task", row["id"])
+        line = rtl.splitlines()[row["dest_line"] - 1]
+        self.assertEqual(row["dest_column"], len(line.split("v[1]")[0].encode()) + 1)
+        for box in (self.page.locator("#nx-empty"), self.inspector):
+            if box is self.inspector:
+                box.get_by_role("button", name="Local value", exact=False).click()
+                expect(box.locator(".nx-lines").first.locator("mark")).to_have_text("receive")
+            code = box.locator(".nx-lines").last
+            mark = code.locator("mark")
+            expect(mark).to_have_text("v[1]")
+            self.assertEqual(code.locator("[aria-current=true] code").text_content(), line)
+            expect(mark).to_be_in_viewport(ratio=1)
+            self.assertGreater(code.evaluate("e => e.scrollLeft"), 0)
+            expect(code.locator("span").first).to_be_in_viewport(ratio=1)
+            expect(code.locator("[aria-current=true] span")).to_be_in_viewport(ratio=1)
+            expect(code.locator("code").last).to_be_in_viewport(ratio=1)
+        self.assertEqual(self.page.evaluate("[scrollX, scrollY]"), [0, 0])
 
     def test_local_value_shows_the_unassigned_slice(self):
         rtl = undriven().rtl

@@ -12,6 +12,22 @@ function reference(parent, label, loc, side = 'source') {
   link.title = 'Inspect RTL at ' + fmtSite(loc);
 }
 
+// Slang's source column counts UTF-8 bytes. Tabs occupy one byte even
+// when the browser displays them as several spaces.
+function markSource(cell, text, column) {
+  if (!Number.isInteger(column) || column<1) return;
+  const bytes = new TextEncoder().encode(text), offset = column-1;
+  if (offset>=bytes.length || (bytes[offset]&0xc0)===0x80) return;
+  const prefix = new TextDecoder('utf-8',{ignoreBOM:true}).decode(bytes.subarray(0,offset));
+  const rest = text.slice(prefix.length);
+  const token = /^(?:\\\S+|[.\x60]?[a-zA-Z_$][\w$]*(?:\[[\d_:+ -]+\])*|\S)/u.exec(rest)?.[0];
+  if (!token) return;
+  cell.replaceChildren(prefix);
+  const mark = add(cell,'mark',token);
+  cell.append(rest.slice(token.length));
+  return mark;
+}
+
 function renderExcerpt(code, loc) {
   code.replaceChildren();
   const lines = rtl.files.get(loc.file);
@@ -20,14 +36,26 @@ function renderExcerpt(code, loc) {
       'No excerpt recorded at this location.','nx-muted');
     return;
   }
+  let mark;
   for (let i=loc.line-3; i<=loc.line+3; i++) {
     if (!lines.has(i)) continue;
     const row = add(code,'div');
-    if (i===loc.line) row.setAttribute('aria-current','true');
     add(row,'span',i);
-    add(row,'code',lines.get(i));
+    const text = lines.get(i), cell = add(row,'code',text);
+    if (i===loc.line) {
+      row.setAttribute('aria-current','true');
+      mark = markSource(cell,text,loc.column);
+    }
   }
   code.scrollLeft = 0;
+  // The RTL tab can still be hidden until its layout has been applied.
+  // Keep the rest of the inspector and the graph in place.
+  if (mark) requestAnimationFrame(()=>{
+    if (!mark.isConnected) return;
+    const view = code.getBoundingClientRect(), at = mark.getBoundingClientRect();
+    if (at.right>view.right-12)
+      code.scrollLeft += at.left-view.left-Math.max(64,(view.width-at.width)/2);
+  });
 }
 
 function openPortLabel(pin) {

@@ -121,6 +121,7 @@ python3 -B "$d/tasks/bounded/check_labels.py" --sat
 python3 -B "$d/tasks/bounded/check_labels.py" --sat --boundaries
 python3 -B "$d/tasks/priority/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/check_labels.py" --sat
+python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
 ```
 
 * [Enable](../routes/enable/README.md) checks the crossing from `src`
@@ -150,7 +151,10 @@ python3 -B "$d/tasks/bindings/check_labels.py" --sat
 * [Task input and local bindings](../tasks/bindings/README.md) use
   structural pin roles, including the three repeated guard circuits.
   The same set carries separate labels for the sampled value after all
-  inputs settle. Only pin labels feed the structural scores.
+  inputs settle. [Boundary cases](../tasks/bindings/boundaries/README.md)
+  add 58 candidate pairs. Only Yosys `proc` pin labels feed these
+  structural scores. A path visible only before or after that stage can
+  disagree with this reference. The undriven control is excluded.
 * [Ordered task writes](../tasks/priority/README.md) check the final
   value of each receiver and independently vary data and guards for
   role labels. An earlier nonblocking assignment can affect a snapshot

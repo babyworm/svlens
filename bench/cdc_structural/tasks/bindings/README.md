@@ -103,3 +103,7 @@ They remain positive structural labels.
 The added `read_updated_input` control checks `r = r; r = l; r = r;`.
 The last assignment reads the new copy of `l`. Discarding the middle
 assignment as overwritten would incorrectly select the original `r`.
+
+[Boundary cases](boundaries/README.md) include a further 21 designs.
+They label each pin across three synthesis stages and keep one undriven
+example separate from the 58 scored pairs.

@@ -1,0 +1,14 @@
+name,dest,source,noopt,proc,opt
+alias_ternary,q,t,control,absent,absent
+repeated_not,q,t,control,control,absent
+repeated_xor,q,t,both,both,data
+binary_identity,q,t,control,absent,absent
+repeated_not_inner,q,t,control,control,absent
+repeated_not_actual,q,t,control,control,absent
+repeated_xor_inner,q,t,both,both,data
+repeated_xor_actual,q,t,both,both,data
+whole_default,snapshot,t,both,both,control
+xor_lane,q,t,control,absent,absent
+complementary_if,q,t,control,control,absent
+binary_case,q,t,control,control,absent
+binary_casez,q,t,control,control,absent

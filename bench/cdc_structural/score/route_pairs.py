@@ -4,6 +4,7 @@ import json
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +17,7 @@ from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes
 from repeat.compare import Network
+from tasks.bindings.boundaries.check_labels import cases as binding_boundaries
 from tasks.bindings.check_labels import cases as bindings
 from tasks.bounded.check_labels import cases as bounded
 from tasks.priority.check_labels import cases as priority
@@ -98,7 +100,7 @@ def cases():
         case.notice = task, kind, None
         yield case
 
-    for call in bindings():
+    for call in chain(bindings(), binding_boundaries()):
         # Preserve mux arms that disappear when tied selectors settle.
         graph = [(s, d, role) for d, reads in call.pin_roles.items() for s, role in reads.items()]
         alerts = [(s, d, "absent" if r == "absent" else "raw") for s, d, r in graph]

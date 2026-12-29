@@ -24,6 +24,7 @@ from enable.check_labels import designs as enabled_stages
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes as page_writes
+from retention.check_retention import cases as retention_cases
 from tasks.rewrite.check_labels import cases as task_updates
 from tasks.rewrite.limits import cases as task_limits
 
@@ -167,6 +168,38 @@ endmodule""")
     def test_restricted_command_loops_use_only_live_slots(self):
         for name, rtl, labels in window_cases():
             self.check_projection(name, rtl, labels, "top.q")
+
+    def test_each_pad_can_capture_every_peripheral_but_only_its_own_controls(self):
+        for name, rtl, labels in retention_cases():
+            with self.subTest(name=name):
+                rows, net = self.run_case(rtl, "--extended-checks")
+                nodes = net["nodes"]
+                sink, = [j for j, n in enumerate(nodes) if n["name"] == "top.q"]
+                expected = [(f"top.{src}", "top.q", "Ac_cdc01", "VIOLATION")
+                            for src, (role, _) in labels.items() if role == "data"]
+                self.assertCountEqual([(r["source"], r["dest"], r["rule"], r["category"]) for r in rows
+                                       if r["rule"].startswith("Ac_cdc")], expected)
+                self.assertFalse(nodes[sink].get("trace_issues"))
+                found = []
+                for (a, b, flags, *path), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    if b != sink:
+                        continue
+                    src = nodes[a]["name"].removeprefix("top.")
+                    found.append(src)
+                    role, offsets = labels[src]
+                    self.assertTrue(path, src)
+                    self.assertFalse(flags & (32 | 64), src)
+                    self.assertEqual(bool(flags & 16), role == "control", src)
+                    mapping = net["bit_maps"][ref]
+                    self.assertEqual(mapping["count"], len(offsets), src)
+                    kind = "control" if role == "control" else "dependency"
+                    for key in (("primary", "alternate") if len(offsets) > 1 else ("primary",)):
+                        bits = mapping[key]
+                        self.assertEqual(bits["kind"], kind, src)
+                        start, end = bits["dest"]
+                        self.assertIn(start, offsets, src)
+                        self.assertEqual(end, start + 1, src)
+                self.assertCountEqual(found, [s for s, (_, offsets) in labels.items() if offsets])
 
     def test_counted_loop_keeps_the_last_pass_or_falls_back_in_full(self):
         # Opposite packed directions and descending iteration. At 257

@@ -1003,27 +1003,36 @@ private:
     bool delayed_;
 };
 
+using LoopPasses = std::vector<std::vector<FixedIndex>>;
+
 // Keep a write to dst[i] paired with the reads for that same iteration.
 // Never install a prefix if the loop runs past the projection budget.
-bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& facts) {
+LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& value, bool capture) {
     using namespace slang::ast;
     if (write.path.empty() || !write.jumps.empty() || write.target != &write.assignment->left() ||
         write.assignment->isLValueArg())
-        return false;
-    const auto* loop = write.path.back().statement->as_if<ForLoopStatement>();
+        return {};
+    const auto step = std::ranges::find_if(write.path, [](const BlockStep& s) { return !s.arm; });
+    if (step == write.path.end())
+        return {};
+    // A packed shift can span several synchronizer stages. Keep those
+    // copies together unless there is a capture condition inside the loop.
+    if (capture ? step == write.path.begin() : step + 1 != write.path.end())
+        return {};
+    const auto* loop = step->statement->as_if<ForLoopStatement>();
     if (!loop || loop->loopVars.size() != 1 || !loop->initializers.empty() || !loop->stopExpr ||
         loop->steps.size() != 1)
-        return false;
+        return {};
     if (std::ranges::count_if(write.path, [](const BlockStep& step) { return !step.arm; }) != 1)
-        return false;
+        return {};
     const auto* var = loop->loopVars.front();
     if (!var->getInitializer())
-        return false;
+        return {};
     auto indices = indicesOf(*write.target);
     // Keep priority grants of a packed request together. The memory
     // write check removes read-only rows using their shared write bit.
-    if (indices.empty() && widthOf(*write.target) != 1)
-        return false;
+    if (indices.empty() && (capture || widthOf(*write.target) != 1))
+        return {};
 
     // Header evaluation is valid only if the body leaves the counter alone.
     bool unsafe = false;
@@ -1039,7 +1048,7 @@ bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& fact
         },
         [&](auto&, const CallExpression&) { unsafe = true; }));
     if (unsafe)
-        return false;
+        return {};
     // A scalar accumulator can read a subset of an array in its guard
     // even though the destination itself has no subscript.
     auto gather = makeVisitor(
@@ -1054,40 +1063,45 @@ bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& fact
                     indices.push_back(bound);
             v.visitDefault(e);
         });
-    source.value->visit(gather);
-    for (const auto* guard : source.guards)
+    value.visit(gather);
+    for (const auto* guard : write.guards)
         guard->visit(gather);
     if (indices.empty())
-        return false;
+        return {};
     EvalContext eval(*var);
     eval.pushEmptyFrame();
     auto init = var->getInitializer()->eval(eval);
     if (!init)
-        return false;
+        return {};
     eval.createLocal(var, std::move(init));
     constexpr size_t maxBindings = 4096;
-    std::vector<std::vector<FixedIndex>> passes;
+    LoopPasses passes;
     for (;;) {
         const auto more = loop->stopExpr->eval(eval);
         if (!more)
-            return false;
+            return {};
         if (more.isFalse())
             break;
         if (!more.isTrue() || passes.size() == kMaxIndexedRows || indices.size() > maxBindings / (passes.size() + 1))
-            return false;
+            return {};
         auto& pass = passes.emplace_back();
         for (const auto* expr : indices) {
-            const auto value = expr->eval(eval);
-            const auto index = value.isInteger() ? value.integer().as<int32_t>() : std::nullopt;
+            const auto number = expr->eval(eval);
+            const auto index = number.isInteger() ? number.integer().as<int32_t>() : std::nullopt;
             if (!index)
-                return false;
+                return {};
             pass.emplace_back(expr, *index);
         }
         const FixedIndices scope(pass);
         const auto target = signalBits(*write.target);
         if (!target || target->uncertainSelection() || !loop->steps.front()->eval(eval))
-            return false;
+            return {};
     }
+    return passes;
+}
+
+bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& facts) {
+    auto passes = loopBindings(write, *source.value, false);
     for (auto& pass : passes) {
         source.indices = std::move(pass);
         const FixedIndices scope(source.indices);
@@ -4053,23 +4067,12 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
     const SliceWriters writers(scope, assignments);
     std::unordered_map<FFNode*, std::unordered_map<FFNode*, size_t>> incoming;
     KnownRoutes known;
-    for (auto& assign : assignments) {
-        if (assign.target)
-            assign.lhs_name += writers.suffix(assign.lhs_name, *assign.target, dynamic);
-        auto* dest = flopAt(output_map, registerPath(path, assign.lhs_name, *assign.target),
-                            writtenVariable(*assign.target), &block);
-        if (!dest && stored.full())
-            continue;
-        const auto localValues = stored.readBy(assign);
-        stored.add(assign, localValues);
-        if (!dest)
-            continue;
+    auto connect = [&](const AssignInfo& assign, FFNode* dest, const LocalValues& localValues) {
         auto value = connectionReads(assign, localValues);
         const auto dataCount = value.data.size();
         if (!localValues.empty())
             dest->stored_inputs.insert(dest->stored_inputs.end(), value.data.begin(), value.data.end());
-        assign.rhs_signals = std::move(value.data);
-        appendReadNames(value.reads, assign.rhs_signals);
+        appendReadNames(value.reads, value.data);
         std::unordered_set<FFNode*> excluded;
         if (g_extended && g_instance_frame && localValues.empty() && !assign.required.empty() && assign.value) {
             const auto target = signalBits(*assign.target);
@@ -4078,8 +4081,8 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         }
         auto& sources = incoming[dest];
         const auto firstEdge = edges.size();
-        for (size_t i = 0; i < assign.rhs_signals.size(); ++i) {
-            const auto& name = assign.rhs_signals[i];
+        for (size_t i = 0; i < value.data.size(); ++i) {
+            const auto& name = value.data[i];
             const bool control = i >= dataCount;
             // Asynchronous reset pins have their own provenance checks.
             if (control && dest->reset && dest->reset->is_async &&
@@ -4110,6 +4113,32 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         }
         if (g_extended && g_instance_frame)
             traceAssignment(assign, dest, sources, edges, output_map, localValues, known);
+    };
+    for (auto& assign : assignments) {
+        if (assign.target)
+            assign.lhs_name += writers.suffix(assign.lhs_name, *assign.target, dynamic);
+        auto* dest = flopAt(output_map, registerPath(path, assign.lhs_name, *assign.target),
+                            writtenVariable(*assign.target), &block);
+        if (!dest && stored.full())
+            continue;
+        const auto localValues = stored.readBy(assign);
+        stored.add(assign, localValues);
+        if (!dest)
+            continue;
+        LoopPasses passes;
+        if (assign.value && assign.assignment && assign.assignment->isNonBlocking() && !dest->storage_depth &&
+            localValues.empty() && assign.target->type->isIntegral())
+            passes = loopBindings(assign, *assign.value, true);
+        if (passes.empty()) {
+            connect(assign, dest, localValues);
+            continue;
+        }
+        // Storage and the FF identity belong to the assignment. Its data
+        // and guards belong to individual writes to that same register.
+        for (const auto& pass : passes) {
+            const FixedIndices fixed(pass);
+            connect(assign, dest, localValues);
+        }
     }
 }
 

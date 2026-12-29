@@ -76,23 +76,20 @@ They establish neither metastability behavior nor protocol safety.
 
 ## Forwarding boundaries
 
-`cases(boundaries=True)` reads [boundaries.csv](boundaries.csv). The
-seven additional designs include three recoverable and four over-budget
-calls. Their eight active remote pairs include five that still need
-coverage notices. The comparison checks the JSON diagnostics and the
-interactive report's FF edges in both normal and extended modes.
+[boundaries.csv](boundaries.csv) has 11 designs. The 9 recoverable
+calls exercise direct or swapped forwarding, sequential blocks and
+bitwise inversion. The final two-stage cases must retain the logic
+even when an even number of inversions leaves binary values unchanged.
 
-* `swap_block` surrounds each of 11 swaps with a sequential block.
-  Only `t` reaches the receiver.
-* `swap_before` and `swap_exact` use 123 and 124 forwarding calls. The
-  receiver also needs four statements for the list, declaration, local
-  copy and nonblocking assignment. With 125 calls, `swap_over` reaches
-  the 128-statement limit before scheduling the assignment.
-* `swap_exhaust` uses all 128 statements before entering the receiver.
-  When its implicit statement list has no source location, the notice
-  must still identify the receiver's declaration and the outer call.
-* `computed_actual` passes a bitwise inversion at each call. It reaches
-  the depth limit because the arguments require computation.
-  `receiver_limit` passes its inputs unchanged and reaches the depth
-  limit inside the final XOR expression. Both need the original caller
-  and the actual stop location.
+* `swap_before`, `swap_exact`, `swap_over` and `swap_exhaust` retain
+  their original names at 123, 124, 125 and 128 calls. The old bound
+  charged the receiver four statements in the same pool, missing the
+  last two cases. `forward_block` repeats 128 calls with begin/end.
+* `forward_limit` has 129 wrappers. The separate forwarding budget
+  stops before the last call to `mix`. The stop must identify this
+  call as well as the outer invocation.
+* `computed_actual` has 11 consecutive input inversions.
+  `invert_preserves_logic` has 128. `invert_swaps` passes `(~b, a)`
+  through 13 calls. All three keep a logical operation at the receiver.
+* `receiver_limit` forwards unchanged inputs and stops at the original
+  bound on expression nesting inside the final receiver.

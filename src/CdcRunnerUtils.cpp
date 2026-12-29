@@ -1017,6 +1017,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         row.relationship = "not_applicable";
         row.task_limit = std::make_shared<sv_cdccheck::TaskLimit>(stop);
         const auto unit = stop.kind == "expressions"        ? "expression visits"
+                          : stop.kind == "forwarding"       ? "forwarding calls"
                           : stop.kind == "statements"       ? "statements"
                           : stop.kind == "expression_depth" ? "levels of expression nesting"
                                                             : "nested task calls";

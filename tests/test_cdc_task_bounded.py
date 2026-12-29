@@ -58,8 +58,9 @@ class BoundedTasks(unittest.TestCase):
                     self.assertGreater(row["dest_line"], 0)
                     self.assertGreater(row["dest_column"], 0)
                     self.assertLess(row["dest_line"], row["source_line"])
-                    if case.name == "swap_exhaust":
-                        self.assertIn("task automatic mix", case.rtl.splitlines()[row["dest_line"] - 1])
+                    if kind == "forwarding":
+                        self.assertIn("forwarding", row["rationale"])
+                        self.assertIn("mix(b, a)", case.rtl.splitlines()[row["dest_line"] - 1])
                     self.assertFalse(net.edges)
 
 

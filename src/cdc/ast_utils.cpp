@@ -1820,8 +1820,9 @@ namespace {
 
 struct TaskExpansion {
     std::array<const slang::ast::SubroutineSymbol*, 8> active{};
-    static constexpr size_t maxStatements = 128, maxExpressions = 16384, maxDepth = 8;
+    static constexpr size_t maxStatements = 128, maxForwarding = 128, maxExpressions = 16384, maxDepth = 8;
     size_t remaining = maxStatements;
+    size_t forwarding = maxForwarding;
     // Visitors follow every occurrence of a shared expression. Charge
     // substitutions as well as statements to bound repeated t = t + t.
     size_t expressions = maxExpressions;
@@ -1922,11 +1923,6 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     };
     if (!enter(sub))
         return nullptr;
-    // Nested substitutions depend on the caller's bindings and remaining budget.
-    if (!level && g_subroutine_cache)
-        if (auto it = g_subroutine_cache->task_writes.find(call); it != g_subroutine_cache->task_writes.end())
-            return it->second;
-
     auto& nodes = sub->getParentScope()->getCompilation();
     auto args = call->arguments();
     auto formals = sub->getArguments();
@@ -1956,13 +1952,12 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
 
     // Compose permutations of input formals before expanding the first
     // task that does actual work. Keep the call site for diagnostics.
-    const auto* entry = sub;
     std::vector<const Expression*> forwarded;
     std::unordered_set<const SubroutineSymbol*> wrappers;
     while (!singleUse && expansion.remaining && args.size() <= expansion.expressions) {
         const auto& body = sub->getBody();
         const auto* block = body.as_if<BlockStatement>();
-        if (block && (block->blockKind != StatementBlockKind::Sequential || expansion.remaining < 2))
+        if (block && block->blockKind != StatementBlockKind::Sequential)
             break;
         const auto* stmt = (block ? block->body : body).as_if<ExpressionStatement>();
         const auto* nested = stmt ? stmt->expr.as_if<CallExpression>() : nullptr;
@@ -1973,22 +1968,47 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         for (size_t i = 0; i < args.size(); ++i)
             bindings.emplace(formals[i], args[i]);
         std::vector<const Expression*> next;
+        size_t work = args.size();
         for (size_t i = 0; i < args.size(); ++i) {
             const auto* port = inner->getArguments()[i];
-            const auto* ref = taskArgument(*port, nested->arguments()[i]);
+            const auto* arg = nested->arguments()[i];
+            if (!arg)
+                break;
+            const auto* flip = arg->as_if<UnaryExpression>();
+            if (flip && (flip->op != UnaryOperator::BitwiseNot || !flip->type->isMatching(*flip->operand().type)))
+                break;
+            const auto* ref = taskArgument(*port, flip ? &flip->operand() : arg);
             if (!ref || port->direction != ArgumentDirection::In)
                 break;
             auto actual = bindings.extract(&ref->symbol);
             if (actual.empty())
                 break;
-            next.push_back(actual.mapped());
+            auto* value = actual.mapped();
+            if (flip) {
+                if (++work > expansion.expressions || !flip->type->isMatching(*value->type))
+                    break;
+                // Cancel pairs only beyond a second inversion. A wire
+                // preserves Z but an even number of inversions does not.
+                const auto* one = value->as_if<UnaryExpression>();
+                const auto* two = one ? one->operand().as_if<UnaryExpression>() : nullptr;
+                if (two && one->op == flip->op && two->op == flip->op && flip->type->isMatching(*two->type))
+                    value = two;
+                else
+                    value = nodes.emplace<UnaryExpression>(flip->op, *flip->type, const_cast<Expression&>(*value),
+                                                           flip->sourceRange, flip->opRange);
+            }
+            next.push_back(value);
         }
         if (next.size() != args.size())
             break;
         if (!wrappers.insert(sub).second || !enter(inner))
             return nullptr;
-        expansion.remaining -= block ? 2 : 1;
-        expansion.expressions -= args.size();
+        // A forwarding wrapper contributes no statement to the rebuilt body.
+        // Charge it once across the call tree, including begin/end wrappers.
+        if (!expansion.forwarding)
+            return expansion.stop("forwarding", TaskExpansion::maxForwarding, stmt->sourceRange.start());
+        --expansion.forwarding;
+        expansion.expressions -= work;
         sub = inner;
         formals = sub->getArguments();
         forwarded = std::move(next);
@@ -2196,23 +2216,30 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                                                          expr.sourceRange);
         return nodes.emplace<ExpressionStatement>(*copy, expr.sourceRange);
     };
-    const auto* result = expand(expand, sub->getBody(), false);
-    if (!level && g_subroutine_cache) {
+    return expand(expand, sub->getBody(), false);
+}
+
+} // namespace
+
+const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr) {
+    const auto* call = expr.as_if<slang::ast::CallExpression>();
+    const auto* entry = call ? localAutomaticTask(*call) : nullptr;
+    if (!entry)
+        return nullptr;
+    // Nested substitutions depend on the caller's bindings and remaining budget.
+    if (g_subroutine_cache)
+        if (auto it = g_subroutine_cache->task_writes.find(call); it != g_subroutine_cache->task_writes.end())
+            return it->second;
+
+    TaskExpansion expansion;
+    const auto* result = expandTask(expr, expansion, 0);
+    if (g_subroutine_cache) {
         g_subroutine_cache->task_writes.emplace(call, result);
         if (!result && expansion.kind)
             g_subroutine_cache->task_limits.push_back({entry->getHierarchicalPath(), expansion.kind, expansion.limit,
                                                        expr.sourceRange.start(), expansion.stopped_at});
     }
     return result;
-}
-
-} // namespace
-
-const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr) {
-    if (expr.kind != slang::ast::ExpressionKind::Call)
-        return nullptr;
-    TaskExpansion expansion;
-    return expandTask(expr, expansion, 0);
 }
 
 const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expression& expr) {

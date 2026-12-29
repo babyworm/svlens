@@ -244,7 +244,8 @@ unresolved; a selected bit does not establish timing or mode safety.
 ## `crossings[*]`
 - `task_limit` (only on `Setup_task`) identifies an automatic task call
   that reached an expansion limit. The object contains `kind` and the
-  numeric `limit`. The kinds are `call_depth` (8 calls), `statements` (128
+  numeric `limit`. The kinds are `call_depth` (8 nested calls),
+  `forwarding` (128 pure forwarding calls per expansion), `statements` (128
   including blocks), `expression_depth` (8 levels) and `expressions`
   (16,384 expression visits including substituted local values).
   `source` names the outer task, and `source_file`, `source_line` and

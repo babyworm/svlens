@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LIMITS = {"call_depth": 8, "statements": 128, "expression_depth": 8, "expressions": 16384}
+LIMITS = {"call_depth": 8, "forwarding": 128, "statements": 128, "expression_depth": 8, "expressions": 16384}
 # Four-state reference expressions independent of task-local substitution.
 VALUES = {
     "p": "p_i",
@@ -16,6 +16,7 @@ VALUES = {
     "logic_p": "p_i | p_i",
     "logic_t": "t_i & t_i",
     "not_p": "~p_i",
+    "not_t": "~t_i",
     "xor": "p_i ^ t_i",
     "and": "p_i & t_i",
     "guarded": "(t_i === 1'b1) ? (p_i ^ t_i) : p_i",
@@ -41,13 +42,15 @@ def design(row):
     task = "mix"
     wrappers = []
     data = "v = r;"
-    if form in ("forward", "forward_xor", "swap", "branched", "block_swap", "invert_call", "deep_receiver"):
+    if form in ("forward", "forward_xor", "swap", "branched", "block_swap", "invert_call", "invert_swap", "deep_receiver"):
         if form in ("branched", "forward_xor"):
             data += " v = v ^ l;"
         elif form == "deep_receiver":
             data = "v = " + " ^ ".join("rl" * 9) + ";"
         for index in range(count):
             args = "b, a" if form in ("swap", "block_swap") else "~a, b" if form == "invert_call" else "a, b"
+            if form == "invert_swap":
+                args = "~b, a"
             call = f"{task}({args});"
             if form == "branched":
                 call = f"if (b) {call} else q <= a;"

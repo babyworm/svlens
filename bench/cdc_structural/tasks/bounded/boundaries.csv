@@ -2,7 +2,11 @@ name,form,count,value,snapshot,second,limit
 swap_block,block_swap,11,t,,0,
 swap_before,swap,123,t,,0,
 swap_exact,swap,124,p,,0,
-swap_over,swap,125,t,,0,statements
-swap_exhaust,swap,128,p,,0,statements
-computed_actual,invert_call,11,not_p,,0,call_depth
+swap_over,swap,125,t,,0,
+swap_exhaust,swap,128,p,,0,
+computed_actual,invert_call,11,not_p,,0,
 receiver_limit,deep_receiver,12,xor,,0,expression_depth
+forward_limit,swap,129,t,,0,forwarding
+forward_block,block_swap,128,p,,0,
+invert_preserves_logic,invert_call,128,logic_p,,1,
+invert_swaps,invert_swap,13,not_t,,1,

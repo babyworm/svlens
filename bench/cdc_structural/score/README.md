@@ -75,7 +75,7 @@ the stated policies and provide no estimate of chip-level error rates.
 Each family in `routes` has two views. Their populations overlap. Do
 not add their totals. The nine original in-budget families have 266 alert labels
 and 388 graph labels. Long calls in the original task suite add eight
-labels to each. Bounded tasks add 58 alert and 63 graph labels. Ordered
+labels to each. Bounded tasks add 66 alert and 73 graph labels. Ordered
 task writes add 42 labels to each view. Count active pairs in pressure
 cases as misses when only a coverage notice is available.
 

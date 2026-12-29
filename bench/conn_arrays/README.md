@@ -42,3 +42,18 @@ svlens conn timer_probe.sv "$rtl" --top timer_probe -GRepair=1 --format json -o 
 ```
 
 The oracle compares both versions for all 4,096 combinations with the two limits and current time in 0 through 15. Another 128 one-hot inputs cover every limit bit. With the gap, interrupt 1 is X. After repair both interrupts equal the expected unsigned comparisons. Comparator 0 and its independent source path are intact in both versions. This is a combinational input check with the timer active. It does not exercise its counter or reset sequence.
+
+## Word copies in combinational loops
+
+[loops/labels.csv](loops/labels.csv) gives the two destination nibbles of
+each [loop](loops/loops.sv). For example, `a0|b1` means the high selector
+case reads bits 0 through 3 of input a and the low case reads bits 4 through
+7 of b. A single source needs no selector. `x` marks a word with no write.
+
+Run `python3 loops/check_loops.py` from this directory with Yosys and the
+Slang plugin. It checks 72 output bits across nine designs after loop
+unrolling. Cases include descending indices, a tied selector, partially
+equal arms, skipped words, zero iterations and repeated writes. This checks
+the resulting circuit wiring, including mux polarity. The svlens regression
+requires possible bit sources, direct versus conditional flow, missing
+drivers and fan-in at the affected word.

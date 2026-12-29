@@ -10,6 +10,8 @@ from pathlib import Path
 
 BIN = Path(sys.argv.pop(1)).resolve()
 HERE = Path(__file__).resolve().parents[1] / "bench/conn_arrays"
+sys.path.insert(0, str(HERE))
+from loops.check_loops import designs as copy_loops
 
 
 def span(bits):
@@ -128,6 +130,43 @@ endmodule"""
         self.assertCountEqual([(edge["source"], edge["dest"], edge["kind"]) for edge in doc["connections"]],
                               [(f"top.t{p}.o[7:0]", "top.r.i[7:0]", "approximate") for p in "ab"])
         self.assertEqual(doc["issues"], [])
+
+    def test_word_copy_loops(self):
+        rtl = (HERE / "loops/loops.sv").read_text()
+        for mode, name, nibbles in copy_loops():
+            with self.subTest(name=name):
+                doc, trace = self.analyze(rtl, "top", "-G", f"MODE={mode}", "--trace", "top.r.d")
+                expected = []
+                for word, label in enumerate(nibbles):
+                    if label == "x":
+                        continue
+                    kind = "approximate" if "|" in label else "direct"
+                    for source, pos in label.split("|"):
+                        for bit in range(4):
+                            expected.append((f"top.t{source}.q", kind, 4 * int(pos) + bit, 4 * word + bit))
+                actual = []
+                selects = []
+                for edge in doc["connections"]:
+                    self.assertEqual(edge["dest"], "top.r.d[7:0]")
+                    if edge["source"] == "top.s.q":
+                        self.assertEqual(edge["kind"], "approximate")
+                        selects.append(edge)
+                        continue
+                    source = edge["source"].removesuffix("[7:0]")
+                    lo, hi = span(edge["source_bits"])
+                    a, b = span(edge["dest_bits"])
+                    self.assertEqual(hi - lo, b - a)
+                    actual.extend((source, edge["kind"], lo + i, a + i) for i in range(b - a + 1))
+                self.assertCountEqual(actual, expected)
+                selected = any("|" in label for label in nibbles)
+                self.assertEqual("top.s.q" in trace, selected)
+                self.assertEqual(bool(selects), selected)
+                if name == "equal_low":
+                    self.assertEqual([line.strip() for line in trace.splitlines() if "top.s.q" in line],
+                                     ["top.r.d[7:4] [4b] <- top.s.q [1b]"])
+                missing = [i for i, label in enumerate(nibbles) if label == "x"]
+                gaps = [missing[0] * 4, missing[-1] * 4 + 3] if missing else None
+                self.check_gaps(doc, "top", {"r.d": {"gaps": gaps}})
 
     def test_timer_probe(self):
         data = json.loads((HERE / "labels.json").read_text())["timer"]

@@ -263,7 +263,11 @@ earlier entry already waived it. Each has the fields of
   `logic [7:0] b [5:4]`, both at offsets 8 through 15. Dynamic indices
   keep each possible word approximate. An aggregate dependency without bit
   ranges can coexist with individual ranges. Missing drivers use the same
-  ordinal offsets in `undriven_bits`.
+  ordinal offsets in `undriven_bits`. A single blocking element copy in a
+  combinational `for` loop can retain exact word positions for up to 4,096
+  iterations with resolved bounds and indices. The last write to each word
+  wins. A one-bit mux with two different candidate words produces approximate
+  data paths and a separate selector dependency. Equal arms retain the copy.
   The default report and both directions of `--trace` use the same local
   bit dependencies for supported packed expressions. A source bit affects
   a result bit if changing that source alone can change the result for at

@@ -4552,7 +4552,7 @@ void ConnectionExtractor::collectDependencyKeys(const slang::ast::Expression& ex
     expr.visit(visitor);
 }
 
-// Resolve a bounded loop of bit copies as a unit. No partial results are
+// Resolve a bounded loop of bit or word copies as a unit. No partial results are
 // kept if a bound, selector or step depends on runtime data.
 void ConnectionExtractor::processCopyLoop(const slang::ast::Statement& stmt,
                                           const slang::ast::ProceduralBlockSymbol& owner,
@@ -4561,19 +4561,60 @@ void ConnectionExtractor::processCopyLoop(const slang::ast::Statement& stmt,
     const auto& loop = stmt.as<ForLoopStatement>();
     const auto* assign = singleAssignment(loop.body);
     if (!assign || loop.loopVars.size() != 1 || !loop.stopExpr || loop.steps.size() != 1 ||
-        assign->left().kind != ExpressionKind::ElementSelect ||
-        assign->right().unwrapImplicitConversions().kind != ExpressionKind::ElementSelect)
+        assign->left().kind != ExpressionKind::ElementSelect)
         return;
-    const auto& dst = assign->left().as<ElementSelectExpression>();
-    const auto& src = assign->right().unwrapImplicitConversions().as<ElementSelectExpression>();
     const auto* var = loop.loopVars.front();
-    if (!var->getInitializer() || namedBaseSymbol(dst) == namedBaseSymbol(src) ||
-        !dst.value().type->isSimpleBitVector() || !src.value().type->isSimpleBitVector() ||
-        src.type->isFourState() != dst.type->isFourState())
+    const auto& dst = assign->left().as<ElementSelectExpression>();
+    const auto width = dst.type->getBitWidth();
+    const bool words = dst.value().type->isUnpackedArray();
+    if (!var->getInitializer() || !width || !dst.type->isIntegral() || !namedBaseSymbol(dst))
         return;
-    auto from = resolveWireRange(src.value(), scopePath, src.value().type->getBitWidth());
-    auto to = resolveWireRange(dst.value(), scopePath, dst.value().type->getBitWidth());
-    if (!from || !to)
+
+    const auto* value = &assign->right().unwrapImplicitConversions();
+    const Expression* other = nullptr;
+    const Expression* control = nullptr;
+    std::optional<WireRange> selector;
+    if (const auto* mux = value->as_if<ConditionalExpression>()) {
+        if (const auto* known = mux->knownSide()) {
+            value = &known->unwrapImplicitConversions();
+        } else {
+            if (mux->conditions.size() != 1 || mux->conditions.front().pattern)
+                return;
+            control = &mux->conditions.front().expr->unwrapImplicitConversions();
+            if (control->kind != ExpressionKind::NamedValue || control->type->getBitWidth() != 1 ||
+                namedBaseSymbol(*control) == var || namedBaseSymbol(*control) == namedBaseSymbol(dst))
+                return;
+            selector = resolveWireRange(*control, scopePath, 1);
+            if (!selector)
+                return;
+            value = &mux->left().unwrapImplicitConversions();
+            other = &mux->right().unwrapImplicitConversions();
+        }
+    }
+    const auto* src = value->as_if<ElementSelectExpression>();
+    const auto* alt = other ? other->as_if<ElementSelectExpression>() : nullptr;
+    if (!src || (other && !alt) || namedBaseSymbol(*src) == namedBaseSymbol(dst) ||
+        (alt && namedBaseSymbol(*alt) == namedBaseSymbol(dst)))
+        return;
+    auto ranges = [&](const ElementSelectExpression& select) -> std::vector<WireRange> {
+        const auto& base = select.value();
+        if (select.type->getBitWidth() != width || select.type->isFourState() != dst.type->isFourState())
+            return {};
+        if (words) {
+            if (base.kind != ExpressionKind::NamedValue || !base.type->isUnpackedArray() || !select.type->isIntegral())
+                return {};
+            const auto& symbol = base.as<NamedValueExpression>().symbol;
+            return arrayWords(*base.type, netKeyForExpression(base, std::string(symbol.name), false, scopePath));
+        }
+        if (base.type->isSimpleBitVector())
+            if (const auto wire = resolveWireRange(base, scopePath, base.type->getBitWidth()))
+                return {*wire};
+        return {};
+    };
+    auto from = ranges(*src);
+    auto to = ranges(dst);
+    auto second = alt ? ranges(*alt) : std::vector<WireRange>{};
+    if (from.empty() || to.empty() || (alt && second.empty()))
         return;
     EvalContext context(owner);
     context.pushEmptyFrame();
@@ -4591,25 +4632,45 @@ void ConnectionExtractor::processCopyLoop(const slang::ast::Statement& stmt,
             return std::nullopt;
         return static_cast<uint32_t>(std::abs(*index - range.right));
     };
-    // Later blocking assignments replace earlier writes to the same bit.
-    std::map<uint32_t, uint32_t> copies;
+    // Later blocking assignments replace earlier writes to the same destination.
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> copies;
     for (size_t iteration = 0;; ++iteration) {
         const auto more = loop.stopExpr->eval(context);
         if (!more)
             return;
         if (!more.isTrue())
             break;
-        const auto a = ordinal(src);
+        const auto a = ordinal(*src);
         const auto b = ordinal(dst);
-        if (!a || !b || iteration == 4096 || !loop.steps.front()->eval(context))
+        const auto c = alt ? ordinal(*alt) : std::optional<uint32_t>(0);
+        if (!a || !b || !c || iteration == 4096 || !loop.steps.front()->eval(context))
             return;
-        copies[*b] = *a;
+        copies[*b] = {*a, *c};
     }
     auto& writes = loopWrites_[&dst];
-    for (const auto& [b, a] : copies) {
-        bitFlowLinks_.push_back({*from, *to, a, b, 1, false, true, namedBaseSymbol(src), namedBaseSymbol(dst)});
-        const auto bit = to->right + (to->left >= to->right ? int64_t(b) : -int64_t(b));
-        writes.push_back({to->baseKey, bit, bit, to->storageOffset});
+    const bool sameArray = alt && src->value().kind == ExpressionKind::NamedValue &&
+                           alt->value().kind == ExpressionKind::NamedValue &&
+                           namedBaseSymbol(*src) == namedBaseSymbol(*alt);
+    for (const auto& [b, sources] : copies) {
+        const auto& target = to[words ? b : 0];
+        const bool selected = alt && !(sameArray && sources.first == sources.second);
+        auto link = [&](const auto& ranges, const auto& source, uint32_t a) {
+            bitFlowLinks_.push_back({ranges[words ? a : 0], target, words ? 0 : a, words ? 0 : b, width, selected, true,
+                                     namedBaseSymbol(source), namedBaseSymbol(dst)});
+        };
+        link(from, *src, sources.first);
+        if (selected) {
+            link(second, *alt, sources.second);
+            bitFlowLinks_.push_back({*selector, target, 0, words ? 0 : b, width, true, true, namedBaseSymbol(*control),
+                                     namedBaseSymbol(dst)});
+            bitFlowLinks_.back().control = true;
+        }
+        if (words)
+            writes.push_back(target);
+        else {
+            const auto bit = target.right + (target.left >= target.right ? int64_t(b) : -int64_t(b));
+            writes.push_back({target.baseKey, bit, bit, target.storageOffset});
+        }
     }
 }
 
@@ -5206,10 +5267,12 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
         auto& coverage = it->second;
         auto& writers = coverage.writers;
         if (auto loop = loopWrites_.find(&lhs); loop != loopWrites_.end()) {
-            for (const auto& bit : loop->second) {
-                const auto pos = coverage.start(bit);
-                if (pos < writers.size() && writers[pos] < 2)
-                    ++writers[pos];
+            for (const auto& piece : loop->second) {
+                const auto pos = coverage.start(piece);
+                const auto end = pos + std::abs(piece.left - piece.right) + 1;
+                for (auto bit = pos; bit < end && bit < writers.size(); ++bit)
+                    if (writers[bit] < 2)
+                        ++writers[bit];
             }
             return;
         }

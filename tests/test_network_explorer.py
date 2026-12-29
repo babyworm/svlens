@@ -296,6 +296,23 @@ class NetworkExplorer(unittest.TestCase):
             # o_b2 is a copy of i_b, independent of i_a.
             expect(self.scene.locator('[data-node="trace_port_deps.u_mid.o_b2"]')).to_have_count(0)
 
+    def test_selector_link_identifies_each_control_and_its_destination_ranges(self):
+        self.open_report("conn", "top", "--rtl-context", path=BENCH.parent / "conn_arrays/loops/selectors.sv")
+        for start, other in (("top.sel.q", "top.r.d"), ("top.r.d", "top.sel.q")):
+            with self.subTest(start=start):
+                self.signal(start)
+                item = self.inspector.locator(f'[data-follow="{other}"]')
+                expect(item).to_contain_text("Selector")
+                edge = self.scene.locator('[data-from="top.sel.q[1:0]"][data-to="top.r.d[7:0]"]')
+                expect(edge).to_have_count(1)
+                self.assertTrue(edge.locator(".nx-wire").get_attribute("stroke-dasharray"))
+                self.assertIn("Selector", edge.get_attribute("aria-label"))
+                edge.press("Enter")
+                expect(self.inspector).to_contain_text("Bit 0 can affect [1:0], [7:6]")
+                expect(self.inspector).to_contain_text("Bit 1 can affect [5:2]")
+                expect(self.inspector).not_to_contain_text("Bit offsets")
+                expect(self.inspector).not_to_contain_text("Verify the index")
+
     def test_dynamic_index_never_appears_as_eight_definite_connections(self):
         top = "bit_flow_gaps_top"
         report = self.open_report("conn", top, path=Path(__file__).parent / "sv/bit_flow_gaps.sv")

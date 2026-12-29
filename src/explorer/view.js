@@ -235,7 +235,13 @@ function inspect(state) {
       if (e.flags & 8) add(info,'p','Reconvergent path');
       if (e.raw?.status) add(info,'p',[e.raw.status,e.raw.kind].join(' · '));
       if (e.raw?.route_count) add(info,'p',number(e.raw.route_count)+' bit mappings');
-      if (approximate(e)) add(info,'p','Possible dependency only. Verify the index and selected bits in RTL.');
+      if (isSelector(e)) {
+        pages(info,e.raw.selector_bits,group=>{
+          const source = group.source_bit == null ? 'Input' : 'Bit ' + group.source_bit;
+          add(info,'p',source+' can affect '+group.dest_bits.map(bits).join(', '));
+        });
+        add(info,'div','Check the guard or mux in RTL.','nx-muted');
+      } else if (approximate(e)) add(info,'p','Possible dependency only. Verify the index and selected bits in RTL.');
       if (e.raw?.source_bits || e.raw?.dest_bits)
         add(info,'p','Bit offsets  ' + (bits(e.raw.source_bits)||'?')+' → '+(bits(e.raw.dest_bits)||'?'));
       if (e.raw?.narrowing) add(info,'p','Narrowing at '+e.raw.narrowing.net+' · '+e.raw.narrowing.width+' bits');

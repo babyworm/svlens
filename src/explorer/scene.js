@@ -220,7 +220,7 @@ function drawGraph(state) {
     parallel.set(key,(parallel.get(key)||0)+1);
   }
   const drawn = new Map();
-  const wireKind = e => e===state.routeEdge ? state.routeKind : e.kind;
+  const wireKind = e => e===state.routeEdge ? state.routeKind : isSelector(e) ? 'control' : e.kind;
   function wire(e) {
     const from = positions.get(e.a), to = positions.get(e.b), active = primary.has(e);
     const key = e.a.id + ':' + e.b.id, nth = drawn.get(key)||0;
@@ -231,7 +231,7 @@ function drawGraph(state) {
     const cross = clockLabels.get(evidence?.relationship);
     const detail = cross ? ' · '+evidence.rule+' · '+evidence.relationship : '';
     const tint = active ? (f ? color(f) : '#62dfc4') : cross === 'CDC' ? '#a695e0' : '#6b829e';
-    const special = isReview(e) || e.kind === 'dependency' || approximate(e);
+    const special = isReview(e) || e.kind === 'dependency' || (approximate(e) && !isSelector(e));
     const kind = wireKind(e);
     const dashed = special ? '3 5' : kind === 'control' ? '9 4' : '';
     const label = e.mixed && e===state.routeEdge ? 'FF '+kind+' branch' : edgeKind(e);
@@ -264,7 +264,7 @@ function drawGraph(state) {
     const hit = draw(g,'path',{d:path,'data-hit':'',stroke:'transparent','stroke-width':14,fill:'none','pointer-events':'stroke'});
     if (!compact && (active || cross || kind === 'control') && dx === pitchX && Math.abs(y-v)<80 && !nth) {
       const mid = hit.getPointAtLength(hit.getTotalLength()/2);
-      const txt = approximate(e) ? 'Approximate' : e.kind==='peer' && e.a.width && e.b.width && e.a.width !== e.b.width ?
+      const txt = isSelector(e) ? 'Selector' : approximate(e) ? 'Approximate' : e.kind==='peer' && e.a.width && e.b.width && e.a.width !== e.b.width ?
         e.a.width+' → '+e.b.width+' bit' : cross || label;
       draw(g,'text',{x:mid.x,y:mid.y-11,fill:tint,'text-anchor':'middle','font-size':11.5,
         'font-weight':650,stroke:'#0c131d','stroke-width':5,'paint-order':'stroke'},txt);

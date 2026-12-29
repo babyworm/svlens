@@ -41,7 +41,8 @@ const fmtSite = loc => loc?.file ? [loc.file, loc.line, loc.column].filter(Boole
 const bits = range => range ? '[' + range.high + ':' + range.low + ']' : '';
 const isReview = e => ['finding','receiver','origin','driver'].includes(e.kind);
 const approximate = e => e.raw?.kind === 'approximate';
-const edgeKind = e => e.mixed ? 'FF data + control' : approximate(e) ? 'Approximate mapping' : ({finding:'Report relation', receiver:'First receiver', dependency:'Dependency',
+const isSelector = e => e.raw?.selector_bits?.length > 0;
+const edgeKind = e => isSelector(e) ? 'Selector dependency' : e.mixed ? 'FF data + control' : approximate(e) ? 'Approximate mapping' : ({finding:'Report relation', receiver:'First receiver', dependency:'Dependency',
   origin:'Undriven origin', driver:'Driver', data:'FF data', control:'FF control', peer:'Port connection',
   binding:'Port binding', assignment:'Assignment', copy:'Copy'})[e.kind] || e.kind;
 

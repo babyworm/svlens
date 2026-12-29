@@ -1,5 +1,8 @@
 # Three-host arbitration dependencies
 
+For all 19 sockets and the full-chip connectivity report, see the
+[Earlgrey slot inventory and independent isolation check](earlgrey.md).
+
 This probe uses the original OpenTitan [TL-UL socket](https://github.com/lowRISC/opentitan/blob/ed044fc9760bdf9fc075d0015ba1db07fa075355/hw/ip/tlul/rtl/tlul_socket_m1.sv#L89-L181) and [round-robin arbiter](https://github.com/lowRISC/opentitan/blob/ed044fc9760bdf9fc075d0015ba1db07fa075355/hw/ip/prim/rtl/prim_arbiter_ppc.sv#L67-L98). It checks whether one host's request can affect another host's grant, including requests from the same host. Each of two independent sockets uses three hosts and zero FIFO depths as in the [Earlgrey main crossbar](https://github.com/lowRISC/opentitan/blob/ed044fc9760bdf9fc075d0015ba1db07fa075355/hw/top_earlgrey/ip/xbar_main/rtl/autogen/xbar_main.sv#L723-L763).
 
 ## Reproduce

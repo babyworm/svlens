@@ -34,6 +34,7 @@
 #include "slang/util/SmallVector.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <deque>
@@ -142,10 +143,11 @@ struct SignalBits {
 
     int64_t rowOffset(int64_t i) const { return offsets.empty() ? i * stride : offsets[i]; }
 
-    void selectRows(slang::ConstantRange declared, int64_t width, svlens::IndexMask mask) {
-        const int64_t rows = declared.fullWidth();
+    void selectRows(slang::ConstantRange declared, int64_t width, svlens::IndexMask mask, int64_t elements = 1,
+                    bool down = false) {
+        const int64_t rows = declared.fullWidth() / elements;
         if (rows <= 0 || rows > kMaxIndexedRows / count || width <= 0 || width >= kAllBits / rows ||
-            bits.hi - bits.lo != rows * width) {
+            declared.fullWidth() % elements || bits.hi - bits.lo != rows * width) {
             exact = false;
             return;
         }
@@ -154,11 +156,20 @@ struct SignalBits {
         if (mask.fixed || (count > 1 && (!offsets.empty() || stride != rows * width))) {
             std::vector<int64_t> nested;
             nested.reserve(count * rows);
-            for (int64_t i = 0; i < count; ++i)
-                for (int64_t j = 0; j < rows; ++j)
-                    if (mask.allows(declared.right + (declared.isLittleEndian() ? j : -j)))
+            // Indexed parts name the low (+:) or high (-:) declared
+            // subscript. The rightmost element is always packed offset zero.
+            const auto end = declared.isLittleEndian() == down ? elements - 1 : 0;
+            for (int64_t i = 0; i < count; ++i) {
+                for (int64_t j = 0; j < rows; ++j) {
+                    const auto offset = j * elements + end;
+                    if (mask.allows(declared.right + (declared.isLittleEndian() ? offset : -offset)))
                         nested.push_back(rowOffset(i) + j * width);
-            if (nested.empty()) {
+                }
+            }
+            // An unaligned window can touch two rows. Keep the full
+            // dependency unless every possible start names a complete row.
+            if (nested.empty() ||
+                (elements > 1 && nested.size() / count != (uint64_t{1} << std::popcount(~mask.fixed)))) {
                 exact = false;
                 return;
             }
@@ -281,6 +292,17 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr) {
             const auto mask = svlens::indexMask(index, range);
             if (!expr.type->isScalar() || mask.fixed)
                 signal->selectRows(range, widthOf(expr), mask);
+            else
+                signal->exact = false;
+        } else if (signal->exact && expr.kind == EK::RangeSelect && expr.type && expr.type->isIntegral() &&
+                   expr.type->hasFixedRange() && value.type && value.type->hasFixedRange()) {
+            using namespace slang::ast;
+            const auto& part = expr.as<RangeSelectExpression>();
+            const auto range = value.type->getFixedRange();
+            const auto mask = svlens::indexMask(part.left(), range);
+            if (part.getSelectionKind() != RangeSelectionKind::Simple && mask.fixed)
+                signal->selectRows(range, widthOf(expr), mask, expr.type->getFixedRange().fullWidth(),
+                                   part.getSelectionKind() == RangeSelectionKind::IndexedDown);
             else
                 signal->exact = false;
         } else {

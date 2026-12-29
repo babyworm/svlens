@@ -44,6 +44,7 @@ from enable.check_labels import designs as enabled_stages
 from fsm_influence.check_fsm import cases as fsm_influence_cases
 from index_masks.check_masks import cases as masked_indices
 from index_padding.check_padding import cases as padded_writes
+from index_writes.check_writes import cases as indexed_writes
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes as page_writes
@@ -580,6 +581,34 @@ endmodule""")
                     self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
                                            and r["rule"] == "Ac_cdc01" and r["category"] != "INFO"],
                                           ["top.words", "top.addr_q"])
+
+    def test_masked_indexed_writes_match_mapped_pins(self):
+        for split in (False, True):
+            for name, rtl, pins in indexed_writes(split=split, view="mapped"):
+                if name in ("last_zero", "trailing_clear"):
+                    continue
+                with self.subTest(name=name, split=split):
+                    rows, net = self.run_case(rtl)
+                    self.check_q_pins(net, pins)
+                    self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
+                                           and r["rule"] == "Ac_cdc01" and r["category"] != "INFO"],
+                                          ["top." + src for src, lanes in pins.items() if lanes])
+
+    def test_part_select_reads_keep_columns_in_both_declaration_orders(self):
+        for bounds in ("3:0", "0:3"):
+            for select in ("(addr & 2'b10) +: 2", "(addr | 2'b01) -: 2"):
+                rtl = f"""module top(input logic ca, cb, input logic [1:0] a, input logic [3:0] p, output logic [1:0] q);
+    logic [1:0] addr;
+    logic [{bounds}] payload;
+    always_ff @(posedge ca) begin addr <= a; payload <= p; end
+    always_ff @(posedge cb) q <= payload[{select}];
+endmodule"""
+                with self.subTest(bounds=bounds, select=select):
+                    _, net = self.run_case(rtl, "--extended-checks")
+                    self.check_q_pins(net, {
+                        "addr": {(1, j, "control") for j in range(2)},
+                        "payload": {(i, i % 2, "data") for i in range(4)},
+                    })
 
     def test_guarded_padding_keeps_prior_and_competing_controls(self):
         for name, rtl, pins in padded_writes():

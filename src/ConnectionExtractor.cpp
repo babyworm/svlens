@@ -4498,7 +4498,7 @@ bool ConnectionExtractor::recordGuardedFlow(const slang::ast::Statement& body, c
     };
     if (!scan(scan, body, 0) || outputs.empty() || writes < 2)
         return false;
-    if (!guarded && !(computed && outputs.size() > 1)) {
+    if (!guarded && !computed) {
         // Leave independent copies on the positional path.
         bool readsTarget = false;
         auto visitor = makeVisitor([&](auto&, const NamedValueExpression& ref) {

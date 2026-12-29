@@ -12,6 +12,7 @@ BIN = Path(sys.argv.pop(1)).resolve()
 HERE = Path(__file__).resolve().parents[1] / "bench/conn_arrays"
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "cdc_structural/routes"))
+from decode.check_decode import cases as decode_cases
 from gaps.check_gaps import DESTS as GAP_DESTS
 from gaps.check_gaps import cases as gap_cases
 from loops.check_loops import designs as copy_loops
@@ -162,17 +163,23 @@ endmodule"""
         self.check_array_patterns({0, 10, 11, 13, 14})
 
     def test_grouped_block_keeps_each_output_guard_and_reduction_separate(self):
-        rtl = (HERE / "gaps/gaps.sv").read_text()
-        for mode, name, expected in gap_cases():
+        self.check_request("gaps", gap_cases(), 9, GAP_DESTS)
+
+    def test_onehot_decode_does_not_lose_address_bits_after_a_default_write(self):
+        self.check_request("decode", decode_cases(), 107)
+
+    def check_request(self, fixture, cases, width, destinations=("top.rx.d",)):
+        rtl = (HERE / fixture / f"{fixture}.sv").read_text()
+        for mode, name, expected in cases:
             for options in ((), ("--trace", "top.rx.d")):
                 with self.subTest(name=name, options=options):
                     doc, trace = self.analyze(rtl, "top", f"-GMODE={mode}", *options)
                     actual = []
                     for edge in doc["connections"]:
                         dst = edge["dest"]
-                        if dst not in GAP_DESTS:
+                        if dst not in destinations or not edge["source"].startswith("top.tx.q["):
                             continue
-                        self.assertEqual(edge["source"], "top.tx.q[8:0]")
+                        self.assertEqual(edge["source"], f"top.tx.q[{width - 1}:0]")
                         if "source_bits" in edge:
                             lo, hi = span(edge["source_bits"])
                             self.assertEqual(lo, hi)

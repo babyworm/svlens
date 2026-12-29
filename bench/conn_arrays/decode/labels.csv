@@ -1,0 +1,9 @@
+mode,name,bits
+0,continuous,60 61 62 63
+1,single,60 61 62 63
+2,bank,60 61 62 63
+3,both,60 61 62 63 64
+4,page,63 64
+5,overwrite,63 64
+6,neighbor,
+7,split,62 63

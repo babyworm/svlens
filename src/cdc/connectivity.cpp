@@ -4380,6 +4380,50 @@ void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, 
     }
 }
 
+// A control dependency covers every Q/D pair in its rectangle. If the
+// retained rectangles cover the entire pair of FFs, dropped control
+// occurrences cannot add a pin. A data occurrence could add another role.
+static bool completeControlMap(const FFEdge& edge) {
+    const int width = edge.source->bitSpan(), height = edge.dest->bitSpan();
+    if (width <= 0 || height <= 0 || edge.bit_routes.empty())
+        return false;
+    bool whole = false;
+    for (const auto& r : edge.bit_routes) {
+        if (!r.control || r.positional || r.broadcast || r.src_lo < 0 || r.src_hi > width || r.src_lo >= r.src_hi ||
+            r.dst_lo < 0 || r.dst_hi > height || r.dst_lo >= r.dst_hi)
+            return false;
+        whole |= r.src_lo == 0 && r.src_hi == width && r.dst_lo == 0 && r.dst_hi == height;
+    }
+    if (whole)
+        return true;
+
+    std::vector<const BitRoute*> ordered;
+    ordered.reserve(edge.bit_routes.size());
+    for (const auto& r : edge.bit_routes)
+        ordered.push_back(&r);
+    std::ranges::sort(ordered, {}, &BitRoute::dst_lo);
+    // For this source bit, join adjacent D intervals. The same coverage
+    // holds up to the nearest end of a rectangle used in the proof.
+    size_t budget = TraceGap::maxOrigins * 8;
+    for (int x = 0; x < width;) {
+        int y = 0, next = width;
+        for (const auto* r : ordered) {
+            if (!budget-- || r->dst_lo > y)
+                return false;
+            if (r->src_lo <= x && x < r->src_hi && y < r->dst_hi) {
+                next = std::min(next, r->src_hi);
+                y = r->dst_hi;
+                if (y == height)
+                    break;
+            }
+        }
+        if (y < height)
+            return false;
+        x = next;
+    }
+    return true;
+}
+
 void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, std::vector<CrossingReport>* boundaries,
                                             std::vector<PortSummary>* ports, const ClockDatabase* clocks,
                                             LogicPaths* paths) {
@@ -4410,17 +4454,22 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
             !context.missing_sources.contains(edge.dest))
             edge.source = nullptr;
     }
-    std::erase_if(edges_, [](const FFEdge& edge) { return !edge.source; });
-    for (auto& edge : edges_) {
+    // Unmapped indices still refer to the original edge order.
+    for (size_t index = 0; index < edges_.size(); ++index) {
+        auto& edge = edges_[index];
+        if (!edge.source)
+            continue;
         edge.bit_mapping_missing = edge.bit_routes.empty();
         const auto gap = context.incomplete.find(edge.dest->hier_path);
         edge.bit_mapping_partial = gap != context.incomplete.end();
         // Rules need the complete receiver cone. A displayed FF pair can
         // have all its lanes even if another source was sampled.
         edge.display_partial = edge.bit_mapping_partial &&
-                               (edge.display_partial || !edge.display_path || gap->second.issues != TraceGap::origins ||
-                                context.missing_sources.contains(edge.dest));
+                               (!edge.display_path || gap->second.issues != TraceGap::origins ||
+                                context.missing_sources.contains(edge.dest) || context.unmapped.contains(index) ||
+                                (edge.display_partial && !completeControlMap(edge)));
     }
+    std::erase_if(edges_, [](const FFEdge& edge) { return !edge.source; });
     if (paths)
         paths->incomplete = context.incomplete;
     if (!ports || !boundaries)

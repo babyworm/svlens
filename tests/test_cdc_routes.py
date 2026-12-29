@@ -29,6 +29,7 @@ from check_stages import stages
 from check_wide import designs
 from cone.check_cone import cases as cone_cases
 from cone.check_windows import cases as window_cases
+from control_cover.check_cover import cases as control_selectors
 from crowded_prefix.check_prefix import cases as prefix_cases
 from crowded_prefix.check_prefix import pressure as prefix_pressure
 from enable.check_labels import designs as enabled_stages
@@ -594,7 +595,7 @@ endmodule"""
                 expected = ("INFO", "two_ff") if label == "tag" else ("VIOLATION", "none")
                 self.assertEqual((crossing["category"], crossing["sync_type"]), expected)
 
-    def test_selected_lanes_fold_only_a_shared_source_interval(self):
+    def test_selected_lanes_need_a_shared_interval_or_complete_control_coverage(self):
         for form, width, n, rtl in sampled_selects():
             split = form in ("mixed", "sliced")
             for args in ((), ("--extended-checks",)):
@@ -613,10 +614,15 @@ endmodule"""
                         wide = dst["name"] == "top.wide"
                         varies = split and src == "top.src"
                         limited = n >= 32 and (varies or (wide and not split))
+                        control = dst["name"] == "top.guarded"
+                        if control and varies and n == 33:
+                            # The last 128 bits restore all three select pins.
+                            self.assertEqual(bits["count"], width)
+                            self.assertEqual(bits["primary"]["kind"], "control")
+                            limited = False
                         self.assertEqual(bool(flags & 64), limited, (src, dst["name"]))
                         if wide:
                             continue
-                        control = dst["name"] == "top.guarded"
                         self.assertEqual(bool(flags & 16), control)
                         if not varies:
                             self.assertEqual(bits["count"], 1)
@@ -629,6 +635,35 @@ endmodule"""
                                 self.assertEqual([bits[k]["source"] for k in ("primary", "alternate")],
                                                  [[0, 1], [2, 3]])
                     self.assertFalse(expected)
+
+    def test_complete_control_pin_coverage_survives_a_selector_cut(self):
+        for name, rtl, pins in control_selectors():
+            with self.subTest(name=name):
+                rows, net = self.run_case(rtl, "--extended-checks")
+                expected = {pair for pair, roles in pins.items() if roles}
+                asynchronous = {(f"top.{a}", f"top.{b}") for a, b in expected if not a.startswith("rows[")}
+                self.assertCountEqual([(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"],
+                                      asynchronous)
+                sampled = int(name.split("_")[-1]) > 4096
+                self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), sampled)
+                for (a, b, flags, *_), index in zip(net["edges"], net["edge_bits"], strict=True):
+                    src, dst = (net["nodes"][k]["name"].removeprefix("top.") for k in (a, b))
+                    expected.remove((src, dst))
+                    if src.startswith("rows["):
+                        continue
+                    with self.subTest(src=src, dst=dst):
+                        # The 4,097-bit selector loses src[1] -> hole[0] only.
+                        # The extra row at 4,225 supplies that exact pair again.
+                        partial = sampled and (src == "tag_q" or src == "src" and (
+                            name.startswith("sparse_") or dst in ("mixed", "updated")
+                            or (name == "roles_4097" and dst == "hole")))
+                        self.assertEqual(bool(flags & 64), partial)
+                        if not partial and all(role == "control" for _, _, role in pins[src, dst]):
+                            self.assertEqual(net["bit_maps"][index]["primary"]["kind"], "control")
+                        if sampled and src == "src" and dst != "last_wins":
+                            self.assertEqual(net["nodes"][b]["trace_issues"],
+                                             [{"kind": "origin_limit", "limit": 4096}])
+                self.assertFalse(expected)
 
     def test_sampled_bus_keeps_complete_tag_routes_per_pair(self):
         for mode, n, rtl, lo, repeat in sampled_pairs():

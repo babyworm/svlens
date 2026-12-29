@@ -154,12 +154,20 @@ A third uses that bit to control a mux.
 * `mixed` and `sliced` vary the source bit. At 4,097 bits the sampled
   outputs for `src` omit bit 1 even though index 1 reads it. Keep the
   partial marker. At 4,225 bits later copies happen to include all
-  three bits. The analysis keeps the warning because the retained
-  examples alone cannot establish that all dropped intervals recur.
+  three bits. Every control pin pair is now present on `guarded`.
+  The data and wide copy maps still need a partial marker.
 
 All six FF pairs per design are unprotected asynchronous reads. These
 are structural mapping checks. Different operators can share endpoints
 and still require distinct RTL examples.
+
+The [control coverage set](control_cover/README.md) checks 16,391 pin
+and role combinations across ten selectors, including 16,256 same-clock
+connections. A complete control map must cover every Q/D combination
+that sampling could have dropped. The receiver keeps its trace warning.
+A complete map describes the structural pin relations represented by
+the graph. It does not establish functional influence, enumerate every
+intermediate RTL path or change any CDC rule.
 
 ## Per-pad output clocks
 

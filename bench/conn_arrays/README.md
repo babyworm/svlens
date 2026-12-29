@@ -11,6 +11,13 @@ python3 check_oracle.py
 svlens conn arrays.sv --top top --format json -o out
 ```
 
+The [direction cases](directions/README.md) check opposite ranges, aliases and
+nested ports against an independent netlist. The [Earlgrey inventory](../opentitan/array_paths/README.md)
+checks direct copies across USB and crossbar ports on the full chip.
+Run `python3 tests/test_conn_arrays.py build-release/svlens` from the project
+root to check exact ranges, negative pairs, both trace directions and partial
+input severity in standalone and combined analysis.
+
 The four-state oracle checks all 512 binary combinations of `sel`, `a` and `b`. The clock is unused. Nine contested bits resolve to X whenever their independent drivers disagree, 256 times each. Ten undriven receiver bits stay Z. Every other observed bit takes both 0 and 1 without X or Z. The oracle compares each receiver word with every producer's distinct waveform and checks the receiver's flattened output. The waveforms establish these fixed direct copies, with no claim about arbitrary logic.
 
 In `switched` two complementary enables share one word without contention. Counting drivers alone can overreport this control. Both ascending and descending unpacked declarations are exercised, including nonzero bounds and a different packed bit direction across a port. Actual and formal unpacked dimensions use the same direction because Icarus 12 and Yosys with read_slang disagreed on opposite-direction binding in a separate probe.

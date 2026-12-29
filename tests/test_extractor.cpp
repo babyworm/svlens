@@ -1923,7 +1923,8 @@ TEST_CASE("Extractor: dynamic unpacked-array write reaches each possible consume
 
     bool zero = false;
     bool one = false;
-    bool portDynamic = false;
+    std::set<int64_t> dynamicOffsets;
+    std::set<int64_t> fixedOffsets;
     for (const auto& conn : graph.connections) {
         const auto source = conn.source.fullPath();
         const auto dest = conn.dest.fullPath();
@@ -1940,16 +1941,33 @@ TEST_CASE("Extractor: dynamic unpacked-array write reaches each possible consume
             zero |= dest == "dynamic_array_write_top.u_zero.i_data";
             one |= dest == "dynamic_array_write_top.u_one.i_data";
         }
-        if (source == "dynamic_array_write_top.u_port_source.o_data" &&
-            dest == "dynamic_array_write_top.u_port_dynamic.i_data") {
+        if (source != "dynamic_array_write_top.u_port_source.o_data")
+            continue;
+        if (dest == "dynamic_array_write_top.u_port_dynamic.i_data") {
             CHECK(conn.kind == ConnectionKind::Approximate);
-            CHECK_FALSE(conn.sourceBits);
-            portDynamic = true;
+            if (!conn.sourceBits) {
+                CHECK_FALSE(conn.destBits);
+                continue;
+            }
+            dynamicOffsets.insert(conn.sourceBits->low);
+        } else if (dest == "dynamic_array_write_top.u_port_zero.i_data" ||
+                   dest == "dynamic_array_write_top.u_port_one.i_data") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            CHECK(conn.sourceBits->low == (dest == "dynamic_array_write_top.u_port_zero.i_data" ? 8 : 0));
+            fixedOffsets.insert(conn.sourceBits->low);
+        } else {
+            continue;
         }
+        REQUIRE(conn.destBits);
+        CHECK(conn.sourceBits->high == conn.sourceBits->low + 7);
+        CHECK(conn.destBits->low == 0);
+        CHECK(conn.destBits->high == 7);
     }
     CHECK(zero);
     CHECK(one);
-    CHECK(portDynamic);
+    CHECK(dynamicOffsets == std::set<int64_t>{0, 8});
+    CHECK(fixedOffsets == std::set<int64_t>{0, 8});
 }
 
 TEST_CASE("Extractor: concatenations preserve positional bit flow through chains", "[extractor][slice][concat]") {
@@ -2109,7 +2127,17 @@ TEST_CASE("Extractor: constant unpacked-array elements retain positional bit flo
     for (const auto& conn : graph.connections) {
         if (conn.source.fullPath() == "unpacked_array_element_top.u_whole.o_data" &&
             conn.dest.fullPath() == "unpacked_array_element_top.u_whole_sink.i_data") {
-            CHECK(conn.kind == ConnectionKind::Approximate);
+            if (!conn.sourceBits) {
+                CHECK(conn.kind == ConnectionKind::Approximate);
+                CHECK_FALSE(conn.destBits);
+                continue;
+            }
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 7);
             foundWholeArrayPort = true;
         }
         if (conn.source.fullPath() == "unpacked_array_element_top.u_other.o_data" &&

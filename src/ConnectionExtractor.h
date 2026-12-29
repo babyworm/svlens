@@ -106,6 +106,7 @@ private:
                      const PortInfo* port = nullptr);
     static std::optional<WireRange> resolveWireRange(const slang::ast::Expression& expr, const std::string& scopePath,
                                                      uint32_t portWidth);
+    static std::vector<WireRange> arrayWords(const slang::ast::Type& type, const std::string& key);
     struct Candidate {
         WireRange wire;
         uint32_t offset = 0;
@@ -235,6 +236,7 @@ private:
         std::string net;
         uint32_t netWidth = 0;
         uint32_t narrowestWidth = 0;
+        bool mappedArray = false;
     };
     std::unordered_map<std::string, std::vector<NetBinding>> netMap_;
     struct RangeBinding {

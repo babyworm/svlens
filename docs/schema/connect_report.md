@@ -255,6 +255,15 @@ earlier entry already waived it. Each has the fields of
   explicit size cast of a resolved signal or unsigned concatenation. Signed high
   bits can appear as repeated one-bit links from the
   source sign bit.
+  A fixed-size unpacked port with integral elements uses the total bit count.
+  For equivalent named arrays of at most 4,096 bits, matching words are
+  paired in declaration order across port bindings and whole-array copies.
+  Offset zero is at the right bound of every dimension. For example,
+  `logic [7:0] a [0:1]` connects `a[0]` to `b[5]` of a formal
+  `logic [7:0] b [5:4]`, both at offsets 8 through 15. Dynamic indices
+  keep each possible word approximate. An aggregate dependency without bit
+  ranges can coexist with individual ranges. Missing drivers use the same
+  ordinal offsets in `undriven_bits`.
   The default report and both directions of `--trace` use the same local
   bit dependencies for supported packed expressions. A source bit affects
   a result bit if changing that source alone can change the result for at

@@ -1,0 +1,150 @@
+"""Compare fixed-array paths, absent sources and gaps against independent labels."""
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BIN = Path(sys.argv.pop(1)).resolve()
+HERE = Path(__file__).resolve().parents[1] / "bench/conn_arrays"
+
+
+def span(bits):
+    return bits["low"], bits["high"]
+
+
+class ArrayPorts(unittest.TestCase):
+    def analyze(self, rtl, top, *options, sources=(), combined=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test.sv").write_text(rtl)
+            cmd = [BIN, "all" if combined else "conn", "test.sv", *sources, "--top", top, "-o", "out"]
+            if combined:
+                (root / "clocks.sgdc").write_text(f"current_design {top}\nclock -name {top}.clk -period 8 -domain A\n")
+                cmd += ["--cdc-sgdc", "clocks.sgdc", "--cdc-format", "json", "--conn-format", "json"]
+            else:
+                cmd += ["--format", "json", "--fail-on", "error"]
+            run = subprocess.run([*cmd, *options], cwd=root, check=False, capture_output=True, text=True, timeout=30)
+            self.assertIn(run.returncode, range(255), run.stderr)
+            report = root / ("out/conn" if combined else "out") / "connect_report.json"
+            doc = json.loads(report.read_text())
+            if not combined:
+                self.assertEqual(run.returncode, min(254, doc["summary"]["errors"]))
+            return doc, run.stdout + run.stderr
+
+    def check_pairs(self, doc, top, labels):
+        expected = {}
+        for pin, row in labels.items():
+            for source, (low, high) in row["sources"].items():
+                expected[top + "." + source, top + "." + pin] = list(enumerate(range(low, high + 1)))
+        actual = {}
+        for edge in doc["connections"]:
+            source, dest = (re.sub(r"\[\d+:\d+\]$", "", edge[key]) for key in ("source", "dest"))
+            if dest.removeprefix(top + ".") not in labels:
+                continue
+            self.assertEqual(edge["kind"], "direct", edge)
+            self.assertIn("dest_bits", edge)
+            start, end = span(edge["source_bits"])
+            low, high = span(edge["dest_bits"])
+            self.assertEqual(end - start, high - low)
+            actual.setdefault((source, dest), []).extend(
+                zip(range(start, end + 1), range(low, high + 1), strict=True))
+        self.assertEqual({key: sorted(pairs) for key, pairs in actual.items()}, expected)
+
+    def check_gaps(self, doc, top, labels, severity="ERROR"):
+        expected = {top + "." + key: [tuple(r["gaps"])] for key, r in labels.items() if r["gaps"]}
+        gaps = {}
+        for issue in doc["issues"]:
+            if issue["type"] != "UNDRIVEN_INPUT":
+                continue
+            self.assertEqual(issue["severity"], severity, issue)
+            self.assertNotIn(issue["port"], gaps)
+            gaps[issue["port"]] = [span(r) for r in issue["undriven_bits"]]
+        self.assertEqual(gaps, expected)
+
+    def test_array_ports(self):
+        data = json.loads((HERE / "labels.json").read_text())
+        rtl = (HERE / "arrays.sv").read_text()
+        for combined in (False, True):
+            for warn in (False, True):
+                with self.subTest(combined=combined, warn=warn):
+                    flag = "--conn-warn-partial-inputs" if combined else "--warn-partial-inputs"
+                    doc, _ = self.analyze(rtl, data["top"], *((flag,) if warn else ()), combined=combined)
+                    self.check_gaps(doc, data["top"], data["inputs"], "WARN" if warn else "ERROR")
+                    self.check_pairs(doc, data["top"], data["inputs"])
+
+    def test_fanin_and_fanout_match_the_named_array_slot(self):
+        rtl = (HERE / "arrays.sv").read_text()
+        labels = json.loads((HERE / "labels.json").read_text())["inputs"]
+        for source, dest in (("top.tx0.q", "top.arr.d"), ("top.tx3.q", "top.descending.d"),
+                             ("top.fill[1].active.u.q", "top.missing.d")):
+            for start, target in ((source, dest), (dest, source)):
+                with self.subTest(port=start):
+                    doc, trace = self.analyze(rtl, "top", "--trace", start)
+                    self.assertIn(target, trace)
+                    self.check_pairs(doc, "top", labels)
+
+    def test_opposite_directions_aliases_and_nested_arrays(self):
+        fixture = HERE / "directions"
+        data = json.loads((fixture / "labels.json").read_text())
+        doc, _ = self.analyze((fixture / "directions.sv").read_text(), data["top"])
+        self.check_pairs(doc, data["top"], data["inputs"])
+        self.check_gaps(doc, data["top"], data["inputs"])
+
+    def test_a_copied_gap_remains_upstream_even_with_warning_mode(self):
+        rtl = """module tx(input wire [3:0] a, output wire [3:0] d);
+    assign d = a;
+endmodule
+module rx(input wire [3:0] d [1:0]); endmodule
+module top(input wire [3:0] a);
+    wire [3:0] words [0:1], relay [5:4];
+    tx p(a, words[0]);
+    assign words[1][3:2] = a[3:2];
+    assign relay = words;
+    rx observed(relay);
+endmodule"""
+        doc, _ = self.analyze(rtl, "top", "--warn-partial-inputs")
+        labels = {"observed.d": {"gaps": [0, 1], "sources": {"p.d": [4, 7]}}}
+        self.check_gaps(doc, "top", labels)
+        self.check_pairs(doc, "top", labels)
+
+    def test_whole_array_mux_keeps_both_sources_without_inventing_direct_copies(self):
+        rtl = """module tx(input wire [7:0] a, output wire [3:0] o [0:1]);
+    assign o[0] = a[7:4];
+    assign o[1] = a[3:0];
+endmodule
+module rx(input wire [3:0] i [0:1]); endmodule
+module top(input logic [7:0] a, b, input logic sel);
+    wire [3:0] x [0:1], y [0:1];
+    tx ta(a,x), tb(b,y);
+    logic [3:0] target [0:1];
+    always_comb target = sel ? x : y;
+    rx r(target);
+endmodule"""
+        doc, _ = self.analyze(rtl, "top")
+        self.assertCountEqual([(edge["source"], edge["dest"], edge["kind"]) for edge in doc["connections"]],
+                              [(f"top.t{p}.o[7:0]", "top.r.i[7:0]", "approximate") for p in "ab"])
+        self.assertEqual(doc["issues"], [])
+
+    def test_timer_probe(self):
+        data = json.loads((HERE / "labels.json").read_text())["timer"]
+        source = HERE.parent / "opentitan/.ot-src/hw/ip/rv_timer/rtl/timer_core.sv"
+        if not source.exists():
+            self.skipTest("OpenTitan checkout required for timer_core")
+        rtl = (HERE / "timer_probe.sv").read_text()
+        pin, top = data["input"], data["top"]
+        for repaired in (0, 1):
+            with self.subTest(repaired=repaired):
+                doc, trace = self.analyze(rtl, top, "-G", f"Repair={repaired}", "--trace", f"{top}.{pin}",
+                                          sources=[source])
+                self.assertIn("timer_probe.source.q", trace)
+                labels = {pin: dict(data, gaps=None if repaired else data["gaps"])}
+                self.check_pairs(doc, top, labels)
+                self.check_gaps(doc, top, labels)
+
+
+if __name__ == "__main__":
+    unittest.main()

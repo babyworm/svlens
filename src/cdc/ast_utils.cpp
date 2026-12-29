@@ -10,6 +10,7 @@
 #include "slang/ast/expressions/OperatorExpressions.h"
 #include "slang/ast/expressions/SelectExpressions.h"
 #include "slang/ast/expressions/ConversionExpression.h"
+#include "slang/ast/expressions/LiteralExpressions.h"
 #include "slang/ast/statements/MiscStatements.h"
 #include "slang/ast/statements/ConditionalStatements.h"
 #include "slang/ast/statements/LoopStatements.h"
@@ -1965,7 +1966,59 @@ bool sameTaskCopy(const slang::ast::Statement& a, const slang::ast::Statement& b
     };
     const auto* x = copy(a);
     const auto* y = copy(b);
-    return x && y && sameTaskSignal(x->left(), y->left()) && sameTaskSignal(x->right(), y->right());
+    if (!x || !y || !sameTaskSignal(x->left(), y->left()))
+        return false;
+    if (sameTaskSignal(x->right(), y->right()))
+        return true;
+    const auto* l = x->right().unwrapImplicitConversions().as_if<IntegerLiteral>();
+    const auto* r = y->right().unwrapImplicitConversions().as_if<IntegerLiteral>();
+    return l && r && l->type->isMatching(*r->type) && exactlyEqual(l->getValue(), r->getValue());
+}
+
+// A wildcard in every relevant key makes that field of a concatenated
+// selector immaterial. A final item that repeats the default cannot affect
+// priority. The same item before a different write can still mask it.
+std::vector<const slang::ast::Expression*> caseSelectors(const slang::ast::CaseStatement& choice) {
+    using namespace slang::ast;
+    const bool x = choice.condition == CaseStatementCondition::WildcardXOrZ;
+    const auto* concat = choice.expr.as_if<ConcatenationExpression>();
+    if (!concat || (!x && choice.condition != CaseStatementCondition::WildcardJustZ) ||
+        choice.check != UniquePriorityCheck::None || !concat->type->isIntegral())
+        return {&choice.expr};
+    const auto width = concat->type->getBitWidth();
+    if (!width || width > 4096)
+        return {&choice.expr};
+    std::vector<bool> live(width);
+    size_t budget = 65536;
+    bool tail = choice.defaultCase != nullptr;
+    for (const auto& item : std::views::reverse(choice.items)) {
+        tail = tail && sameTaskCopy(*item.stmt, *choice.defaultCase);
+        for (const auto* key : item.expressions) {
+            const auto* literal = key ? key->unwrapImplicitConversions().as_if<IntegerLiteral>() : nullptr;
+            if (!literal || literal->type->getBitWidth() != width || width > budget)
+                return {&choice.expr};
+            budget -= width;
+            if (tail)
+                continue;
+            auto bits = literal->getValue();
+            for (slang::bitwidth_t i = 0; i < width; ++i) {
+                const auto bit = bits[i];
+                if (!bit.isUnknown() || (!x && bit.value != slang::logic_t::z.value))
+                    live[i] = true;
+            }
+        }
+    }
+    std::vector<const Expression*> fields;
+    auto hi = width;
+    for (const auto* field : concat->operands()) {
+        if (!field || field->type->getBitWidth() > hi || (!field->getConstant() && !isPlainCopy(*field)))
+            return {&choice.expr};
+        const auto lo = hi - field->type->getBitWidth();
+        if (std::find(live.begin() + lo, live.begin() + hi, true) != live.begin() + hi)
+            fields.push_back(field);
+        hi = lo;
+    }
+    return hi || fields.size() == concat->operands().size() ? std::vector{&choice.expr} : fields;
 }
 
 // Only the final statement may return early. Keep every preceding
@@ -2482,6 +2535,33 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nodes.emplace<ConditionalStatement>(nodes.copyFrom<ConditionalStatement::Condition>({&guard, 1}),
                                                        branch->check, *yes, no, expr.sourceRange);
         }
+        if (const auto* choice = stmt.as_if<CaseStatement>()) {
+            const auto* selector = bind(bind, choice->expr, 0);
+            if (!selector)
+                return nullptr;
+            // Preserve first-match priority and the original wildcard mode.
+            // Case items can themselves refer to task inputs.
+            std::vector<CaseStatement::ItemGroup> items;
+            for (const auto& item : choice->items) {
+                std::vector<const Expression*> keys;
+                for (const auto* key : item.expressions) {
+                    const auto* value = key ? bind(bind, *key, 0) : nullptr;
+                    if (!value)
+                        return nullptr;
+                    keys.push_back(value);
+                }
+                const auto* body = self(self, *item.stmt, true);
+                if (!body)
+                    return nullptr;
+                items.push_back({nodes.copyFrom<const Expression*>(keys), body});
+            }
+            const auto* fallback = choice->defaultCase ? self(self, *choice->defaultCase, true) : nullptr;
+            if (choice->defaultCase && !fallback)
+                return nullptr;
+            return nodes.emplace<CaseStatement>(choice->condition, choice->check, *selector,
+                                                nodes.copyFrom<CaseStatement::ItemGroup>(items), fallback,
+                                                expr.sourceRange);
+        }
         const auto* effect = stmt.as_if<ExpressionStatement>();
         if (effect && effect->expr.kind == ExpressionKind::Call) {
             if (singleUse)
@@ -2853,7 +2933,7 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
         for (const auto* assignment : assignmentsIn(cs.expr))
             assign(*assignment);
         // Matching depends on the selector and preceding item expressions.
-        std::vector<const slang::ast::Expression*> guards{&cs.expr};
+        auto guards = caseSelectors(cs);
         auto arm = [&](const slang::ast::Statement& branch) {
             const auto first = assignments.size();
             collect(branch, assignments);

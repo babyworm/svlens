@@ -80,7 +80,8 @@ Each family in `routes` has two views. Their populations overlap. Do
 not add their totals. The nine original in-budget families have 266 alert labels
 and 388 graph labels. Long calls in the original task suite add eight
 labels to each. Bounded tasks add 66 alert and 73 graph labels. Ordered
-task writes add 42 labels to each view. Count active pairs in pressure
+task writes add 52 labels to each view. Function branches add 16 pairs
+and complementary guards add 10 to each view. Count active pairs in pressure
 cases as misses when only a coverage notice is available.
 
 * `alerts` follows the same policy as `datasets`. `observed` is a row
@@ -126,6 +127,7 @@ python3 -B "$d/tasks/bounded/check_labels.py" --sat --boundaries
 python3 -B "$d/tasks/priority/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
+python3 -B "$d/tasks/bindings/branches/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/effects/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/predecessors/check_labels.py" --sat
@@ -167,6 +169,10 @@ python3 -B "$d/tasks/bindings/references/check_labels.py" --sat
   add 82 pairs across 21 circuits. All three synthesis stages agree on
   the 47 active and 35 absent pairs. Five additional controls with side
   effects have their own comparison to keep evaluation order explicit.
+* [Branch cases](../tasks/bindings/branches/README.md) include complete
+  conditional functions, call arguments and two complementary writes to a
+  local. All three netlist stages agree on the 25 active pairs and one
+  absent pair. Four incomplete writes stay outside this score.
 * [Ordered function effects](../tasks/bindings/effects/README.md) add
   34 active and 30 absent pairs across 16 circuits. Score only the two
   launch FFs against the two receivers. Seven contrasts and two calls

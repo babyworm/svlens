@@ -108,6 +108,10 @@ assignment as overwritten would incorrectly select the original `r`.
 They label each pin across three synthesis stages and keep one undriven
 example separate from the 58 scored pairs.
 
+The [branch controls](branches/README.md) add 12 designs where a conditional
+write can change the sampled result and four controls with a missing
+automatic local value. The latter exercise coverage diagnostics separately.
+
 ## Which values require a register?
 
 The [two-edge examples](temporaries/README.md) vary the starting state

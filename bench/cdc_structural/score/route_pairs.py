@@ -19,6 +19,7 @@ from pages.check_pages import writes
 from repeat.compare import Network
 from tasks.bindings.actuals.check_labels import cases as binding_actuals
 from tasks.bindings.boundaries.check_labels import cases as binding_boundaries
+from tasks.bindings.branches.check_labels import cases as binding_branches
 from tasks.bindings.check_labels import cases as bindings
 from tasks.bindings.effects.check_labels import cases as binding_effects
 from tasks.bindings.predecessors.check_labels import cases as predecessors
@@ -105,7 +106,7 @@ def cases():
         yield case
 
     for call in chain(
-        bindings(), binding_boundaries(), binding_actuals(), binding_effects(), predecessors(),
+        bindings(), binding_boundaries(), binding_branches(), binding_actuals(), binding_effects(), predecessors(),
         references.cases(), references.controls(),
     ):
         # Preserve mux arms that disappear when tied selectors settle.

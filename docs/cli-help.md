@@ -449,7 +449,9 @@ and diagnostic evidence. Share it with the same care as the RTL.
    possible writes when recorded. Use **Signals** to start from any exported
    signal, including one without a finding.
 3. Set **Depth** from 1 to 5 to change the visible neighbourhood. This leaves
-   analysis limits unchanged. Drag the background to pan, scroll to zoom and
+   analysis limits unchanged. Select **Pair only** on a CDC path to focus
+   on its two endpoints. Select it again to restore the previous depth.
+   Drag the background to pan, scroll to zoom and
    click the percentage to fit. With the graph focused, use `+`, `-` and
    `0`. Use Alt+Left or Alt+Right to revisit up to 120 selections, including
    the active evidence tab, filters and graph depth. Esc exits the expanded canvas.

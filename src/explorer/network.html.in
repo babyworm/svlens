@@ -52,6 +52,7 @@ R"SVLENSVIEW(
       <button id="nx-back" title="Go back" aria-label="Back">←</button>
       <button id="nx-forward" title="Go forward" aria-label="Forward">→</button>
       <div id="nx-current"></div><div class="nx-space"></div>
+      <button id="nx-pair" hidden aria-pressed="false" title="Show only this launch and capture pair">Pair only</button>
       <label for="nx-depth">Depth</label>
       <select id="nx-depth" aria-label="Neighbourhood depth">
         <option>1</option><option>2</option><option>3</option><option>4</option><option>5</option>

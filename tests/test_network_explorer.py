@@ -682,6 +682,33 @@ clock -name aclk -domain D -period 10
         self.inspector.get_by_label("Capture bit").fill("99")
         expect(self.inspector).to_contain_text("outside")
 
+    def test_pair_focus_keeps_the_selected_bits_and_restores_the_neighbourhood(self):
+        self.page.set_viewport_size({"width": 900, "height": 700})
+        report = self.open_report("cdc", "top", rtl=mapped_rtl)
+        row, = [r for r in report["crossings"] if r["dest"] == "top.mixed"]
+        self.finding(row["id"], row["id"])
+        self.inspector.locator("#nx-bits-tab").click()
+        self.inspector.locator("[data-mapping]").last.click()
+        self.page.locator("#nx-depth").select_option("2")
+        nodes = self.scene.locator("[data-node]")
+        expect(nodes).to_have_count(5)
+        pair = self.page.get_by_role("button", name="Pair only", exact=True)
+        pair.click()
+        expect(pair).to_have_attribute("aria-pressed", "true")
+        expect(self.page.locator("#nx-depth")).to_be_disabled()
+        expect(nodes).to_have_count(2)
+        expect(self.scene.locator("[data-edge]")).to_have_count(1)
+        expect(self.page.locator("#nx-path")).to_contain_text("mixed[7]")
+        self.scene.locator('[data-node="top.word"]').press("Enter")
+        expect(pair).to_be_hidden()
+        expect(self.page.locator("#nx-depth")).to_be_enabled()
+        self.page.locator("#nx-back").click()
+        expect(nodes).to_have_count(2)
+        expect(pair).to_have_attribute("aria-pressed", "true")
+        pair.press("Enter")
+        expect(nodes).to_have_count(5)
+        expect(self.page.locator("#nx-depth")).to_have_value("2")
+
     def test_bit_filters_use_rtl_indices_and_page_long_pin_lists(self):
         rtl = """module top(input logic a, b, input logic [0:95] d, output logic [100:5] q);
         logic [0:95] p;

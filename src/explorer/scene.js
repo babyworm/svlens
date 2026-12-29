@@ -147,7 +147,11 @@ const clockLabels = new Map([
 ]);
 
 function drawGraph(state) {
-  const graph = neighbourhood(state, Number($('depth').value));
+  const pair = !!(state.routeEdge && state.pairOnly);
+  $('pair').hidden = !state.routeEdge;
+  $('pair').setAttribute('aria-pressed',String(pair));
+  $('depth').disabled = pair;
+  const graph = pair ? neighbourhood({edge:state.routeEdge},0) : neighbourhood(state,Number($('depth').value));
   const {layers,placement,links,primary,roots,focus} = graph;
   const f = state.index == null ? null : findings[state.index];
   world.replaceChildren();
@@ -244,6 +248,7 @@ function drawGraph(state) {
       'aria-label':label + ' from ' + e.a.name + ' to ' + e.b.name + detail});
     if (e===state.via) g.setAttribute('data-followed','');
     activate(g, () => visit({edge:e, origin: active ? state.index ?? state.origin : undefined,
+      pairOnly:e===state.routeEdge && state.pairOnly,
       mapping:e===state.routeEdge ? state.mapping : undefined,
       branch:e===state.routeEdge ? state.branch : undefined, hop:e===state.routeEdge ? state.hop : undefined}));
     draw(g,'title',{},label+' · '+e.a.name+' → '+e.b.name+detail);
@@ -282,7 +287,8 @@ function drawGraph(state) {
     drawNode(n,p,roots.has(n),n===state.node,compact,selection);
   }
   bounds = {x:minX,y:minY,w:maxX-minX,h:maxY-minY};
-  const hint = [positions.size + ' signals', links.size + ' links'];
+  const hint = [positions.size+(positions.size===1?' signal':' signals'),links.size+(links.size===1?' link':' links')];
+  if (pair) hint.push('Pair only');
   if (graph.clipped) hint.push('Partial view · follow a signal for more');
   if (network.truncated) hint.push('Dependency export limited');
   if ([...links].some(e => wireKind(e) === 'control')) hint.push('Dashed control');

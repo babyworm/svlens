@@ -497,6 +497,12 @@ function show() {
 }
 $('back').onclick = () => goTo(cursor-1);
 $('forward').onclick = () => goTo(cursor+1);
+$('pair').onclick = () => {
+  const state = current();
+  state.pairOnly = !state.pairOnly;
+  delete state.camera;
+  drawGraph(state);
+};
 $('depth').onchange = () => { delete current().camera; drawGraph(current()); };
 $('expand').onclick = () => {
   const expanded = root.classList.toggle('nx-expanded');

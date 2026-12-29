@@ -96,6 +96,9 @@ body.nx-active > :not(#nx) { display: none !important; }
 #nx-toolbar label { margin: 0 6px; color: var(--muted); font: 12px system-ui; letter-spacing: normal; text-transform: none; }
 #nx-toolbar select { padding: 3px 4px; }
 #nx-toolbar button { display:inline-grid; place-items:center; font: 17px/1 system-ui; height:30px; min-width:29px; padding:0 6px; color:#c1d2e4; }
+#nx-toolbar #nx-pair { font:12px system-ui; white-space:nowrap; border-color:var(--line); }
+#nx-toolbar #nx-pair[aria-pressed=true] { color:var(--accent); background:#18333e; border-color:var(--accent); }
+#nx-toolbar select:disabled { opacity:.5; cursor:default; }
 #nx-toolbar #nx-fit { font-size: 12px; min-width: 51px; font-variant-numeric: tabular-nums; }
 #nx .nx-vline { margin:0 7px; height:16px; border-left:1px solid #38495c; }
 #nx #nx-current { font: 13px var(--mono); margin-left:12px; }

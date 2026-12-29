@@ -124,6 +124,7 @@ python3 -B "$d/tasks/bindings/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/effects/check_labels.py" --sat
+python3 -B "$d/tasks/bindings/predecessors/check_labels.py" --sat
 ```
 
 * [Enable](../routes/enable/README.md) checks the crossing from `src`
@@ -165,6 +166,10 @@ python3 -B "$d/tasks/bindings/effects/check_labels.py" --sat
   34 active and 30 absent pairs across 16 circuits. Score only the two
   launch FFs against the two receivers. Seven contrasts and two calls
   with competing argument effects stay outside the population.
+* [Earlier writes](../tasks/bindings/predecessors/README.md) add 32 pairs
+  across eight tasks. These include the caller assignment that a later
+  task overwrites. Three independent controls check reversed statement
+  order, a conditional overwrite and swapped launch signals.
 * [Ordered task writes](../tasks/priority/README.md) check the final
   value of each receiver and independently vary data and guards for
   role labels. An earlier nonblocking assignment can affect a snapshot

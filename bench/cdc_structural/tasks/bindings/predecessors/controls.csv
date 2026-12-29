@@ -1,0 +1,4 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+predecessor_controls,pred_reversed,(t_i === 1'b1) ? p_i : 1'b0,data,control,p_i,data,absent
+predecessor_controls,pred_keep,(t_i === 1'b1) ? p_i : 1'b0,data,control,(t_i === 1'b1) ? 1'b0 : p_i,data,control
+predecessor_controls,pred_swapped,(p_i === 1'b1) ? t_i : 1'b0,control,data,p_i,data,absent

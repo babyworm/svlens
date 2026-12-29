@@ -12,6 +12,7 @@ if not __package__:
 from bench.cdc_structural.repeat.compare import columns
 from bench.opentitan.csr_snapshot import check_snapshot
 from bench.opentitan.i2c_index import check_index
+from bench.opentitan.spi_filter import check_filter
 from bench.opentitan.word_index import check_words
 
 
@@ -30,10 +31,11 @@ def labels():
         widths["top_earlgrey." + dst] = 64
     yield "word_index", widths, {(src, dst): pins for src, dst, pins in check_words.top_pairs()}, False
 
-    sources, sinks, paths = check_snapshot.top_labels()
-    stem = "top_earlgrey." + check_snapshot.STEM
-    widths = {stem + name: width for name, width in (sources | sinks).items()}
-    yield "csr_snapshot", widths, {(stem + s, stem + d): pins for (s, d), pins in paths.items()}, True
+    for name, reference in (("csr_snapshot", check_snapshot), ("spi_filter", check_filter)):
+        sources, sinks, paths = reference.top_labels()
+        stem = "top_earlgrey." + reference.STEM
+        widths = {stem + key: width for key, width in (sources | sinks).items()}
+        yield name, widths, {(stem + s, stem + d): pins for (s, d), pins in paths.items()}, True
 
 
 def measure(net, widths, truth, *, roles=False):

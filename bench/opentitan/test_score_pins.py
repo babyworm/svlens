@@ -34,6 +34,7 @@ class Measure(unittest.TestCase):
         }
         self.assertEqual(populations, {
             "i2c_index": (24, 855, 1050), "word_index": (11, 6528, 27136), "csr_snapshot": (8, 532, 2304),
+            "spi_filter": (256, 256, 1024),
         })
 
     def test_exact_roles_count_data_and_control_on_the_same_pins(self):

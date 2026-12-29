@@ -9,6 +9,7 @@ queues](cdc_audit/README.md), [conditional holds after reset](cdc_audit/top-earl
 [I²C index, interrupt and retention pins](i2c_index/README.md),
 [Word selection in the request FIFO and byte adapter](word_index/README.md),
 [Shared and private register readback fields](csr_snapshot/README.md),
+[SPI command filter bank and receiver lanes](spi_filter/README.md),
 [FF path comparison with Yosys](mux_projection/README.md),
 [open output audit](conn_audit/README.md)
 and [external FIFO comparisons](../oss_fifo/README.md).
@@ -262,7 +263,7 @@ FIFO Gray assertion, write/read FIFO no-step assertions, a req/ack contract,
 and a source-to-destination data-hold contract (6/6 references). All 975 SoC
 assert labels must link to JSON. None is a CDC safety verdict.
 
-## Check the I²C, word selection and readback pins
+## Check the I²C, word selection, readback and SPI filter pins
 
 Run the following on the pinned Earlgrey CDC graph from `--network-json`.
 An interactive `cdc_report.html` with the same graph also works.
@@ -273,7 +274,9 @@ python3 -B bench/opentitan/score_pins.py path/to/cdc_network.json --strict
 
 The independent references cover 1,050 I²C and 27,136 word selection Q/D
 bit pairs. The readback reference scores 2,304 Q/D and role combinations
-separately, including data and control paths on the same pins.
+separately, including data and control paths on the same pins. For the
+SPI filter, 256 launch FFs, two receiver bits and two roles give 1,024
+combinations. The SAT-checked filter has 256 active data paths.
 Missing graph edges stay in the denominator. Missing registers,
 partial traces and incomplete mappings invalidate the measurement.
 `--strict` also fails on any extra or missing pin. These counts measure

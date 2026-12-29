@@ -18,6 +18,11 @@ range and the intermediate signals on otherwise identical mappings.
 The [blocking assignment cases](comb_order/README.md) sample a shared
 temporary during a process and again after the last assignment.
 
+The [indexed part-select reads](index_reads/README.md) compare each of
+827 Q/D pairs in two register layouts with binary captures and mapped
+mux inputs from both Yosys frontends. The same RTL can give different
+structural paths at the two synthesis outputs.
+
 The [masked register writes](index_writes/README.md) check all prior word
 values against per-address capture tables. They distinguish mapped pins,
 inputs that can change a capture, and feedback that retains old bits.

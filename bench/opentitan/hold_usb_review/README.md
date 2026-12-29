@@ -6,6 +6,10 @@ filter, link word and both receiver stages start at arbitrary binary values.
 This extends the [startup test](../hold_usb_startup/README.md) to a later
 reconnect. A reset edge at the beginning of the observation is unnecessary.
 
+The [power-on replay](../hold_usb_clocks/README.md) checks whether
+the clock and reset controllers pass the relevant edges under explicit
+boot responses. Its traces and this proof describe the same FF pair.
+
 ## Scope
 
 The proof uses OpenTitan Earlgrey at

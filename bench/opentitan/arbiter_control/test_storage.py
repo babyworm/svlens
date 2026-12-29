@@ -36,6 +36,33 @@ class StorageScore(unittest.TestCase):
         result = score(*fixture())
         self.assertEqual((result["tp"], result["tn"], result["fp"], result["fn"]), (5460, 52, 0, 0))
 
+    def test_graph_only_uses_hidden_intervals_without_an_rdc_report(self):
+        _, graph = fixture()
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            score(None, graph)
+        for item in graph["bit_maps"]:
+            item.update(count=3, alternate=dict(item["primary"], dest=[107, 210]),
+                        more=[dict(item["primary"], dest=[210, 212])])
+        result = score(None, graph)
+        self.assertEqual((result["tp"], result["tn"], result["fp"], result["fn"]), (5460, 52, 0, 0))
+        last = graph["bit_maps"][0]["more"][0]
+        last["aligned"] = True
+        self.assertEqual(score(None, graph)["missing"], [(24, 0, 211), (24, 1, 210)])
+        for field, value in (("kind", "data"), ("dest", [210, 213]), ("source", [0, 1]),
+                             ("aligned", 1), ("source", [0, 2.0])):
+            with self.subTest(field=field, value=value):
+                original = last[field]
+                last[field] = value
+                with self.assertRaises(ValueError):
+                    score(None, graph)
+                last[field] = original
+
+    def test_extra_graph_intervals_must_also_agree_with_the_rdc(self):
+        report, graph = fixture()
+        graph["bit_maps"][0]["more"] = [{"source": [0, 2], "dest": [107, 211], "kind": "control"}]
+        with self.assertRaisesRegex(ValueError, "disagrees"):
+            score(report, graph)
+
     def test_overlapping_full_width_routes_count_each_pin_once(self):
         report, graph = fixture()
         for row, mapping in zip(report["crossings"], graph["bit_maps"], strict=True):

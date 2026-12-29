@@ -8,17 +8,29 @@ Run here with Python 3.10 or later. The unit tests are self-contained. The compa
 
 ```sh
 python3 -B test_storage.py
+python3 -B compare_storage.py --checkout /path/to/opentitan --svlens /path/to/svlens --graph-only --strict
 python3 -B compare_storage.py --checkout /path/to/opentitan --svlens /path/to/svlens --strict
 ```
 
 The CLI prints JSON. `extra` and `missing` list each pin as `[socket, mask bit, storage bit]`. With `--strict`, any extra or missing pin exits 1. An unreadable or incomplete comparison exits 2. The Python API provides `compare(checkout, svlens)` and `score(report, network)` for decoded CDC JSON and the HTML `network-data` object.
 
-## Why extended checks are needed
+## Independent graph and RDC checks
 
-The single-clock cut uses `cdc --extended-checks --format all`. Every mask bit has one asynchronous reset. The storage FFs have none. For this specific boundary, [reset analysis](../../../src/cdc/reset_rules.cpp) prints every control interval in one `Rdc_crossing` rationale per socket. The HTML graph supplies the route count, role and examples. The checker requires agreement, rejects partial evidence and merges overlapping intervals before counting. The rationale is human-readable text, so a format change can invalidate the comparison.
+`--graph-only` runs ordinary CDC analysis, reads the embedded
+[register network](../../../docs/schema/cdc_network.md) and decodes every
+retained control range. A pair of equally wide spans with `aligned` set
+contributes only corresponding positions. The checker rejects missing
+mappings, unknown roles, out-of-range offsets and partial edges. It does
+not read reset warnings or require their wording. Use `score(None, network)`
+to repeat this check on an existing report.
 
-The text cannot distinguish aligned lanes from all-to-all dependencies
-for equal multi-bit widths. The checker skips those ranges and refuses to
-score if any possible pin lacks independent coverage from another range.
+By default the comparison also enables extended checks and verifies the
+`Rdc_crossing` rationale for the 13 buffered sockets. Each mask FF has
+one asynchronous reset and the storage FFs have none. The RDC and graph
+ranges must agree. On older reports containing only examples, the checker
+uses the complete text and rejects ambiguous equal-width intervals unless
+all possible pins have independent coverage. The network-only comparison
+rejects these older reports when any range is missing.
 
-A route from both mask bits to the full 212-bit register adds four spare pairs per socket. Across 13 sockets this gives 5,460 TP, 52 FP, 0 FN and 0 TN. Excluding both spare offsets while preserving the payload gives 5,460 TP, 0 FP, 0 FN and 52 TN. These are local control-pin counts. Reset warning validity and whole-chip CDC accuracy require separate evaluation.
+Both modes returned 5,460 true positives, 52 true negatives and zero
+errors with the new export. A route from both mask bits to the full 212-bit register adds four spare pairs per socket. Across 13 sockets this gives 5,460 TP, 52 FP, 0 FN and 0 TN. Excluding both spare offsets while preserving the payload gives 5,460 TP, 0 FP, 0 FN and 52 TN. These are local control-pin counts. Reset warning validity and whole-chip CDC accuracy require separate evaluation.

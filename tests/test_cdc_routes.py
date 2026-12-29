@@ -23,6 +23,7 @@ from cone.check_windows import cases as window_cases
 from crowded_prefix.check_prefix import cases as prefix_cases
 from crowded_prefix.check_prefix import pressure as prefix_pressure
 from enable.check_labels import designs as enabled_stages
+from fsm_influence.check_fsm import cases as fsm_influence_cases
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes as page_writes
@@ -422,6 +423,43 @@ endmodule"""
                 self.assertCountEqual(observed, [
                     ("top.a", "top.whole", "aligned", [0, 2]), ("top.b", "top.whole", "aligned", [2, 4]),
                     ("top.a", "top.reduced", "dependency", [0, 1]), ("top.b", "top.reduced", "dependency", [0, 1])])
+
+    def test_settled_fsm_influence_does_not_waive_path_delay_risk(self):
+        for name, rtl, labels in fsm_influence_cases():
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(case=name, options=options):
+                    rows, net = self.run_case(rtl, *options)
+                    nodes = net["nodes"]
+                    self.assertCountEqual([(nodes[a]["name"], nodes[b]["name"]) for a, b, *_ in net["edges"]],
+                                          [("top." + src, "top.event_q")
+                                           for src, (_, path, _) in labels.items() if path])
+                    wanted = {"top." + src: active for src, (clock, path, active) in labels.items()
+                              if clock == "src_clk" and path}
+                    self.assertCountEqual([r["source"] for r in rows], wanted.keys())
+                    for row in rows:
+                        check = row["hold_check"]
+                        self.assertEqual(row["rule"], "Ac_cdc01")
+                        self.assertEqual(row["dest"], "top.event_q")
+                        if wanted[row["source"]]:
+                            self.assertEqual((row["category"], check["status"]), ("VIOLATION", "violated"))
+                            self.assertNotIn("settled_data_independent", check)
+                        elif name.startswith("priority_"):
+                            self.assertEqual((row["category"], check["status"]), ("INFO", "proven"))
+                            self.assertIn("arrive separately", row["rationale"])
+                        else:
+                            self.assertEqual((row["category"], check["status"]), ("VIOLATION", "unproven"))
+                            self.assertTrue(check.get("settled_data_independent"), check)
+                            self.assertIn("settled D", check["reason"])
+                            self.assertIn("glitch", check["reason"])
+                            self.assertIn("arrival", row["recommendation"])
+                            self.assertNotIn("search limits", row["recommendation"])
+                            self.assertFalse(check["trace"])
+
+        rtl = next(rtl for name, rtl, _ in fsm_influence_cases() if name == "start_lead")
+        (row,), _ = self.run_case(rtl, "--data-hold-bdd-nodes", "1")
+        self.assertEqual(row["hold_check"]["resource_limit"]["kind"], "bdd_nodes")
+        self.assertNotIn("settled_data_independent", row["hold_check"])
+        self.assertNotIn("arrival skew", row["recommendation"])
 
     def test_prefix_budget_counts_only_active_inputs_per_capture(self):
         for suite in (prefix_cases, prefix_pressure):

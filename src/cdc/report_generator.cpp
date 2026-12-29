@@ -2206,6 +2206,8 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                 out << ", \"settled_invariant\": true";
             if (hold.source_invariant)
                 out << ", \"source_invariant\": true";
+            if (hold.settled_data_independent)
+                out << ", \"settled_data_independent\": true";
             if (!hold.copy_lanes.empty()) {
                 out << ", \"copy_lanes\": [";
                 bool first = true;

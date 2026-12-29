@@ -1042,7 +1042,8 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
                     pending.push_back({&row, std::move(next)});
                     continue;
                 }
-                if (next.check.status != HoldCheck::Status::Unproven || next.check.step_limit)
+                if (next.check.status != HoldCheck::Status::Unproven || next.check.step_limit ||
+                    next.check.settled_data_independent)
                     result = std::move(next);
                 else if (const auto& stop = next.check.resource_limit) {
                     // Keep the earlier attempt's evidence, but explain why more steps did not settle the row.
@@ -1089,7 +1090,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
         }
         // Scalar modes simplify the graph before the search. Even early
         // exclusions and retries must carry the model's operating conditions.
-        if (status != HoldCheck::Status::Unproven)
+        if (status != HoldCheck::Status::Unproven || result.check.settled_data_independent)
             for (const auto* names : {&logic.model_case_names, &logic.input_case_names})
                 for (const auto& name : *names)
                     result.check.assumptions.push_back("SGDC set_case_analysis fixes " + name + ".");

@@ -1692,7 +1692,15 @@ private:
                         }
                         effort_.left = sender.effort_.left;
                     }
-                    throw GiveUp{unused_ + inactivePins("search")};
+                    out.no_condition = no_condition_;
+                    out.check.reason = unused_ + inactivePins("search");
+                    if (unreachable_capture_ && independentAtSettledD()) {
+                        out.check.settled_data_independent = true;
+                        out.check.reason += " In this binary model, changing only " + nameOf(query_.payload) +
+                                            " cannot change the settled D input of " + nameOf(query_.capture) +
+                                            ". Unequal path delays can still cause a glitch.";
+                    }
+                    return out;
                 }
                 phase_ = "review";
                 if (!allHeld(1, &out.check)) {
@@ -1864,6 +1872,29 @@ private:
     }
     bool isRegister(Bit x) const { return g_.node(x).kind == BitGraph::Kind::Register; }
     bool isInput(Bit x) const { return g_.node(x).kind == BitGraph::Kind::Input; }
+    // An unreachable enable alone says nothing about arbitrary FF values.
+    // Require a separate Boolean support check across the whole receiver.
+    bool independentAtSettledD() {
+        if (query_.payload.empty() || query_.payload.size() > MaxInvariantBits || query_.capture.empty() ||
+            query_.capture.size() > MaxTracked ||
+            !std::ranges::all_of(query_.payload, [&](Bit x) { return isRegister(x); }))
+            return false;
+        try {
+            for (Bit bit : query_.capture) {
+                if (!isRegister(bit))
+                    return false;
+                const auto support = g_.support(model_.ungated(bit));
+                if (!support || std::ranges::any_of(*support, [&](Bit x) {
+                        return (!isRegister(x) && !isInput(x)) || contains(query_.payload, x);
+                    }))
+                    return false;
+            }
+            return true;
+        } catch (const std::exception&) {
+            // Optional evidence must not displace the original diagnosis.
+            return false;
+        }
+    }
     bool isOpaque(Bit x) const { return g_.node(x).kind == BitGraph::Kind::Opaque; }
     bool isTracked(Bit leaf) const { return tracked_set_.contains(leaf); }
     // Input clocks that are declared to tick together count as one.

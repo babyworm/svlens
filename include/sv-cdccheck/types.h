@@ -616,6 +616,7 @@ struct HoldCheck {
     bool completion_invariant = false; // receiver can depend on the sender only after completion
     bool settled_invariant = false;  // sender reaches its steady value before the observed mode
     bool source_invariant = false; // retains any starting value throughout the declared mode
+    bool settled_data_independent = false; // stable logic only, reconverging paths may still glitch
 };
 
 struct PhaseControl {

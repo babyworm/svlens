@@ -514,6 +514,13 @@ bool hasHoldCounterexample(const sv_cdccheck::CrossingReport& c) {
     return c.hold_check && (c.hold_check->status == Status::Violated || c.hold_check->status == Status::Conditional);
 }
 
+std::string unprovenGuidance(const sv_cdccheck::HoldCheck& check) {
+    if (check.settled_data_independent)
+        return "Data-hold remains unproven. Review arrival skew where the paths reconverge and check for a glitch "
+               "at the receiving FF. ";
+    return "Data-hold remains unproven. Check the recorded assumptions and search limits. ";
+}
+
 void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {
     // An assumption can exclude a witness only if the integration actually enforces it.
     if (hasHoldCounterexample(c)) {
@@ -522,8 +529,7 @@ void appendDeclarationGuidance(sv_cdccheck::CrossingReport& c) {
         return;
     }
     if (c.hold_check && c.hold_check->status == sv_cdccheck::HoldCheck::Status::Unproven) {
-        c.recommendation =
-            "Data-hold remains unproven. Check the recorded assumptions and search limits. " + c.recommendation;
+        c.recommendation = unprovenGuidance(*c.hold_check) + c.recommendation;
         return;
     }
     // A missing enable or pulse-width contract needs its own review.
@@ -1131,8 +1137,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                 c.recommendation =
                     "Check that the declared environment excludes the data-hold counterexample. " + c.recommendation;
             else if (c.hold_check && c.hold_check->status == sv_cdccheck::HoldCheck::Status::Unproven)
-                c.recommendation =
-                    "Data-hold remains unproven. Review the search limits and assumptions. " + c.recommendation;
+                c.recommendation = unprovenGuidance(*c.hold_check) + c.recommendation;
             c.declaration = std::move(declaration);
             continue;
         }

@@ -718,6 +718,14 @@ has the path of that port: `top.bus.tx.valid`.
     values for each bit that keeps changing. A proof requires a state that
     covers every later transition within eight more iterations. Reaching
     the iteration limit alone cannot prove a lane invariant.
+  * `settled_data_independent: true` accompanies an `unproven` check when
+    no capture is reachable and a separate binary support check excludes
+    the entire sender from every settled receiver D bit. The check holds
+    other FF outputs and inputs fixed at arbitrary modeled values with
+    the clock gate open. Revisit the listed mode assumptions and inspect
+    arrival times at reconvergence. A transient can still reach D. The
+    [serial controller cases](../../bench/cdc_structural/routes/fsm_influence/README.md)
+    include such an example. This flag never waives a crossing.
   * `mode_masked: true` means an independent SGDC selection prevents
     this sender from affecting any modeled receiver data bit in the
     selected mode. Other inputs can still update the receiver. A mode

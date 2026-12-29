@@ -16,6 +16,7 @@ from playwright.sync_api import expect, sync_playwright
 BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
 sys.path.insert(0, str(BENCH.parent / "cdc_structural"))
+from routes.fsm_influence.check_fsm import cases as fsm_influence_cases
 from tasks.bounded.check_labels import cases as bounded_tasks
 
 
@@ -818,6 +819,18 @@ clock -name aclk -domain D -period 10
         expect(self.inspector).to_contain_text("feedback")
         self.inspector.get_by_role("button", name="Trace stopped at", exact=False).click()
         expect(self.inspector.locator('[aria-current=true]').filter(has_text="feedback ^ mask_i")).to_have_count(1)
+
+    def test_fsm_independence_and_route_delay_are_distinct(self):
+        rtl = next(rtl for name, rtl, _ in fsm_influence_cases() if name == "start_lead")
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        row, = report["crossings"]
+        self.finding("Ac_cdc01", row["id"])
+        expect(self.inspector).to_contain_text("settled D")
+        expect(self.inspector).to_contain_text("arrival")
+        expect(self.inspector).to_contain_text("unproven")
+        self.inspector.locator("#nx-path-tab").click()
+        expect(self.inspector).to_contain_text("settled D")
+        expect(self.inspector).to_contain_text("glitch")
 
     def test_task_limit_shows_the_call_instead_of_drawing_a_synthetic_register_path(self):
         rtl = next(case.rtl for case in bounded_tasks() if case.name == "expanding_reads")

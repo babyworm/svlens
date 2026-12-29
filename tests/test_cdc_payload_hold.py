@@ -1482,6 +1482,9 @@ endmodule
                 for row in rows:
                     self.assertEqual(row["hold_check"]["status"], "unproven")
                     self.assertIn(reason, row["hold_check"]["reason"])
+                    # In open_unused an idle handshake masks a live data input.
+                    self.assertNotIn("settled_data_independent", row["hold_check"])
+                    self.assertNotIn("arrival skew", row["recommendation"])
 
     def test_net_that_a_port_drives_too(self):
         # An assignment beside the port does not tell what the net carries. x[0] is not in the port.

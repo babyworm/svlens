@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +17,13 @@ from check_readers import readers
 from check_stages import stages
 from check_wide import designs
 
+if __package__:
+    from . import route_pairs
+else:
+    import route_pairs
+
 ALERT = {"VIOLATION", "CAUTION"}
+SEVERITY = {"INFO": "info", "VIOLATION": "high", "CAUTION": "medium"}
 # These are the structural policies of the fixtures. A mask permits
 # either silence or an INFO exclusion. An absent edge expects silence.
 POLICY = {
@@ -28,6 +34,7 @@ POLICY = {
     "mixed": ("VIOLATION", "Ac_cdc01", "none"),
     "control": ("VIOLATION", "Ac_cdc01", "none"),
     "logic": ("CAUTION", "Ac_cdc02", "two_ff"),
+    "join": ("CAUTION", "Ac_cdc03", "two_ff"),
     "tap": ("VIOLATION", "Ac_cdc05", "two_ff"),
     "depth2": ("VIOLATION", "Ac_cdc04", "two_ff"),
     "depth3": ("CAUTION", "Ac_cdc04", "three_ff"),
@@ -81,6 +88,24 @@ def empty():
             **{key: [] for key in fields}, "evidence": {}}
 
 
+def route_empty():
+    return {"alerts": {**empty(), "wrong_severity": [], "observed": Counter()}, "graph": route_pairs.empty()}
+
+
+def add_route(result, case, rows, net):
+    add(result["alerts"], case.name, case.alerts, rows)
+    route_pairs.add(result["graph"], case, rows, net)
+    if case.notice:
+        task, kind, limit = case.notice
+        expected = [("top." + task, "INFO", {"kind": kind, "limit": limit})] if limit else []
+        seen = [(r["source"], r["category"], r.get("task_limit")) for r in rows if r["rule"] == "Setup_task"]
+        result.setdefault("coverage", {})[kind] = {
+            "expected": expected,
+            "observed": seen,
+            "match": seen == expected,
+        }
+
+
 def add(result, case, labels, rows):
     expected = {("top." + s, "top." + d): role for s, d, role in labels}
     if not expected or len(expected) != len(labels):
@@ -94,7 +119,11 @@ def add(result, case, labels, rows):
         # The task fixtures declare first and raw in top. A generated
         # always block can add one unnamed scope to the reported writer.
         dest = re.sub(r"^top\.genblk\d+\.(?=first$|raw$)", "top.", row["dest"])
-        actual[row["source"], dest].append((row["category"], row["rule"], row["sync_type"], row.get("sync_stages")))
+        item = (row["category"], row["rule"], row["sync_type"], row.get("sync_stages"))
+        if "wrong_severity" in result:
+            item += (row["severity"],)
+            result["observed"]["/".join((row["rule"], row["category"], row["severity"]))] += 1
+        actual[row["source"], dest].append(item)
 
     for pair in sorted(expected.keys() | actual.keys()):
         key = f"{case}:{pair[0]}->{pair[1]}"
@@ -130,16 +159,19 @@ def add(result, case, labels, rows):
                         issues.append(field)
                 if role.startswith("depth") and any(entry[3] != int(role[-1]) for entry in seen):
                     issues.append("wrong_depth")
+                if "wrong_severity" in result and any(entry[4] != SEVERITY[category] for entry in seen):
+                    issues.append("wrong_severity")
         if issues:
             result["evidence"][key] = {"expected": role, "observed": seen}
             for field in issues:
                 result[field].append(key)
 
 
-def analyze(binary, rtl, options):
+def analyze(binary, rtl, options, graph=False):
     with tempfile.TemporaryDirectory() as tmp:
         Path(tmp, "top.sv").write_text(rtl)
-        cmd = [binary, "cdc", "--top", "top", "top.sv", "--strict", "--format", "json", "-o", ".", "-q", *options]
+        fmt = "all" if graph else "json"
+        cmd = [binary, "cdc", "--top", "top", "top.sv", "--strict", "--format", fmt, "-o", ".", "-q", *options]
         run = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=30, check=False)
         report = Path(tmp, "cdc_report.json")
         if run.returncode not in range(255) or not report.is_file():
@@ -150,7 +182,15 @@ def analyze(binary, rtl, options):
             raise RuntimeError("strict exit code disagrees with summary")
         if not isinstance(data["crossings"], list):
             raise TypeError("expected a list of crossings")
+        if graph:
+            return data["crossings"], route_pairs.Network(Path(tmp, "cdc_report.html"))
         return data["crossings"]
+
+
+def rates(data):
+    pos, neg = data["tp"] + data["fn"], data["tn"] + data["fp"]
+    data["recall"] = data["tp"] / pos if pos else None
+    data["fpr"] = data["fp"] / neg if neg else None
 
 
 def main():
@@ -174,13 +214,37 @@ def main():
     summary = sys.stdout if args.json else sys.stderr
     print("dataset labels TP FN FP TN wrong_rule omitted", file=summary)
     for family, data in datasets.items():
-        pos, neg = data["tp"] + data["fn"], data["tn"] + data["fp"]
-        data["recall"] = data["tp"] / pos if pos else None
-        data["fpr"] = data["fp"] / neg if neg else None
+        rates(data)
         print(family, *(data[k] for k in ("labels", "tp", "fn", "fp", "tn")),
               len(data["wrong_rule"]), len(data["omitted"]), file=summary)
-    report = json.dumps({"tool": binary.name, "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
-                         "extended_checks": args.extended_checks, "datasets": datasets}, indent=2)
+    routes = defaultdict(route_empty)
+    options = ["--extended-checks"] if args.extended_checks else []
+    for case in route_pairs.cases():
+        if (case.family, case.name) in seen:
+            raise ValueError(f"Repeated design {case.family}/{case.name}")
+        seen.add((case.family, case.name))
+        try:
+            rows, net = analyze(binary, case.rtl, options, graph=True)
+            add_route(routes[case.family], case, rows, net)
+        except Exception as error:
+            raise RuntimeError(f"{case.family}/{case.name}: {error}") from error
+    print("dataset alerts TP FN FP TN graph TP FN FP TN verified wrong_role", file=summary)
+    for family, result in routes.items():
+        scores = []
+        for view in ("alerts", "graph"):
+            rates(result[view])
+            scores.extend(result[view][k] for k in ("labels", "tp", "fn", "fp", "tn"))
+        print(family, *scores, result["graph"]["verified"], len(result["graph"]["wrong_role"]), file=summary)
+    report = json.dumps(
+        {
+            "tool": binary.name,
+            "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+            "extended_checks": args.extended_checks,
+            "datasets": datasets,
+            "routes": routes,
+        },
+        indent=2,
+    )
     if args.json:
         args.json.write_text(report + "\n")
     else:

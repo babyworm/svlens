@@ -1,0 +1,9 @@
+name,slot,cross,guard,a_q,b_q,c_q,d_q
+first,0,0,0,data,data,absent,absent
+second,1,0,0,absent,absent,data,data
+first_other_ready,0,1,0,absent,data,data,absent
+second_other_ready,1,1,0,data,absent,absent,data
+first_guard,0,0,1,control,control,absent,absent
+second_guard,1,0,1,absent,absent,control,control
+first_other_ready_guard,0,1,1,absent,control,control,absent
+second_other_ready_guard,1,1,1,control,absent,absent,control

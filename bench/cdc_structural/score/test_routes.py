@@ -1,0 +1,176 @@
+"""Mutate graph and alert evidence independently of svlens."""
+
+import copy
+import json
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+
+if __package__:
+    from . import score
+else:
+    import score
+
+routes = score.route_pairs
+
+
+def network(flags=0, kind="aligned", other=None):
+    item = {"primary": {"kind": kind, "source": [0, 1], "dest": [0, 1]}}
+    if other:
+        item["alternate"] = dict(item["primary"], kind=other)
+    return {
+        "nodes": [{"name": "top.s"}, {"name": "top.q"}],
+        "edges": [[0, 1, flags, 1]],
+        "steps": [{"name": "top.q"}],
+        "bit_maps": [item],
+        "edge_bits": [0],
+    }
+
+
+def crossing():
+    return {
+        "source": "top.s",
+        "dest": "top.q",
+        "category": "VIOLATION",
+        "rule": "Ac_cdc01",
+        "severity": "high",
+        "sync_type": "none",
+    }
+
+
+def evaluate(net, rows, expected="data"):
+    alerts = [("s", "q", "absent" if expected == "absent" else "raw")]
+    case = routes.Case("demo", "one", "", alerts, [("s", "q", expected)])
+    result = score.route_empty()
+    with tempfile.TemporaryDirectory() as tmp:
+        report = Path(tmp, "report.html")
+        report.write_text(
+            '<script id="network-data" type="application/json">' + json.dumps(net) + "</script>"
+        )
+        score.add_route(result, case, rows, routes.Network(report))
+    return result["alerts"], result["graph"]
+
+
+class RouteScores(unittest.TestCase):
+    def test_fixed_populations(self):
+        counts = Counter()
+        kinds = Counter()
+        cases = set()
+        for case in routes.cases():
+            key = case.family, case.name
+            self.assertNotIn(key, cases)
+            cases.add(key)
+            counts[case.family] += len(case.alerts)
+            if not case.family.endswith("over_budget"):
+                kinds.update(role for _, _, role in case.graph)
+        self.assertEqual(kinds, {"data": 164, "control": 85, "both": 7, "absent": 132})
+        self.assertEqual(
+            counts,
+            {
+                "routes/enable": 30,
+                "routes/mux": 48,
+                "routes/pages": 64,
+                "routes/pages/writes": 36,
+                "routes/cone": 32,
+                "routes/roles": 16,
+                "tasks/rewrite/raw": 16,
+                "tasks/rewrite/sync": 16,
+                "tasks/rewrite/in_budget": 8,
+                "tasks/rewrite/over_budget": 8,
+            },
+        )
+
+    def test_empty_report_does_not_earn_live_pairs(self):
+        alerts, graph = evaluate({"nodes": [], "edges": []}, [])
+        self.assertEqual((alerts["fn"], graph["fn"]), (1, 1))
+        self.assertEqual(len(graph["unbound"]), 1)
+        self.assertEqual(graph["verified"], 0)
+        alerts, graph = evaluate({"nodes": [], "edges": []}, [], "absent")
+        self.assertEqual((alerts["tn"], graph["tn"]), (1, 1))
+        self.assertEqual(graph["verified"], 0)
+
+    def test_duplicate_evidence_scores_one_pair(self):
+        net = network()
+        net["edges"] *= 2
+        net["edge_bits"] *= 2
+        alerts, graph = evaluate(net, [crossing(), crossing()])
+        for view in (alerts, graph):
+            self.assertEqual((view["labels"], view["tp"], len(view["duplicates"])), (1, 1, 1))
+        self.assertEqual(graph["verified"], 0)
+
+    def test_wrong_role_in_flag_or_map_and_wrong_severity(self):
+        for net in (network(16), network(0, "control"), network(16, "control"), network(32)):
+            alerts, graph = evaluate(net, [dict(crossing(), severity="medium")])
+            self.assertEqual((alerts["tp"], graph["tp"]), (1, 1))
+            self.assertEqual(len(alerts["wrong_severity"]), 1)
+            self.assertEqual(len(graph["wrong_role"]), 1)
+            self.assertEqual(graph["verified"], 0)
+
+    def test_both_roles_need_both_witnesses(self):
+        for flags, first, other in ((32, "aligned", "control"), (96, "control", "aligned")):
+            _, graph = evaluate(network(flags, first, other), [crossing()], "both")
+            self.assertEqual(graph["verified"], 1)
+            self.assertEqual(bool(graph["partial"]), bool(flags & 64))
+        _, graph = evaluate(network(32, "control"), [crossing()], "both")
+        self.assertEqual(len(graph["wrong_role"]), 1)
+        self.assertEqual(graph["verified"], 0)
+
+    def test_wrong_lane_cannot_confirm_a_role(self):
+        net = network()
+        net["bit_maps"][0]["primary"]["dest"] = [1, 2]
+        _, graph = evaluate(net, [crossing()])
+        self.assertEqual(len(graph["wrong_bits"]), 1)
+        self.assertEqual(graph["verified"], 0)
+        with self.assertRaises(ValueError):
+            evaluate(network(0, "unknown"), [crossing()])
+
+    def test_no_bit_info_is_only_a_graph_false_pair(self):
+        info = dict(
+            crossing(), category="INFO", severity="info", hold_check={"reason": "No bit of s reaches q."}
+        )
+        alerts, graph = evaluate(network(), [info], "absent")
+        self.assertEqual((alerts["tn"], graph["fp"]), (1, 1))
+        self.assertEqual((len(graph["graph_only"]), len(graph["no_bit_info"])), (1, 1))
+        alerts, graph = evaluate(network(), [info, crossing()], "absent")
+        self.assertEqual((alerts["fp"], graph["fp"]), (1, 1))
+        self.assertFalse(graph["graph_only"])
+
+    def test_edge_without_a_route_or_mapping_cannot_verify_role(self):
+        net = network()
+        missing = copy.deepcopy(net)
+        missing["edges"][0].pop()
+        net["edge_bits"] = [None]
+        for item in (net, missing):
+            _, graph = evaluate(item, [crossing()])
+            self.assertEqual((graph["tp"], graph["verified"], len(graph["unverified"])), (1, 0, 1))
+
+    def test_invalid_node_references_and_duplicate_names_fail(self):
+        net = network()
+        net["edges"][0][0] = -1
+        with self.assertRaises(ValueError):
+            evaluate(net, [crossing()])
+        net = network()
+        net["nodes"].append(net["nodes"][0])
+        with self.assertRaises(ValueError):
+            evaluate(net, [crossing()])
+
+    def test_task_limit_diagnostic_does_not_clear_missing_alerts(self):
+        sample = next(c for c in routes.cases() if c.family == "tasks/rewrite/over_budget")
+        task, kind, limit = sample.notice
+        row = {
+            "source": "top." + task,
+            "category": "INFO",
+            "rule": "Setup_task",
+            "task_limit": {"kind": kind, "limit": limit},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp, "report.html")
+            report.write_text(
+                '<script id="network-data" type="application/json">{"nodes":[],"edges":[]}</script>'
+            )
+            for seen, wanted in (([row], True), ([], False), ([row, row], False)):
+                result = score.route_empty()
+                score.add_route(result, sample, seen, routes.Network(report))
+                self.assertEqual(result["coverage"][kind]["match"], wanted)
+                self.assertTrue(result["alerts"]["fn"])

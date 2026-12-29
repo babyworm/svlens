@@ -1,7 +1,7 @@
 # Structural CDC regression scores
 
-Score one `svlens` binary against fixed asynchronous launch/capture FF
-pairs. Python 3.10 or newer and a local binary are enough. From the
+Score one `svlens` binary against fixed FF-pair labels for CDC alerts
+and the debug graph. Python 3.10 or newer and a local binary are enough. From the
 repository root, run the same command with each build.
 
 ```sh
@@ -14,6 +14,9 @@ Without `--json FILE` the JSON goes to stdout and the summary to stderr.
 Each report identifies the binary by filename and SHA256. All runs use
 `--strict`. A tool failure, timeout, malformed report or inconsistent
 exit count stops the run. Only completed analyses are suitable for comparison.
+The original 424 alert labels stay in `datasets`. The additional cases
+use `--format all` and appear under `routes`, with separate counts for
+the JSON alerts and the directed graph embedded in the HTML report.
 
 ## Reference
 
@@ -66,3 +69,70 @@ INFO evidence is missing.
 Keep the sets separate. The 240 packed reader examples are correlated
 variants of one template. These scores measure regression coverage under
 the stated policies and provide no estimate of chip-level error rates.
+
+## Additional route and alert checks
+
+Each family in `routes` has two views. Their populations overlap. Do
+not add their totals. The nine in-budget families have 266 alert labels
+and 388 graph labels. The task-limit stress tests contribute another
+eight labels in each view, reported separately.
+
+* `alerts` follows the same policy as `datasets`. `observed` is a row
+  histogram by rule, category and severity. Duplicate rows still score
+  only one pair. `wrong_severity` checks high for VIOLATION, medium for
+  CAUTION and info for INFO. The evidence arrays append the observed
+  severity to the four fields used in `datasets`.
+* `graph` scores the presence of named FF pairs, including same-clock
+  intermediate steps. An active edge with an incorrect role is a graph
+  TP with a separate role error. `graph_only` lists graph FPs with no
+  corresponding alert. `no_bit_info` is the subset whose INFO data-hold
+  reason starts with `No bit of `. These counts never turn INFO into an
+  alert. An unlabelled graph edge is outside the score.
+* `verified` requires both FFs to be present. An absent pair must have
+  no edge. An active pair needs exactly one edge, a path, and matching
+  graph flags and bit maps for its role and labelled lanes. `both`
+  requires a control example and a data example in either order.
+  `verified_roles` breaks the count down by expected role.
+* `missing`, `extra`, `duplicates`, `unbound`, `wrong_role` and
+  `wrong_bits` identify failures. `unverified` identifies a live edge
+  without path or bit evidence. A missing FF can give a silent negative
+  in the presence score, but never a verified negative. `partial` marks
+  incomplete traces independently. A partial trace can still show the
+  exact requested bit and role.
+
+### Labels and replay
+
+[route_pairs.py](route_pairs.py) expands fixed inputs before reading any
+report. To reproduce the labels, run the following from the repository
+root with Yosys, its Slang plugin and Icarus Verilog on PATH.
+
+```sh
+d=bench/cdc_structural
+python3 -B "$d/routes/enable/check_labels.py"
+python3 -B "$d/routes/mux/check_mux.py"
+python3 -B "$d/routes/pages/check_pages.py"
+python3 -B "$d/routes/cone/check_cone.py"
+(cd "$d/routes" && python3 -B -c 'from check_project import verify_roles; verify_roles()')
+python3 -B "$d/tasks/rewrite/check_labels.py"
+python3 -B "$d/tasks/rewrite/limits.py"
+```
+
+* [Enable](../routes/enable/README.md) checks the crossing from `src`
+  to `first` and the local `first`, `en` and `side` inputs of `q`.
+  In `competing`, `first` supplies data and a second source competes
+  for the same input. In `self_gate`, `first` supplies both data and
+  control. Only a clean enabled copy expects INFO.
+* [Mux](../routes/mux/README.md), [page selection and indexed writes](../routes/pages/README.md)
+  and [endpoint loops](../routes/cone/README.md) expect a violation for
+  each active asynchronous data or control input. [Wide role cases](../routes/README.md#active-roles-at-the-route-limit)
+  check the tag at offsets W+1 and W+2. All other checked pairs are scalar.
+* [Task rewrites](../tasks/rewrite/README.md) score the last scheduled
+  value. Raw mode checks both launch inputs to `q`. Synchronized mode
+  checks both two-stage chains and their final inputs to `q`. A shared
+  XOR expects `Ac_cdc03` CAUTION for both crossings. A surviving copy
+  expects `Ac_cdc01` INFO for both.
+* `tasks/rewrite/in_budget` and `tasks/rewrite/over_budget` describe
+  paired calls with the same RTL transfer. `coverage` checks for the
+  expected `Setup_task` notice, task name, category and limit. A correct
+  notice still leaves any missing active pair as an FN. Report these
+  stress cases explicitly whenever quoting the in-budget results.

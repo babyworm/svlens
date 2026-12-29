@@ -1993,33 +1993,34 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     auto formals = sub->getArguments();
     if (args.size() != formals.size())
         return nullptr;
-    bool singleUse = false;
+    std::vector<size_t> pending;
     for (size_t i = 0; i < args.size(); ++i) {
         // An actual is evaluated once, before the task. Never duplicate
         // side effects or move them inside a branch.
         if (!args[i] || formals[i]->direction != ArgumentDirection::In)
             return nullptr;
-        args[i]->visit(makeVisitor([&](auto&, const AssignmentExpression&) { singleUse = true; },
+        bool needsBinding = false;
+        args[i]->visit(makeVisitor([&](auto&, const AssignmentExpression&) { needsBinding = true; },
                                    [&](auto& v, const CallExpression& fn) {
                                        const auto name = fn.getSubroutineName();
                                        if (fn.isSystemCall() && (name == "$signed" || name == "$unsigned"))
                                            v.visitDefault(fn);
                                        else
-                                           singleUse = true;
+                                           needsBinding = true;
                                    },
                                    [&](auto& v, const UnaryExpression& op) {
-                                       singleUse |= OpInfo::isLValue(op.op);
+                                       needsBinding |= OpInfo::isLValue(op.op);
                                        v.visitDefault(op);
                                    }));
-        if (singleUse && (level || args.size() != 1))
-            return nullptr;
+        if (needsBinding)
+            pending.push_back(i);
     }
 
     // Compose permutations of input formals before expanding the first
     // task that does actual work. Keep the call site for diagnostics.
     std::vector<const Expression*> forwarded;
     std::unordered_set<const SubroutineSymbol*> wrappers;
-    while (!singleUse && expansion.remaining && args.size() <= expansion.expressions) {
+    while (pending.empty() && expansion.remaining && args.size() <= expansion.expressions) {
         const auto& body = sub->getBody();
         const auto* block = body.as_if<BlockStatement>();
         if (block && block->blockKind != StatementBlockKind::Sequential)
@@ -2081,6 +2082,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     }
 
     // Keep the conversions at both the input and the assignment.
+    bool singleUse = false;
     size_t uses = 0;
     struct Local {
         Expression* value = nullptr;
@@ -2130,7 +2132,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     ++uses;
                     return const_cast<Expression*>(args[i]);
                 }
-            return !singleUse && instanceSignal(ref->symbol) ? const_cast<Expression*>(&e) : nullptr;
+            // A function in a nested call may read the parent task's
+            // formals. Its caller substitutes those when this body returns.
+            const bool parent = level && declaredIn(ref->symbol, *expansion.active[level - 1]);
+            return !singleUse && (parent || instanceSignal(ref->symbol)) ? const_cast<Expression*>(&e) : nullptr;
         }
         if (e.kind == ExpressionKind::IntegerLiteral || e.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
             return const_cast<Expression*>(&e);
@@ -2260,16 +2265,19 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         return nullptr;
     };
 
-    // A function evaluated at the task entry can use the same projection
-    // as one in the body. Keep the single-use fallback for opaque calls.
-    if (singleUse && args[0]->kind == ExpressionKind::Call) {
+    // Reuse the pure-function binder for any actual. Every call must
+    // pass, even if the task ignores its result. A lone opaque expression
+    // can retain its original evaluation point on one unconditional use.
+    for (const auto i : pending) {
         const auto saved = expansion;
-        singleUse = false;
-        if (auto* value = bind(bind, *args[0], 0))
-            locals.emplace(formals[0], Local{value, saved.expressions - expansion.expressions - 1});
-        else {
+        auto* value = bind(bind, *args[i], 0);
+        if (value && value->type->isEquivalent(formals[i]->getType()))
+            locals.emplace(formals[i], Local{value, saved.expressions - expansion.expressions - 1});
+        else if (!level && args.size() == 1) {
             singleUse = true;
             expansion = saved;
+        } else {
+            return nullptr;
         }
     }
 

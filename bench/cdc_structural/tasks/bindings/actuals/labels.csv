@@ -1,0 +1,22 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+actual_slots,actual_left,p_i,data,absent,t_i,absent,data
+actual_slots,actual_right,p_i,data,absent,t_i,absent,data
+actual_slots,actual_swap,t_i,absent,data,p_i,data,absent
+actual_slots,actual_copies,~p_i,data,absent,p_i,data,absent
+actual_slots,actual_update,t_i,absent,data,p_i,data,absent
+actual_slots,actual_unused,p_i,data,absent,,,
+actual_slots,actual_constant,p_i ^ 1'b0,data,absent,p_i,data,absent
+actual_slots,actual_expr,p_i ^ t_i,data,data,t_i,absent,data
+actual_nested,nested_same_fn,t_i,absent,data,p_i,data,absent
+actual_nested,nested_discarded,p_i,data,absent,t_i,absent,data
+actual_nested,nested_wrapper,t_i,absent,data,p_i,data,absent
+actual_nested,nested_body_fn,t_i,absent,data,p_i,data,absent
+actual_nested,nested_task_fn,t_i,absent,data,p_i,data,absent
+actual_guards,actual_gate_first,t_i ? p_i : 1'b0,data,control,t_i,absent,data
+actual_guards,actual_gate_last,p_i,data,absent,p_i ? t_i : 1'b0,control,data
+actual_guards,actual_task_mux,t_i ? p_i : 1'b0,data,control,t_i,absent,data
+actual_guards,actual_nested_gate,t_i ? p_i : 1'b0,data,control,t_i,absent,data
+actual_width,actual_vector,p_i,data,absent,t_i,absent,data
+actual_width,actual_low_lane,t_i,absent,data,t_i,absent,data
+actual_width,actual_signed,p_i ^ t_i,data,data,p_i,data,absent
+actual_width,actual_unsigned,t_i ^ 1'b0,absent,data,p_i,data,absent

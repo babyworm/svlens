@@ -122,6 +122,7 @@ python3 -B "$d/tasks/bounded/check_labels.py" --sat --boundaries
 python3 -B "$d/tasks/priority/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
+python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
 ```
 
 * [Enable](../routes/enable/README.md) checks the crossing from `src`
@@ -155,6 +156,10 @@ python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
   add 58 candidate pairs. Only Yosys `proc` pin labels feed these
   structural scores. A path visible only before or after that stage can
   disagree with this reference. The undriven control is excluded.
+* [Function results in task calls](../tasks/bindings/actuals/README.md)
+  add 82 pairs across 21 circuits. All three synthesis stages agree on
+  the 47 active and 35 absent pairs. Five additional controls with side
+  effects have their own comparison to keep evaluation order explicit.
 * [Ordered task writes](../tasks/priority/README.md) check the final
   value of each receiver and independently vary data and guards for
   role labels. An earlier nonblocking assignment can affect a snapshot

@@ -1223,6 +1223,33 @@ clock -name aclk -domain D -period 10
         expect(self.page.locator("#detail-periodic")).to_contain_text("Peak rounds: 5.")
         expect(self.page.locator("#detail-hold")).not_to_contain_text("--data-hold-depth")
 
+    def test_blocked_clock_replay_opens_the_responsible_register_without_an_event_trace(self):
+        rtl = Path(__file__).resolve().parent / "cdc/hold"
+        report = self.open_report("cdc", "open_half_cycle", rtl / "hold_search.sv", rtl / "hold_rules.sv",
+                                  "--rtl-context", path=rtl / "payload_hold.sv")
+        row, = [r for r in report["crossings"] if r["dest"] == "open_half_cycle.data_b"
+                and r["source"] == "open_half_cycle.u_tx.data_a"]
+        self.finding(row["id"], row["id"])
+        expect(self.inspector).to_contain_text("Data-hold · unproven")
+        tabs = self.inspector.locator("#nx-evidence-tabs")
+        expect(tabs.get_by_role("button", name="Events", exact=False)).to_have_count(0)
+        tabs.get_by_role("button", name="Evidence").click()
+        expect(self.inspector).to_contain_text("Clock replay blocked")
+        expect(self.inspector).to_contain_text("candidate rounds")
+        expect(self.inspector).to_contain_text("clk_b falling")
+        expect(self.inspector).not_to_contain_text("--data-hold-max-steps")
+        reg = self.inspector.locator('[data-follow="open_half_cycle.ack_n"]')
+        expect(reg).to_contain_text("posedge open_half_cycle.clk_n")
+        expect(reg).to_contain_text("Effective edge clk_b falling")
+        expect(self.inspector.locator('[data-follow="open_half_cycle.data_b"]')).to_contain_text(
+            "posedge open_half_cycle.clk_b · Effective edge clk_b rising")
+        reg.click()
+        expect(self.page.locator("#nx-current")).to_have_text("open_half_cycle.ack_n")
+        self.page.locator("#nx-back").click()
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator("#detail-hold")).to_contain_text("Clock replay blocked")
+        expect(self.page.locator("#detail-hold")).to_contain_text("open_half_cycle.clk_n")
+
     def test_full_report_keeps_a_crossing_outside_the_first_page_and_respects_filters(self):
         rtl = """module top(input logic a,b, input logic [511:0] d, output logic [511:0] q);
           for (genvar i=0; i<512; ++i) begin : bank

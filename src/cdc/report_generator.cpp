@@ -465,6 +465,20 @@ static void writeHoldLimits(std::ostream& out, const auto& check, const char* pr
         }
         out << "\n";
     };
+    if (const auto& stop = check.clock_replay) {
+        out << prefix << "Clock replay blocked after " << stop->candidate_rounds << " candidate rounds. Tracked "
+            << stop->tracked_bits << " register bits.";
+        const auto describe = [&](const HoldCheck::ClockReplay::SamplingClock& clock) {
+            out << " " << clock.reg << " uses ";
+            if (!clock.pin.empty())
+                out << clock.event << " " << clock.pin << ", effective edge ";
+            out << clock.edge << ".";
+        };
+        describe(stop->sampling);
+        if (!stop->related.reg.empty())
+            describe(stop->related);
+        out << "\n";
+    }
     if (const auto& limit = check.step_limit) {
         out << prefix << "Stopped during " << limit->phase << " after " << limit->spent << " of " << limit->budget
             << " steps. The next operation requested " << limit->requested << " steps with "
@@ -2185,6 +2199,21 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
             out << ", \"hold_check\": {\"status\": \"" << holdStatusToString(hold.status) << "\", \"reason\": \""
                 << jsonEscape(hold.reason) << "\"";
             const auto limits = [&](const auto& result) {
+                if (const auto& stop = result.clock_replay) {
+                    const auto describe = [&](std::string_view prefix,
+                                              const HoldCheck::ClockReplay::SamplingClock& clock) {
+                        out << ", \"" << prefix << "register\": \"" << jsonEscape(clock.reg) << "\", \"" << prefix
+                            << "clock\": \"" << jsonEscape(clock.pin) << "\", \"" << prefix << "event\": \""
+                            << clock.event << "\", \"" << prefix << "edge\": \"" << jsonEscape(clock.edge) << "\"";
+                    };
+                    out << ", \"clock_replay\": {\"kind\": \"" << stop->kind
+                        << "\", \"candidate_rounds\": " << stop->candidate_rounds
+                        << ", \"tracked_bits\": " << stop->tracked_bits;
+                    describe("", stop->sampling);
+                    if (!stop->related.reg.empty())
+                        describe("related_", stop->related);
+                    out << "}";
+                }
                 if (const auto advice = holdLimitAdvice(result); !advice.empty())
                     out << ", \"limit_advice\": \"" << jsonEscape(advice) << "\"";
                 if (const auto& stop = result.resource_limit)

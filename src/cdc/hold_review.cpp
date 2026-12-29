@@ -150,6 +150,7 @@ void reviewPeriodic(HoldCheck::Periodic& p, BitModel& model, const HoldQuery& qu
     auto& check = alt.check;
     p.reason = check.reason + alt.caveat;
     p.resource_limit = check.resource_limit;
+    p.clock_replay = check.clock_replay;
     p.step_limit = check.step_limit;
     p.assumptions.insert(p.assumptions.end(), check.assumptions.begin(), check.assumptions.end());
     if (check.status == HoldCheck::Status::Proven && !alt.no_condition) {
@@ -1044,7 +1045,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
                     continue;
                 }
                 if (next.check.status != HoldCheck::Status::Unproven || next.check.step_limit ||
-                    next.check.settled_data_independent)
+                    next.check.clock_replay || next.check.settled_data_independent)
                     result = std::move(next);
                 else if (const auto& stop = next.check.resource_limit) {
                     // Keep the earlier attempt's evidence, but explain why more steps did not settle the row.

@@ -1229,6 +1229,12 @@ For example, `--data-hold-max-steps 33554432 --data-hold-extra-steps 536870912`
 lets up to 16 remaining rows use the larger allowance. If a retry also
 reports `resource_limit`, address that stop first.
 
+If the report gives `hold_check.clock_replay`, inspect the named FF and
+its clock pin in the Evidence tab. Check the gate enable, generated clock
+source or relationship between active edges against the RTL. Increasing
+the search budget cannot establish a missing clock relationship. The
+reported candidate rounds do not describe a confirmed data-hold violation.
+
 ### Synchronizer and clock-mux cells
 
 - `--sync-cell <module>` (repeatable) and the cdc-config `sync_cells` list

@@ -1639,7 +1639,7 @@ private:
             transfers_.push_back(transfer);
             const auto outcome = decide(transfer);
             // This rebuilds the whole word, losing the individual failing lane.
-            const bool everyEdge = outcome == Outcome::Changes && changesAtEveryEdge();
+            const bool everyEdge = outcome == Outcome::Changes && doubt_.empty() && changesAtEveryEdge();
             nested_ = true;
             // A different transfer cannot borrow a previous delay proof.
             if (tracked_.size() > MaxTracked)
@@ -1755,6 +1755,7 @@ private:
                 out.check.assumptions.insert(out.check.assumptions.end(), local_inputs_.begin(), local_inputs_.end());
         } catch (const GiveUp& e) {
             out.check = {.reason = e.reason};
+            out.check.clock_replay = std::move(clock_replay_);
             if (controlCut) {
                 out.check.async_control_cut = true;
                 out.check.reason += " With other FF outputs fixed, every data route passes through that control "
@@ -5697,6 +5698,11 @@ private:
                         continue;
                     }
                     phase_ = "witness";
+                    // Establish clock feasibility before following untracked
+                    // registers for a candidate we could never replay.
+                    checkClocks(real.size());
+                    if (clock_replay_)
+                        return Outcome::Changes;
                     resets_off_.clear();
                     named_resets_.clear();
                     settling_.clear();
@@ -5713,7 +5719,6 @@ private:
                     effort_ = left; // what follows does not depend on the length of the trace
                     if (!doubt_.empty() && !std::exchange(in_time_, true))
                         continue;
-                    checkClocks();
                 }
                 return Outcome::Changes;
             }
@@ -7097,19 +7102,47 @@ private:
 
     // The order of ticks in a trace is only possible for clocks that run
     // freely. That includes the clocks that do not tick in it.
-    void checkClocks() {
+    void checkClocks(size_t rounds) {
         if (open_gate_ && isClock(open_gate_->pin))
             throw GiveUp{NoTrace, true};
+        using Replay = HoldCheck::ClockReplay;
+        auto sample = [&](Bit user, Bit edge) -> Replay::SamplingClock {
+            const auto& info = model_.clocking(user);
+            const auto* symbol = g_.leafOf(user).symbol;
+            auto effective = clockName(edge);
+            if (BitGraph::isLeaf(g_.node(edge)) && !(edge & 1))
+                effective += " rising";
+            return {symbol ? symbol->getHierarchicalPath() : nameOf(user),
+                    info.event_symbol ? info.event_symbol->getHierarchicalPath() : std::string{},
+                    info.negative_event ? "negedge" : "posedge", std::move(effective)};
+        };
         for (size_t i = 0; i < clocks_.size() && clocks_[i] != NoClock; ++i) {
             const Bit user = userOf(clocks_[i]);
-            if (!isInput(clocks_[i]))
-                doubt_ = nameOf(payload_[0]) + " can change before the capture if the clock of " + nameOf(user) +
-                         " runs freely, but that clock is generated or gated inside the design.";
-            for (size_t j = 0; j < i; ++j)
-                if (clocks_[i] >> 1 == clocks_[j] >> 1 ||
-                    query_.synchronous(*model_.clocking(user).block, *model_.clocking(userOf(clocks_[j])).block))
-                    doubt_ = nameOf(payload_[0]) + " can change before the capture if " + clockName(clocks_[j]) +
-                             " and " + clockName(clocks_[i]) + " are unrelated, but they are not.";
+            if (!isInput(clocks_[i])) {
+                auto stop =
+                    std::make_shared<Replay>("internal_clock", sample(user, clocks_[i]), rounds, tracked_.size());
+                const auto& current = stop->sampling;
+                doubt_ = "Cannot replay the data-hold candidate. The clock " +
+                         (current.pin.empty() ? current.edge : current.pin) + " of " + current.reg +
+                         " is generated or gated inside the design. Check its source and enable timing.";
+                clock_replay_ = std::move(stop);
+                return;
+            }
+            for (size_t j = 0; j < i; ++j) {
+                const Bit other = userOf(clocks_[j]);
+                if (clocks_[i] >> 1 != clocks_[j] >> 1 &&
+                    !query_.synchronous(*model_.clocking(user).block, *model_.clocking(other).block))
+                    continue;
+                auto stop = std::make_shared<Replay>("related_clocks", sample(user, clocks_[i]), rounds,
+                                                     tracked_.size(), sample(other, clocks_[j]));
+                const auto& current = stop->sampling;
+                doubt_ = "Cannot replay the data-hold candidate for " + current.reg +
+                         (current.pin.empty() ? "" : " on " + current.pin) + ". The candidate assumes " +
+                         stop->related.edge + " and " + current.edge +
+                         " are unrelated, but they are not. Check the active edges and clock relationship.";
+                clock_replay_ = std::move(stop);
+                return;
+            }
         }
     }
     // A register that runs on one of the clocks of the current round.
@@ -7118,7 +7151,7 @@ private:
             for (const Bit bit : *word)
                 if (clockOf(bit) == clock)
                     return bit;
-        return capture_[0];
+        throw GiveUp{NoTrace, true};
     }
 
     static void addPart(std::string& out, const std::string& part) { out += (out.empty() ? "" : ", ") + part; }
@@ -7290,6 +7323,7 @@ private:
         start_names_, trace_;
     std::string edge_order_, late_dependency_;
     std::shared_ptr<const HoldCheck::CaptureWindow> window_;
+    std::shared_ptr<const HoldCheck::ClockReplay> clock_replay_;
     std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there
     std::map<std::string, Word> unsettled_;          // bits by their variable, or other logic
     std::set<std::string> local_inputs_;

@@ -1376,6 +1376,42 @@ endmodule
                 _, (row,) = self.payload(top)
                 self.assertNotIn("dependency_check", row["hold_check"])
 
+    def test_clock_replay_identifies_a_blocked_candidate_without_a_waveform(self):
+        for top, kind, pin, user in (
+                ("open_high_latch", "internal_clock", "clk_g", "data_a"),
+                ("open_half_cycle", "related_clocks", "clk_n", "ack_n")):
+            with self.subTest(top=top):
+                _, (row,) = self.payload(top, "--data-hold-vcd", "waves")
+                hold = row["hold_check"]
+                self.assertEqual(hold["status"], "unproven")
+                self.assertFalse(hold["trace"])
+                for field in ("vcd", "capture_window", "step_limit", "resource_limit"):
+                    self.assertNotIn(field, hold)
+                stop = hold["clock_replay"]
+                self.assertEqual(stop["kind"], kind)
+                self.assertEqual(stop["register"], f"{top}.{user}")
+                self.assertEqual(stop["clock"], f"{top}.{pin}")
+                self.assertEqual(stop["event"], "posedge")
+                self.assertGreater(stop["candidate_rounds"], 0)
+                self.assertIn(pin, hold["reason"])
+                if kind == "related_clocks":
+                    self.assertEqual(stop["edge"], "clk_b falling")
+                    self.assertEqual(stop["related_edge"], "clk_b rising")
+                    self.assertEqual(stop["related_event"], "posedge")
+                    self.assertEqual(stop["related_clock"], f"{top}.clk_b")
+                    self.assertEqual(stop["related_register"], f"{top}.data_b")
+                else:
+                    self.assertNotIn("related_clock", stop)
+        _, (row,) = self.payload("open_reset_edge")
+        stop = row["hold_check"]["clock_replay"]
+        self.assertEqual((stop["clock"], stop["event"], stop["edge"]),
+                         ("open_reset_edge.clk_a", "negedge", "clk_a falling"))
+        self.assertEqual((stop["related_clock"], stop["related_event"], stop["related_edge"]),
+                         ("open_reset_edge.clk_a", "posedge", "clk_a rising"))
+        for top in ("open_latch", "open_still_divider", "run_counter"):
+            _, (row,) = self.payload(top)
+            self.assertNotIn("clock_replay", row["hold_check"])
+
     def test_undecided_payload_is_not_clean(self):
         reasons = {
             "open_one_stage": "fewer than the required 2",

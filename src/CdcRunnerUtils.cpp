@@ -515,6 +515,9 @@ bool hasHoldCounterexample(const sv_cdccheck::CrossingReport& c) {
 }
 
 std::string unprovenGuidance(const sv_cdccheck::HoldCheck& check) {
+    if (check.clock_replay)
+        return "Data-hold remains unproven. Verify the clock source and active edges at " +
+               check.clock_replay->sampling.reg + ". ";
     if (check.settled_data_independent)
         return "Data-hold remains unproven. Review arrival skew where the paths reconverge and check for a glitch "
                "at the receiving FF. ";

@@ -812,6 +812,22 @@ has the path of that port: `top.bus.tx.valid`.
     respectively for the exact bits. A scalar select is an empty string.
     The nested search skips trace replay. Check the dependent crossing
     separately for a confirmed violation and trace.
+  * `clock_replay` explains why a candidate from the free-clock search
+    remains `unproven`. For `kind` equal to `internal_clock`, the search
+    cannot establish when a generated or gated clock ticks. For
+    `related_clocks`, two edges cannot be scheduled independently.
+    `register` identifies a sampling FF, `clock` gives its named RTL event
+    signal (empty for an unnamed expression), `event` gives the RTL
+    `posedge` or `negedge`, and `edge` describes the effective edge after
+    clock folding. A positive event on an inverted pin can therefore
+    appear alongside a falling edge of its source. The second FF uses
+    `related_register`, `related_clock`, `related_event` and `related_edge`
+    when applicable.
+    `tracked_bits` counts the register bits under analysis and
+    `candidate_rounds` counts search rounds for the candidate. Neither
+    measures elapsed hardware cycles. There is no verified event trace
+    or VCD for that attempt. Periodic attempts report this independently
+    under `periodic`.
   * `limit_advice` suggests the next check for a recorded search limit.
     A retry can reach a different limit, so this field describes the
     final resource stop when both limit objects are present. A larger

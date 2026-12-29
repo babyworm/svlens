@@ -2488,6 +2488,8 @@ struct BitModel::Impl {
             }
             const Bit level = settle(w[0]) ^ Bit(event->edge == EdgeKind::NegEdge);
             if (event == clock) {
+                out.event_symbol = namedSignal(event->expr);
+                out.negative_event = event->edge == EdgeKind::NegEdge;
                 out.edge = level;
                 openGates(out);
             } else {

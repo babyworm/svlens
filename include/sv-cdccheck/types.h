@@ -562,6 +562,17 @@ struct HoldCheck {
     };
     // An earlier step limit can coexist with a different stop on retry.
     std::shared_ptr<const ResourceLimit> resource_limit;
+    // A reachable candidate in the free-clock model is not a replayed trace.
+    struct ClockReplay {
+        struct SamplingClock {
+            std::string reg, pin, event, edge;
+        };
+        std::string kind;
+        SamplingClock sampling;
+        size_t candidate_rounds, tracked_bits;
+        SamplingClock related;
+    };
+    std::shared_ptr<const ClockReplay> clock_replay;
     struct CaptureWindow {
         std::string source_bit, receiver_bit, dest_clock;
         bool copy;
@@ -579,6 +590,7 @@ struct HoldCheck {
         std::shared_ptr<HoldWaveform> waveform;
         std::shared_ptr<const StepLimit> step_limit;
         std::shared_ptr<const ResourceLimit> resource_limit;
+        std::shared_ptr<const ClockReplay> clock_replay;
         std::shared_ptr<const CaptureWindow> capture_window;
     };
     std::shared_ptr<Periodic> periodic;

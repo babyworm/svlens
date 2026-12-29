@@ -132,7 +132,17 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
   }
   const report = JSON.parse(raw, /"offset_ps"\s*:\s*-?\d{16}/.test(raw) ? exactOffset : undefined);
   window.cdcReport = report;
-  window.holdLimits = hold => {
+  window.replayClocks = stop => {
+    const rows = [];
+    const add = (name,pin,event,edge) => {
+      const text = [name,pin && event + ' ' + pin,'Effective edge ' + edge].filter(Boolean).join(' · ');
+      rows.push({name,text});
+    };
+    add(stop.register,stop.clock,stop.event,stop.edge);
+    if (stop.related_register) add(stop.related_register,stop.related_clock,stop.related_event,stop.related_edge);
+    return rows;
+  };
+  window.holdLimits = (hold,includePins=true) => {
     const result = [];
     const step = hold?.step_limit, resource = hold?.resource_limit;
     const progress = stop => {
@@ -152,6 +162,13 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       result.push((step ? 'A retry' : 'Search') + ' stopped during ' + resource.phase + ' at the ' +
         resource.kind + ' limit of ' + resource.limit + ' after ' + resource.spent + ' of ' +
         resource.budget + ' steps.' + progress(resource));
+    if (hold?.clock_replay) {
+      const stop = hold.clock_replay;
+      result.push('Clock replay blocked after ' + stop.candidate_rounds + ' candidate rounds.' + progress(stop),
+        stop.kind === 'related_clocks' ? 'These edges cannot be scheduled independently.' :
+        'The timing of this internal clock is unknown.');
+      if (includePins) result.push(...window.replayClocks(stop).map(row => row.text + '.'));
+    }
     if (hold?.limit_advice) result.push(hold.limit_advice);
     return result;
   };

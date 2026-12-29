@@ -317,9 +317,21 @@ function inspect(state) {
       }
     });
     tab('Evidence',()=>{
-      const fields = [['Search limits',cdc && window.holdLimits(hold).join(' ')],
-        ['Periodic search limits',cdc && window.holdLimits(hold?.periodic).join(' ')],
-        ['Reason',f.rationale || f.detail],['Review',f.recommendation],['Relationship',f.relationship],
+      const search = (attempt,limits,replay) => {
+        if (!cdc || !attempt) return;
+        const info = window.holdLimits(attempt,false);
+        if (!info.length) return;
+        const stop = attempt.clock_replay;
+        add(box,'strong',stop ? replay : limits); add(box,'p',info.join(' '));
+        if (stop) for (const {name,text} of window.replayClocks(stop)) {
+          const ff = names.get(name);
+          if (ff && !ff.ambiguous) jump(box,ff,'Inspect FF · '+text);
+          else add(box,'p',text);
+        }
+      };
+      search(hold,'Search limits','Clock replay');
+      search(hold?.periodic,'Periodic search limits','Periodic clock replay');
+      const fields = [['Reason',f.rationale || f.detail],['Review',f.recommendation],['Relationship',f.relationship],
         ['Capture conditions',f.capture_conditions?.join(', ')],['Reported context',f.path?.join(' · ')],
         ['Timing review',f.timing_review?.join(' · ')],['Assumptions',check?.assumptions?.join(' ')],
         ['Waiver',f.waiver?.reason],['VCD',hold?.vcd]];

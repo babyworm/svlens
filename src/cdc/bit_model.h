@@ -131,6 +131,8 @@ public:
         Bit runs = BitGraph::True;                // whether the body runs: the clock's `iff`, or an active control
         const char* problem = nullptr;            // why the block does not have one clock
         const slang::ast::ProceduralBlockSymbol* block = nullptr;
+        bool negative_event = false;
+        const slang::ast::ValueSymbol* event_symbol = nullptr; // RTL pin before clock aliases and gates are folded
     };
     const Clocking& clocking(Bit leaf);
     /// The same for a clocked always block, also for one whose registers are too wide to model.

@@ -13,7 +13,14 @@ CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
 sys.path.insert(0, str(CASES.parent))
 from check_pads import pads
-from check_project import captures, crowded_mask, declaration_orders, distinct, roles
+from check_project import (
+    captures,
+    crowded_mask,
+    declaration_orders,
+    distinct,
+    roles,
+    sampled_pairs,
+)
 from check_project import expected as projection_labels
 from check_readers import readers
 from check_stages import stages
@@ -478,9 +485,9 @@ endmodule"""
                         self.assertTrue(steps)
                         src = net["nodes"][a]["name"]
                         pairs = expected.pop(src)
-                        self.assertEqual(bool(flags & 64), limited)
                         self.assertFalse(flags & 16)
                         bits = net["bit_maps"][ref]
+                        self.assertEqual(bool(flags & 64), bits["count"] < len(pairs), src)
                         self.assertTrue(0 < bits["count"] <= len(pairs))
                         if not limited:
                             self.assertEqual(bits["count"], len(pairs))
@@ -566,6 +573,40 @@ endmodule"""
                 expected = ("INFO", "two_ff") if label == "tag" else ("VIOLATION", "none")
                 self.assertEqual((crossing["category"], crossing["sync_type"]), expected)
 
+    def test_sampled_bus_keeps_complete_tag_routes_per_pair(self):
+        for mode, n, rtl, lo, repeat in sampled_pairs():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(position=mode, n=n, repeat=repeat, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    sources = ("top.tag", "top.word_q")
+                    dests = ("top.first_q", "top.second_q")
+                    expected = {(a, b) for a in sources for b in dests}
+                    self.assertCountEqual([(r["source"], r["dest"]) for r in rows
+                                           if r["category"] == "VIOLATION"], expected)
+                    self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), bool(args))
+                    for (a, b, flags, *steps), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                        src, dst = net["nodes"][a], net["nodes"][b]
+                        expected.remove((src["name"], dst["name"]))
+                        self.assertEqual(dst["trace_issues"], [{"kind": "origin_limit", "limit": 4096}])
+                        self.assertTrue(steps)
+                        bits = net["bit_maps"][ref]
+                        total = (1 if repeat else n) if src["name"] == "top.tag" else 4096
+                        self.assertTrue(0 < bits["count"] <= total)
+                        self.assertEqual(bool(flags & 64), bits["count"] < total)
+                        if src["name"] == "top.tag":
+                            if repeat or n <= 2:
+                                self.assertEqual(bits["count"], total)
+                            if repeat and n > 1:
+                                self.assertEqual(bits["primary"], {"source": [0, 1], "dest": [lo, lo + n],
+                                                                   "kind": "broadcast"})
+                                continue
+                            for key in ("primary", "alternate"):
+                                if key in bits:
+                                    lane = bits[key]
+                                    self.assertEqual(lane["source"], [0, 1])
+                                    self.assertIn(lane["dest"], [[i, i + 1] for i in range(lo, lo + n)])
+                    self.assertFalse(expected)
+
     def test_saturated_lane_examples_are_independent_of_ff_allocation_order(self):
         first = None
         for rtl in declaration_orders():
@@ -576,6 +617,9 @@ endmodule"""
                 self.assertIsNotNone(ref, src)
                 routes[src] = (edge[2], net["bit_maps"][ref])
             self.assertEqual(set(routes), {"top.x", "top.y", "top.z"})
+            self.assertFalse(routes["top.z"][0] & 64)
+            self.assertTrue(routes["top.x"][0] & 64)
+            self.assertTrue(routes["top.y"][0] & 64)
             if first is None:
                 first = routes
             self.assertEqual(routes, first)
@@ -622,6 +666,9 @@ endmodule"""
                 self.assertIn("first-stage bit offset 0", crossing["rationale"])
                 if not copies:
                     self.assertIn("different bit", crossing["rationale"])
+                # There were too many distinct FFs to retain every source.
+                self.assertTrue(all(f & 64 for _, b, f, *_ in net["edges"]
+                                    if net["nodes"][b]["name"] == "top.first_q"))
                 first, = [node for node in net["nodes"] if node["name"] == "top.first_q"]
                 self.assertEqual(first["trace_issues"], [{"kind": "origin_limit", "limit": 4096}])
 

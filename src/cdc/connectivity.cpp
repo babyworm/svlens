@@ -1470,6 +1470,7 @@ struct Origin {
     bool inactive = false;
     bool logic = false, guard = false; // as in Projection
     bool broadcast = false;
+    bool sampled = false; // this source lost a lane in a live projection
     std::string_view operation;
     LogicPaths::Id path = 0;
     LogicPaths::Id fork = 0;
@@ -2352,6 +2353,7 @@ bool originBefore(const Origin& a, const Origin& b) {
 
 void mergeOrigin(Origin& prior, const Origin& origin, LogicPaths* evidence) {
     prior.repeated = true;
+    prior.sampled |= origin.sampled;
     prior.logic |= origin.logic;
     if (prior.path == LogicPaths::missing) {
         prior.path = origin.path;
@@ -2414,6 +2416,7 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
             if (count && origin.control && !origin.positional && !origin.broadcast &&
                 paths[count - 1].output.hi == origin.output.lo && guard(paths[count - 1]) == guard(origin)) {
                 paths[count - 1].output.hi = origin.output.hi;
+                paths[count - 1].sampled |= origin.sampled;
             } else {
                 paths[count++] = origin;
             }
@@ -2436,9 +2439,15 @@ bool keepExamples(Feed& feed) {
             size_t last = i;
             while (last + 1 < paths.size() && group(paths[i]) == group(paths[last + 1]))
                 ++last;
+            // Each survivor carries the loss through cached aliases and
+            // coalescing. A hard cut that loses a source taints the whole FF.
+            const bool sampled = last - i >= (both ? 2u : 1u);
+            paths[i].sampled |= sampled;
             paths[kept++] = paths[i];
-            if (both && i != last)
+            if (both && i != last) {
+                paths[last].sampled |= sampled;
                 paths[kept++] = paths[last];
+            }
             i = last + 1;
         }
         paths.resize(kept);
@@ -3786,6 +3795,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         if (it == incoming.end())
             continue;
         auto& edge = edges[it->second];
+        edge.display_partial |= origin.sampled;
         edge.indexed_write |= indexed;
         edge.indexed_read |= indexed_read && !origin.control;
         edge.mux_select |= origin.control && (origin.operation == "?:" || origin.operation == "if");
@@ -3795,6 +3805,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         if (src.empty() || dst.empty()) {
             // A dynamic memory write can represent multiple rows in one
             // FF node. A live read outside its recorded width still counts.
+            edge.display_partial = true;
             g_extended->unmapped.insert(it->second);
             continue;
         }
@@ -4384,7 +4395,13 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
     std::erase_if(edges_, [](const FFEdge& edge) { return !edge.source; });
     for (auto& edge : edges_) {
         edge.bit_mapping_missing = edge.bit_routes.empty();
-        edge.bit_mapping_partial = context.incomplete.contains(edge.dest->hier_path);
+        const auto gap = context.incomplete.find(edge.dest->hier_path);
+        edge.bit_mapping_partial = gap != context.incomplete.end();
+        // Rules need the complete receiver cone. A displayed FF pair can
+        // have all its lanes even if another source was sampled.
+        edge.display_partial = edge.bit_mapping_partial &&
+                               (edge.display_partial || !edge.display_path || gap->second.issues != TraceGap::origins ||
+                                context.missing_sources.contains(edge.dest));
     }
     if (paths)
         paths->incomplete = context.incomplete;

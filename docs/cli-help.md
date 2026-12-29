@@ -575,9 +575,12 @@ end of the modeled FF. In `tests/sv/cdc_path_permute.sv`, both mappings
 visit the same signals. Use the selector to switch between the two halves.
 
 Each step identifies an RTL signal, port or assignment. One expression can
-contain more operations than its label. **Partial trace** means some inputs
-of the capture FF could not be resolved. An unresolved link can lack a
-path. Report-only relations have no FF strip. The viewer expands up to
+contain more operations than its label. **Partial trace** means the selected
+FF pair may be missing lane mappings. When one source loses lanes to
+sampling, a sibling with all its lanes can still show **FF path** or
+**Example path**. The capture retains its warning. If a whole source
+could be missing, all pairs entering that FF remain partial. An unresolved
+link can lack a path. Report-only relations have no FF strip. The viewer expands up to
 2,048 steps per selection. The HTML collector retains up to 250,000
 distinct steps, 32 MiB of signal names, 16,777,216 fragment pairs and
 4,194,304 intermediate branch choices. These limits affect only the

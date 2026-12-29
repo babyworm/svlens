@@ -462,6 +462,7 @@ struct FFEdge {
     // for reset, protocol qualification or stage-equality assertions.
     enum class ScalarPath { Unknown, Wire, Inverter };
     ScalarPath scalar_path = ScalarPath::Unknown;
+    bool display_partial = false; // this FF pair may lack routes, only for HTML
     uint32_t display_path = 0; // representative live route, only for HTML
 };
 

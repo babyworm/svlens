@@ -128,6 +128,16 @@ distinct source FFs. The two controls read opposite ends of the first
 register. The launch reaches offset 0. The structural path limit still
 applies even when an independent next-state check identifies the lane.
 
+`sampled_pairs()` in [check_project.py](check_project.py) places one, two
+or three tag bits below, inside or above 8,192 repeated data bits. The
+receivers read the same bus directly and through an alias. Yosys checks
+all 245,826 D pins across the 15 designs. A full data map contains 4,096
+two-bit copies. Explicit copies give one entry per tag bit. A replication
+can describe every tag bit with one broadcast interval. The capture
+still needs a limit notice when a sibling is sampled. Only FF pairs
+missing mappings should show a partial path in these designs. Losing a
+whole source in [distinct.sv](distinct.sv) leaves every pair uncertain.
+
 ## Per-pad output clocks
 
 [pads.sv](pads.sv) is a smaller selector bank inspired by the output

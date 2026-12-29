@@ -1968,9 +1968,14 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
         writeSourceLocation("dest", c.dest_signal, includeWrites,
                             c.task_limit ? c.task_limit->stopped_at : slang::SourceLocation{});
 
-        if (const auto& stop = c.task_limit)
-            out << ", \"task_limit\": {\"kind\": \"" << jsonEscape(stop->kind) << "\", \"limit\": " << stop->limit
-                << "}";
+        if (const auto& stop = c.task_limit) {
+            out << ", \"task_limit\": {\"kind\": \"" << jsonEscape(stop->kind) << "\"";
+            if (stop->kind == "argument_order")
+                out << ", \"signal\": \"" << jsonEscape(stop->signal) << "\"";
+            else
+                out << ", \"limit\": " << stop->limit;
+            out << "}";
+        }
         writeTraceIssues(out, c.trace_issues);
         // Rule
         out << ", \"rule\": \"" << jsonEscape(c.rule) << "\"";

@@ -545,10 +545,12 @@ source contributes through logic, the sample names a dependency.
 controls work without a VCD file. You can zoom and pan the graph while
 comparing the traces. Click the zoom percentage to fit it again.
 
-If **Review INFO** lists `Setup_task`, a call reached an expansion limit.
-Some writes and their CDC paths may be missing. The explorer shows where
-expansion stopped. With `--rtl-context`, click **Task call** or **Expansion
-stopped** to see the caller and task body side by side.
+If **Review INFO** lists `Setup_task`, some writes and their CDC paths
+may be missing. With `--rtl-context`, click **Task call** or **Expansion
+stopped** to see where expansion stopped. For an argument order conflict,
+the message names the shared signal. Evaluate the arguments in separate
+blocking assignments in the intended order before calling the task.
+For an expansion limit, inspect the reported call depth or work budget.
 
 When branches reach the same FF, use the route selector next to
 **Example path** or **Partial trace**. The viewer shows up to two recorded

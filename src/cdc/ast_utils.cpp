@@ -1836,6 +1836,12 @@ struct TaskExpansion {
     size_t limit = 0;
 
     slang::SourceLocation stopped_at;
+    const slang::ast::ValueSymbol* conflict = nullptr;
+
+    std::nullptr_t unordered(const slang::ast::ValueSymbol& signal, slang::SourceLocation site) {
+        conflict = &signal;
+        return stop("argument_order", 0, site);
+    }
 
     std::nullptr_t stop(const char* reason, size_t maximum, slang::SourceLocation site) {
         if (!kind) {
@@ -2130,14 +2136,16 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         current = parent;
         if (!result)
             return nullptr;
+        const ValueSymbol* conflict = nullptr;
         for (const auto& [signal, writes] : actual) {
             const auto [prev, added] = siblings.emplace(signal, writes);
-            if (!added && (writes || prev->second))
-                return nullptr;
+            if (!added && (writes || prev->second) &&
+                (!conflict || signal->getHierarchicalPath() < conflict->getHierarchicalPath()))
+                conflict = signal;
             if (parent)
                 (*parent)[signal] |= writes;
         }
-        return result;
+        return conflict ? expansion.unordered(*conflict, arg.sourceRange.start()) : result;
     };
     auto bind = [&](auto&& self, const Expression& e, unsigned depth, bool underlying = false,
                     bool allowWrites = false) -> Expression* {
@@ -2367,13 +2375,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         for (size_t i = 0; i < args.size(); ++i) {
             if (locals.contains(formals[i]))
                 continue;
-            bool conflict = false;
+            const ValueExpressionBase* conflict = nullptr;
             args[i]->visit(makeVisitor([&](auto&, const ValueExpressionBase& ref) {
-                if (auto it = siblings.find(&ref.symbol); it != siblings.end() && it->second)
-                    conflict = true;
+                if (auto it = siblings.find(&ref.symbol); it != siblings.end() && it->second && !conflict)
+                    conflict = &ref;
             }));
             if (conflict)
-                return nullptr;
+                return expansion.unordered(conflict->symbol, conflict->sourceRange.start());
         }
     }
 
@@ -2580,8 +2588,9 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
     if (g_subroutine_cache) {
         g_subroutine_cache->task_writes.emplace(&expr, result);
         if (!destination && !result && expansion.kind)
-            g_subroutine_cache->task_limits.push_back({entry->getHierarchicalPath(), expansion.kind, expansion.limit,
-                                                       expr.sourceRange.start(), expansion.stopped_at});
+            g_subroutine_cache->task_limits.push_back(
+                {entry->getHierarchicalPath(), expansion.kind, expansion.limit, expr.sourceRange.start(),
+                 expansion.stopped_at, expansion.conflict ? expansion.conflict->getHierarchicalPath() : ""});
     }
     return result;
 }

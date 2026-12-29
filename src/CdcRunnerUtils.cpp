@@ -1023,6 +1023,14 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         row.dest_signal = "task expansion";
         row.relationship = "not_applicable";
         row.task_limit = std::make_shared<sv_cdccheck::TaskLimit>(stop);
+        if (stop.kind == "argument_order") {
+            row.rationale = "Task arguments share " + stop.signal +
+                            " and at least one writes it. Evaluation order can change the sampled values. "
+                            "Register writes and crossings through this call may be missing.";
+            row.recommendation = "[Setup_task] Evaluate the arguments in separate blocking assignments in the intended "
+                                 "order, then pass the saved values to the task.";
+            continue;
+        }
         const auto unit = stop.kind == "expressions"        ? "expression visits"
                           : stop.kind == "forwarding"       ? "forwarding calls"
                           : stop.kind == "statements"       ? "statements"

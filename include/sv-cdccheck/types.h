@@ -688,6 +688,7 @@ struct TaskLimit {
     std::string task, kind;
     size_t limit;
     slang::SourceLocation call, stopped_at;
+    std::string signal; // shared state for an argument-order conflict
 };
 
 struct CrossingReport {

@@ -243,8 +243,11 @@ unresolved; a selected bit does not establish timing or mode safety.
 
 ## `crossings[*]`
 - `task_limit` (only on `Setup_task`) identifies an automatic task call
-  that reached an expansion limit. The object contains `kind` and the
-  numeric `limit`. The kinds are `call_depth` (8 nested calls),
+  that could not be expanded. For `kind: "argument_order"`, `signal` names
+  the shared state that one argument writes and another reads or writes.
+  The analysis cannot choose a unique sampling order. This object has
+  no numeric limit. Budget failures include a numeric `limit` and one
+  of these kinds, `call_depth` (8 nested calls),
   `forwarding` (128 pure forwarding calls per expansion), `statements` (128
   including blocks), `expression_depth` (8 levels) and `expressions`
   (16,384 expression visits including substituted local values).
@@ -254,7 +257,7 @@ unresolved; a selected bit does not establish timing or mode safety.
   locations are available when the compiler can map them to source.
   The INFO row appears in both modes because the register writes and FF
   paths for the call can be missing. It does not increase the exit count.
-  Absence of this row only rules out these particular expansion limits.
+  Absence of this row only rules out these particular stopping conditions.
 - `trace_issues` (only on `Setup_trace` with `--extended-checks`) lists
   the causes shared by every endpoint in `path`. Each item has a `kind`.
   `feedback` means the walk revisited an active signal. This alone cannot

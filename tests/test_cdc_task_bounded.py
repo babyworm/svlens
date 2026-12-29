@@ -52,6 +52,16 @@ class BoundedTasks(unittest.TestCase):
                     self.assertFalse([r for r in rows if r["dest"] in ("top.q", "top.snapshot")])
                     self.assertFalse([pair for pair in observe(net) if pair[1] in ("top.q", "top.snapshot")])
 
+                    notice, = [r for r in rows if r["rule"] == "Setup_task"]
+                    self.assertEqual((notice["source"], notice["category"]), ("top.receive", "INFO"))
+                    self.assertEqual(notice["task_limit"], {"kind": "argument_order", "signal": "top.saved"})
+                    self.assertIn("top.saved", notice["rationale"])
+                    self.assertIn("order", notice["rationale"])
+                    self.assertIn("separate", notice["recommendation"])
+                    self.assertIn("receive(", rtl.splitlines()[notice["source_line"] - 1])
+                    self.assertEqual(notice["source_line"], notice["dest_line"])
+                    self.assertGreater(notice["dest_column"], notice["source_column"])
+
     def test_crossings_and_graph_keep_the_sampled_source(self):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),
                           bindings("packing"), bindings("casts"), bindings("functions"), boundary("aliases"), actuals(),

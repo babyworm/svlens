@@ -49,6 +49,27 @@ def designs():
     read = "q <= v[1]; snapshot <= v[0];"
     yield "ascending_copy", Task("logic [0:1] v; v = {r,l}; v[1] = v[0]; v[0] = l; " + read)
     yield "overlap_copy", Task("logic [2:0] v; v = {r,l,r}; v[2:1] = v[1:0]; q <= v[2]; snapshot <= v[1];")
+    for order, dim in (("down", "[3:0]"), ("up", "[0:3]")):
+        def lane(msb, lsb=None, ascending=order == "up"):
+            def index(offset):
+                return 3 - offset if ascending else offset
+
+            return f"v[{index(msb)}]" if lsb is None else f"v[{index(msb)}:{index(lsb)}]"
+
+        init = f"logic {dim} v; v = {{r,l,r,l}}; "
+        yield "shift_" + order, Task(
+            init + f"{lane(3, 1)} = {lane(2, 0)}; q <= {lane(3)}; snapshot <= {lane(2)};"
+        )
+        yield "reverse_" + order, Task(
+            init + f"{lane(2, 0)} = {lane(3, 1)}; q <= {lane(2)}; snapshot <= {lane(1)};"
+        )
+        yield "splice_" + order, Task(
+            "logic [2:0] w; " + init + f"{lane(2, 1)} = {{r,l}}; w = {lane(2, 0)}; q <= w[2]; snapshot <= w[0];"
+        )
+        yield "parts_" + order, Task(
+            f"logic {dim} v; logic [3:0] w; {lane(3, 2)} = {{r,l}}; {lane(1, 0)} = {{r,r}}; "
+            f"{lane(2, 1)} = {{r,l}}; w = v; q <= w[1]; snapshot <= w[2];"
+        )
     for name, initial, write in (
         ("partial_default", "{1'b0,l}", "v[1] = r"),
         ("whole_default", "{1'b0,l}", "v = {r,l}"),

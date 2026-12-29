@@ -11,6 +11,14 @@ calls,repeated_xor_inner,p_i ^ t_i,data,data,,,
 calls,repeated_xor_actual,p_i ^ t_i,data,data,,,
 lanes,ascending_copy,p_i,data,absent,t_i,absent,data
 lanes,overlap_copy,t_i,absent,data,p_i,data,absent
+slices,shift_down,t_i,absent,data,p_i,data,absent
+slices,shift_up,t_i,absent,data,p_i,data,absent
+slices,reverse_down,p_i,data,absent,t_i,absent,data
+slices,reverse_up,p_i,data,absent,t_i,absent,data
+slices,splice_down,p_i,data,absent,t_i,absent,data
+slices,splice_up,p_i,data,absent,t_i,absent,data
+slices,parts_down,t_i,absent,data,p_i,data,absent
+slices,parts_up,t_i,absent,data,p_i,data,absent
 lanes,partial_default,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
 lanes,whole_default,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
 lanes,same_lane,p_i,data,absent,t_i,absent,data

@@ -1,9 +1,9 @@
 # Task bindings across Yosys lowering stages
 
-These 27 SystemVerilog designs exercise repeated expressions, aliases,
+These 35 SystemVerilog designs exercise repeated expressions, aliases,
 lane writes and wildcard priority. Launch FFs `p` and `t` use `src_clk`.
 An automatic task on `dst_clk` writes `q` and sometimes `snapshot`.
-The 35 receivers give 70 candidate pairs. A separate undriven control
+The 51 receivers give 102 candidate pairs. A separate undriven control
 checks that an invalid input stays out of the scored population.
 
 ## Run and import
@@ -41,10 +41,10 @@ when the number of active pairs stays the same.
 
 | Reference | Data | Control | Both | Absent |
 | --- | ---: | ---: | ---: | ---: |
-| Settled binary `case.roles` | 32 | 13 | 0 | 25 |
-| `proc -noopt` | 28 | 22 | 4 | 16 |
-| `proc` or `case.pin_roles` | 28 | 19 | 4 | 19 |
-| `proc; opt` | 31 | 14 | 0 | 25 |
+| Settled binary `case.roles` | 48 | 13 | 0 | 41 |
+| `proc -noopt` | 44 | 22 | 4 | 32 |
+| `proc` or `case.pin_roles` | 44 | 19 | 4 | 35 |
+| `proc; opt` | 47 | 14 | 0 | 41 |
 
 Use `case.sources` for binary sensitivity and `case.pin_roles` for a
 structural comparison against `proc`. A path through a mux select or
@@ -72,6 +72,11 @@ Physical glitch and sampling risk require timing and protocol evidence.
   `t`. The latter has both roles at `proc` and only control after `opt`.
   The high lane's `p` never drives that low receiver. In `xor_lane`
   the Z-to-X conversion occurs when `t=1`.
+* **slices** moves a three-bit window in either direction, then reads
+  its newly assigned bits. `splice` reads across a boundary between
+  two assignments. `parts` starts without a whole-word default and
+  overwrites the middle two bits. Each pair swaps declaration direction
+  while keeping the same bit offsets from the right end.
 * **selectors** tests complementary conditions, `case`, `casez` and
   overlapping wildcard patterns. For `t=Z`, `binary_case` takes the
   default and `binary_casez` matches the first arm. Neither condition
@@ -86,12 +91,12 @@ Physical glitch and sampling risk require timing and protocol evidence.
 
 ## Verification scope
 
-The [shared replay](../../bounded/check_labels.py) checks 432 RTL inputs
+The [shared replay](../../bounded/check_labels.py) checks 560 RTL inputs
 over 0, 1, X and Z, then derives binary sensitivity by toggling one launch
-at a time. Yosys SAT verifies 108 original binary states and 240 probes
+at a time. Yosys SAT verifies 140 original binary states and 240 probes
 that fix selector reads while leaving all data reads free to follow the
-launch FFs. All 324 binary simulations of the three generated netlists
-agree with RTL. Each stage also sees 324 input vectors containing X or Z.
+launch FFs. All 420 binary simulations of the three generated netlists
+agree with RTL. Each stage also sees 420 input vectors containing X or Z.
 The checker reports receiver differences separately. The reference counts
 are 88, 90 and 92 respectively. A binary proof cannot establish four-state
 equivalence.

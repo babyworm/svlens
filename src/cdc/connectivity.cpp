@@ -177,20 +177,16 @@ struct SignalBits {
         nested.reserve(count * rows);
         // Enumerate only the variable address bits. Widen the whole read
         // if any start would select a partially out-of-range window.
-        uint64_t subset = 0;
-        do {
-            const int64_t index = int64_t(mask.value | subset);
-            int64_t start = declared.isLittleEndian() ? index - declared.right : declared.right - index;
-            if (declared.isLittleEndian() == down)
-                start -= elements - 1;
-            if (start < 0 || start + elements > size) {
-                exact = false;
-                return;
-            }
+        const IndexedRead window{declared.left, declared.right, elements, element, mask.value, freeBits, down};
+        exact = window.visit([&](int64_t, int64_t start) {
+            if (start < 0 || start + elements > size)
+                return false;
             for (int64_t i = 0; i < count; ++i)
                 nested.push_back(rowOffset(i) + start * element);
-            subset = (subset - freeBits) & freeBits;
-        } while (subset);
+            return true;
+        });
+        if (!exact)
+            return;
         std::ranges::sort(nested);
         nested.erase(std::unique(nested.begin(), nested.end()), nested.end());
         useOffsets(std::move(nested), width);
@@ -278,7 +274,8 @@ std::optional<BitRange> constantPart(const slang::ast::Expression& expr) {
 // The signal `expr` names, through selects and packed struct members, and
 // its bits; nullopt for anything else, a constant included (parameters,
 // type parameters and enum values, as in collectReferencedSignals).
-std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool read = false) {
+std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool read = false,
+                                     const slang::ast::RangeSelectExpression** window = nullptr) {
     using EK = slang::ast::ExpressionKind;
     switch (expr.kind) {
     case EK::NamedValue:
@@ -349,9 +346,11 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
             const bool down = part.getSelectionKind() == RangeSelectionKind::IndexedDown;
             if (part.getSelectionKind() == RangeSelectionKind::Simple || !mask.fixed)
                 signal->exact = false;
-            else if (read && count > 1)
+            else if (read && count > 1) {
                 signal->readWindows(range, widthOf(expr), mask, count, down);
-            else
+                if (signal->exact && window)
+                    *window = &part;
+            } else
                 signal->selectRows(range, widthOf(expr), mask, count, down);
         } else {
             signal->exact = false;
@@ -1038,6 +1037,7 @@ struct Projection {
     bool mux = false;   // of a variable of the block: one of several values that it can have
     bool guard = false; // of a variable of the block: read by an if, a case or an index, not in the value
     bool broadcast = false;
+    const slang::ast::RangeSelectExpression* indexed_read = nullptr;
     bool operator==(const Projection&) const = default;
 };
 
@@ -1833,15 +1833,17 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         for (auto& read : reads)
             push(std::move(read), {via.output, false, false, {}, true});
     };
-    if (auto signal = signalBits(expr, true)) {
+    if (auto signal = signalBits(expr, true, &via.indexed_read)) {
         signal->name = referenceName(expr);
         if (signal->exact)
             signal->bits = intersect(shifted(want, signal->bits.lo), signal->bits);
         if (!signal->exact || signal->stride) {
             std::vector<SignalBits> indices;
             collectIndexReads(expr, indices);
+            Projection address{via.output, false, true, "index", via.inactive};
+            address.indexed_read = via.indexed_read;
             for (auto& index : indices)
-                push(std::move(index), {via.output, false, true, "index", via.inactive});
+                push(std::move(index), address);
             via.positional &= signal->exact;
             // A full selected word still maps column j to output j. Merging
             // the candidate rows here would connect every column to every D.
@@ -2758,6 +2760,21 @@ bool keepExamples(Feed& feed) {
     return sample(true) || sample(false);
 }
 
+LogicPaths::Id recordStep(LogicPaths& paths, std::string_view name, std::string_view op, slang::SourceLocation site,
+                          const Projection& via, bool possible) {
+    const auto* part = via.indexed_read;
+    const auto id = paths.step(name, op, part ? part->sourceRange.start() : site, via.control, possible);
+    if (part && id != LogicPaths::missing && !paths.indexed_reads.contains(id)) {
+        const auto range = part->value().type->getFixedRange();
+        const auto mask = svlens::indexMask(part->left(), range);
+        const int64_t elements = part->type->getFixedRange().fullWidth();
+        paths.indexed_reads.emplace(
+            id, IndexedRead{range.left, range.right, elements, widthOf(*part) / elements, mask.value, ~mask.fixed,
+                            part->getSelectionKind() == slang::ast::RangeSelectionKind::IndexedDown});
+    }
+    return id;
+}
+
 // An inversion preserves lane identity in the bit model. Keep its display
 // label separate from the operations that qualify synchronization rules.
 std::string_view displayOperation(const slang::ast::Expression& expr, const Projection& via) {
@@ -3475,7 +3492,7 @@ private:
                 op = "logic";
             const bool possible = step.signal.uncertainSelection() || step.variable_target;
             hop = parent.name.empty() ? LogicPaths::missing
-                                      : paths->step(parent.name, op, step.site, step.via.control, possible);
+                                      : recordStep(*paths, parent.name, op, step.site, step.via, possible);
         }
         project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1, paths, hop, step.site);
     }
@@ -4040,7 +4057,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             const auto op = condition ? "if" : displayOperation(*assign.value, via);
             // A fixed bit and an indexed read can share this assignment and the same FF pair.
             const bool possible = signal.uncertainSelection() || (target && target->uncertainSelection());
-            hop = paths->step(dest->hier_path, op, site->sourceRange.start(), via.control, possible);
+            hop = recordStep(*paths, dest->hier_path, op, site->sourceRange.start(), via, possible);
         }
         project(feed, from, signal.bits, via, false, paths, hop, site->sourceRange.start());
         // With more names than this one, a part of its trace that is missing can be data of the same bits.

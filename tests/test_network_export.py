@@ -28,6 +28,57 @@ class NetworkExport(unittest.TestCase):
             self.assertIn(run.returncode, range(255), run.stderr)
         return run
 
+    def test_indexed_reads_show_the_address_math_at_the_selector_on_data_and_control_paths(self):
+        path = self.out / "top.sv"
+        for bounds, index, op, base, mask, offsets, review in (
+            ("7:0", "{1'b0,1'b1,addr[0]}", "-:", 2, 1, [1, 2], True),
+            ("7:0", "{1'b0,addr[1],1'b1}", "+:", 1, 2, [1, 3], False),
+            ("0:7", "{1'b0,addr[1],1'b1}", "+:", 1, 2, [5, 3], True),
+            ("1:8", "{addr[0],1'b1,1'b0}", "-:", 2, 4, [6, 2], False),
+        ):
+            path.write_text(f"""module top(input logic ca, cb, input logic [1:0] a, input logic [7:0] p, output logic [1:0] q);
+    logic [1:0] addr;
+    logic [{bounds}] payload;
+    always_ff @(posedge ca) begin addr <= a; payload <= p; end
+    always_ff @(posedge cb) q <=
+        payload[{index} {op} 2];
+endmodule
+""")
+            with self.subTest(bounds=bounds, index=index, op=op):
+                self.invoke("cdc", path, "--format", "json", "--network-json")
+                net = json.loads((self.out / "cdc_network.json").read_bytes())
+                self.assertCountEqual([s.get("control", False) for s in net["steps"]], [False, True])
+                for step in net["steps"]:
+                    self.assertEqual(step["indexed_read"], {
+                        "direction": op, "declared": list(map(int, bounds.split(":"))),
+                        "elements": 2, "element_bits": 1, "index_base": base,
+                        "variable_mask": mask, "offsets": offsets, "review_arithmetic": review,
+                    })
+                    self.assertEqual((step["line"], step["column"]), (6, 9))
+
+    def test_index_window_offsets_use_element_width_and_omit_out_of_bounds_candidates(self):
+        path = self.out / "top.sv"
+        for base, complete in (("{addr[1],1'b0}", True), ("{addr[1],1'b1}", False)):
+            path.write_text(f"""module top(input logic ca, cb, input logic [1:0] a, input logic [11:0] p, output logic [5:0] q);
+    logic [1:0] addr;
+    logic [3:0][2:0] payload;
+    always_ff @(posedge ca) begin addr <= a; payload <= p; end
+    wire [5:0] middle = payload[{base} +: 2];
+    always_ff @(posedge cb) q <= middle;
+endmodule
+""")
+            with self.subTest(base=base):
+                self.invoke("cdc", path, "--format", "json", "--network-json")
+                net = json.loads((self.out / "cdc_network.json").read_bytes())
+                self.assertTrue(net["steps"])
+                for step in net["steps"]:
+                    if step["name"] == "top.middle" and complete:
+                        data = step["indexed_read"]
+                        self.assertEqual((data["offsets"], data["element_bits"]), ([0, 6], 3))
+                    else:
+                        self.assertNotIn("indexed_read", step)
+                self.assertIn("top.middle", [s["name"] for s in net["steps"]])
+
     def test_json_only_matches_html_without_changing_diagnostics(self):
         for mode, rtl, stem in (("cdc", BUS, "cdc"), ("conn", BENCH / "atlas.sv", "connect")):
             with self.subTest(mode=mode):

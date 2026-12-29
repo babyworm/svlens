@@ -15,6 +15,7 @@
 #include <fstream>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cmath>
 #include <sstream>
@@ -2548,6 +2549,33 @@ static void writeBitRoute(std::ostream& out, const BitRoute& bits) {
 
 // Paths can be shared by distinct FFs. Use their positions in the node
 // array for edge endpoints, including same-domain arcs absent from crossings.
+static void writeIndexedRead(std::ostream& out, const IndexedRead& read) {
+    out << ",\"indexed_read\":{\"direction\":\"" << (read.down ? "-:" : "+:") << "\",\"declared\":[" << read.left << ','
+        << read.right << "],\"elements\":" << read.elements << ",\"element_bits\":" << read.element_bits
+        << ",\"index_base\":" << read.base << ",\"variable_mask\":" << read.variable << ",\"offsets\":[";
+    // Synthesis can lower a down-select to (index + 1) - width.
+    // An intermediate with more varying bits can expose extra mux inputs.
+    auto intermediate = [&](int64_t index, int64_t start) {
+        const int64_t high = index + int64_t(read.down);
+        const int64_t low = high - (read.down ? read.elements : 0);
+        return std::array{high, low, low - std::min(read.left, read.right), start};
+    };
+    const auto first = intermediate(read.base, read.packedStart(read.base));
+    std::array<uint64_t, 4> changes{};
+    read.visit([&](int64_t index, int64_t start) {
+        if (uint64_t(index) != read.base)
+            out << ',';
+        out << start * read.element_bits;
+        const auto values = intermediate(index, start);
+        for (size_t i = 0; i < values.size(); ++i)
+            changes[i] |= uint64_t(values[i] ^ first[i]);
+        return true;
+    });
+    const bool review =
+        std::ranges::any_of(changes, [&](uint64_t mask) { return std::popcount(mask) > std::popcount(read.variable); });
+    out << "],\"review_arithmetic\":" << (review ? "true" : "false") << '}';
+}
+
 static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlContext* rtl) {
     std::unordered_map<const FFNode*, size_t> index;
     index.reserve(result.ff_nodes.size());
@@ -2770,6 +2798,8 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
                 out << ",\"control\":true";
             if (step.possible)
                 out << ",\"possible\":true";
+            if (const auto w = paths->indexed_reads.find(used[i] + 1); w != paths->indexed_reads.end())
+                writeIndexedRead(out, w->second);
             if (const auto* sm = result.sourceManager; sm && step.location.valid()) {
                 const std::string file(sm->getFileName(step.location));
                 if (!file.empty()) {

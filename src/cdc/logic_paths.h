@@ -28,6 +28,32 @@ struct TraceGap {
     }
 };
 
+// Compact address description for a bounded, in-range indexed read.
+// Only recorded steps pay for this. No AST references survive analysis.
+struct IndexedRead {
+    int32_t left, right;
+    int64_t elements, element_bits;
+    uint64_t base, variable;
+    bool down;
+
+    int64_t packedStart(int64_t index) const {
+        const auto subscript = index - (down ? elements - 1 : 0);
+        return left >= right ? subscript - right : right - subscript - elements + 1;
+    }
+
+    // The same order drives projection and the exported address table.
+    bool visit(auto&& fn) const {
+        uint64_t subset = 0;
+        do {
+            const int64_t index = int64_t(base | subset);
+            if (!fn(index, packedStart(index)))
+                return false;
+            subset = (subset - variable) & variable;
+        } while (subset);
+        return true;
+    }
+};
+
 // A projected origin carries one structural witness and an optional fork. Shared inputs can
 // append an alias to a whole cone without copying every origin in it.
 // Zero is the empty path. A dropped fragment invalidates the whole path.
@@ -56,6 +82,7 @@ struct LogicPaths {
         std::vector<Id> witnesses;
     };
     std::vector<Step> steps;
+    std::unordered_map<Id, IndexedRead> indexed_reads;
     std::vector<std::pair<Id, Id>> joins;
     std::map<std::string, TraceGap> incomplete;
     bool limited = false;

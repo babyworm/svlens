@@ -77,3 +77,41 @@ capture assignment. Check the final name against the receiver.
 Keep path IDs with the edge even if it shares a bit map with another
 FF pair. A path is one structural example. Its presence does not prove
 the selected signal changes in a data-hold counterexample.
+
+## Indexed read evidence
+
+A path step can include `indexed_read` for a bounded unsigned variable
+part-select. The step location points to the RTL expression. Its data
+path and index control can share the same description. For example,
+`payload[{1'b0,1'b1,addr[0]} -: 2]` on `logic [7:0] payload` has
+
+```json
+{
+  "direction": "-:",
+  "declared": [7, 0],
+  "elements": 2,
+  "element_bits": 1,
+  "index_base": 2,
+  "variable_mask": 1,
+  "offsets": [1, 2],
+  "review_arithmetic": true
+}
+```
+
+The possible indices are `index_base` OR each subset of `variable_mask`,
+in increasing numeric order. For each index, `offsets` gives the low
+packed bit of a window of `elements * element_bits` bits, relative to
+the selected operand. These offsets can differ from the launch FF
+offsets when the signal is sliced or assembled. Here indices 2 and 3
+read `[2:1]` and `[3:2]`. On an ascending declaration the offsets can
+decrease as indices increase. A tied index bit can occur more than
+once, so some mux inputs may never be selected after signals settle.
+
+`review_arithmetic` asks whether index normalization could introduce
+additional mux paths. It checks for more varying bits during the
+conversion to a low subscript, removal of the declaration's lower
+bound and reversal of ascending indices. A down-select includes an
+intermediate increment. Inspect the capture D pins in the target
+netlist when the flag is true. This advisory changes no severity or
+exit status. Neither value guarantees which inputs synthesis retains.
+An absent object means the step carries no window evidence.

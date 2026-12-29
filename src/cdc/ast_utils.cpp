@@ -2088,6 +2088,22 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         if (e.kind == ExpressionKind::IntegerLiteral || e.kind == ExpressionKind::UnbasedUnsizedIntegerLiteral)
             return const_cast<Expression*>(&e);
+        if (const auto* concat = e.as_if<ConcatenationExpression>(); concat && e.type->isIntegral() && !singleUse) {
+            std::vector<Expression*> parts;
+            for (const auto* item : concat->operands()) {
+                auto* part = self(self, *item, depth + 1);
+                if (!part)
+                    return nullptr;
+                parts.push_back(part);
+            }
+            return nodes.emplace<ConcatenationExpression>(*e.type, nodes.copyFrom<Expression*>(parts), e.sourceRange);
+        }
+        if (const auto* rep = e.as_if<ReplicationExpression>();
+            rep && e.type->isIntegral() && rep->count().getConstant() && !singleUse) {
+            if (auto* part = self(self, rep->concat(), depth + 1))
+                return nodes.emplace<ReplicationExpression>(*e.type, rep->count(), *part, e.sourceRange);
+            return nullptr;
+        }
         if (const auto* base = packedTaskBase(e)) {
             auto* arg = self(self, *base, depth + 1);
             if (!arg)

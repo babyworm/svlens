@@ -16,6 +16,29 @@ def labels():
     return expected
 
 
+def bit_evidence(row):
+    """Return True for the exact lane, False for coarse evidence, None for a conflict."""
+    if "selector_bits" in row:
+        if "source_bits" in row or "dest_bits" in row:
+            raise ValueError("Control and positional ranges share a row")
+        spans = [(entry.get("source_bit"), span["low"], span["high"])
+                 for entry in row["selector_bits"] for span in entry["dest_bits"]]
+        if not any(bit in (None, 106) and lo == 0 and 0 <= hi < 66 for bit, lo, hi in spans):
+            return None
+        return (106, 0, 0) in spans
+
+    exact = True
+    for key, bit, width in (("source_bits", 106, 107), ("dest_bits", 0, 66)):
+        if key not in row:
+            exact = False
+            continue
+        lo, hi = row[key]["low"], row[key]["high"]
+        if not 0 <= lo <= bit <= hi < width:
+            return None
+        exact &= lo == hi
+    return exact
+
+
 def score(rows):
     slots = {i: f"probe.bus[{i // 3}].port[{i % 3}].src" for i in range(6)}
     sources = {s + ".tl_d_o[106:0]": i for i, s in slots.items()}
@@ -32,20 +55,13 @@ def score(rows):
             raise ValueError(f"Unexpected kind for {pair}")
         # A coarse port dependency is useful. Explicit ranges that exclude
         # a_valid or a_ready cannot explain this observation.
-        exact = True
-        for key, bit, width in (("source_bits", 106, 107), ("dest_bits", 0, 66)):
-            if key not in row:
-                exact = False
-                continue
-            lo, hi = row[key]["low"], row[key]["high"]
-            if not 0 <= lo <= bit <= hi < width:
-                conflicts.add(pair)
-                break
-            exact &= lo == hi
-        else:
-            hits.add(pair)
-            if exact and row["kind"] == "approximate":
-                specific.add(pair)
+        exact = bit_evidence(row)
+        if exact is None:
+            conflicts.add(pair)
+            continue
+        hits.add(pair)
+        if exact and row["kind"] == "approximate":
+            specific.add(pair)
 
     def indices(pairs):
         return [list(pair) for pair in sorted(pairs)]

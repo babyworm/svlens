@@ -36,6 +36,26 @@ class Paths(unittest.TestCase):
         self.assertEqual([out[k] for k in ("tp", "fn", "fp", "tn")], [12, 6, 0, 18])
         self.assertEqual(out["missing"], [[i, 3 * (i // 3) + 2] for i in range(6)])
 
+    def test_selector_lanes_are_not_coarse_or_positional_edges(self):
+        def selector(i, j, bit, target):
+            row = edge(i, j)
+            del row["source_bits"], row["dest_bits"]
+            entry = {"dest_bits": [{"low": target, "high": target}]}
+            if bit is not None:
+                entry["source_bit"] = bit
+            row["selector_bits"] = [entry]
+            return row
+
+        exact = selector(0, 2, 106, 0)
+        coarse = selector(1, 2, None, 0)
+        out = score([exact, edge(0, 2), coarse, selector(2, 2, 105, 0), selector(1, 1, 106, 1)])
+        self.assertEqual(out["tp"], 2)
+        self.assertEqual(out["bit_specific_tp"], 1)
+        self.assertEqual(out["conflicting_bits"], [[1, 1], [2, 2]])
+        self.assertEqual(score([exact])["bit_specific_tp"], 1)
+        with self.assertRaises(ValueError):
+            score([dict(exact, source_bits={"low": 106, "high": 106})])
+
     def test_cross_bus_and_bad_evidence(self):
         wrong = edge(2, 0)
         wrong["source_bits"] = {"low": 105, "high": 105}

@@ -500,7 +500,7 @@ bool declaredIn(const slang::ast::Symbol& symbol, const slang::ast::SubroutineSy
 struct SubroutineReadsCacheData {
     std::unordered_map<const slang::ast::SubroutineSymbol*, BodySummary> summaries;
     std::unordered_map<const slang::ast::CallExpression*, std::vector<BodyRead>> calls;
-    std::unordered_map<const slang::ast::CallExpression*, const slang::ast::Statement*> task_writes;
+    std::unordered_map<const slang::ast::Expression*, const slang::ast::Statement*> task_writes;
     std::vector<TaskLimit> task_limits;
     std::unordered_map<const slang::ast::SubroutineSymbol*, std::optional<BodyState>> results;
     std::unordered_map<std::string, std::optional<BodyState>> replays;          // by subroutine and fixed arguments
@@ -1971,10 +1971,12 @@ bool sameTaskCopy(const slang::ast::Statement& a, const slang::ast::Statement& b
     return x && y && sameTaskSignal(x->left(), y->left()) && sameTaskSignal(x->right(), y->right());
 }
 
-const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level) {
+const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level,
+                                        const slang::ast::NamedValueExpression* destination = nullptr) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
-    const auto* sub = call ? localAutomaticTask(*call) : nullptr;
+    const auto* sub =
+        call ? localAutomaticRoutine(*call, destination ? SubroutineKind::Function : SubroutineKind::Task) : nullptr;
     if (!sub)
         return nullptr;
     if (level >= expansion.active.size())
@@ -2020,7 +2022,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     // task that does actual work. Keep the call site for diagnostics.
     std::vector<const Expression*> forwarded;
     std::unordered_set<const SubroutineSymbol*> wrappers;
-    while (pending.empty() && expansion.remaining && args.size() <= expansion.expressions) {
+    while (!destination && pending.empty() && expansion.remaining && args.size() <= expansion.expressions) {
         const auto& body = sub->getBody();
         const auto* block = body.as_if<BlockStatement>();
         if (block && block->blockKind != StatementBlockKind::Sequential)
@@ -2089,6 +2091,12 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         size_t children = 0;
     };
     std::unordered_map<const ValueSymbol*, Local> locals;
+    std::vector<const NamedValueExpression*> effects;
+    auto save = [&](const NamedValueExpression& lhs, Local value) {
+        if (instanceSignal(lhs.symbol) && !locals.contains(&lhs.symbol))
+            effects.push_back(&lhs);
+        locals[&lhs.symbol] = value;
+    };
     struct Part {
         BitSpan span;
         Local saved;
@@ -2273,7 +2281,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         auto* value = bind(bind, *args[i], 0);
         if (value && value->type->isEquivalent(formals[i]->getType()))
             locals.emplace(formals[i], Local{value, saved.expressions - expansion.expressions - 1});
-        else if (!level && args.size() == 1) {
+        else if (!level && !destination && args.size() == 1) {
             singleUse = true;
             expansion = saved;
         } else {
@@ -2353,7 +2361,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
-            if (branch->conditions.size() != 1 || branch->conditions[0].pattern)
+            if (destination || branch->conditions.size() != 1 || branch->conditions[0].pattern)
                 return nullptr;
             const auto* condition = bind(bind, *branch->conditions[0].expr, 0);
             const auto* yes = self(self, branch->ifTrue, true);
@@ -2368,7 +2376,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         const auto* effect = stmt.as_if<ExpressionStatement>();
         if (effect && effect->expr.kind == ExpressionKind::Call) {
-            if (singleUse)
+            if (singleUse || destination)
                 return nullptr;
             // Resolve the child's locals first, then substitute the caller's
             // arguments. Charge both passes to the same statement budget.
@@ -2387,7 +2395,11 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 return nullptr;
             // Inputs are copies. Evaluate the RHS before shadowing the
             // call-site value, even when two formals share one actual.
-            if (!locals.contains(&target->symbol) &&
+            const bool shared = instanceSignal(target->symbol);
+            const bool returned = destination && &target->symbol == sub->returnValVar;
+            if ((shared || returned) && (!lhs || level || singleUse || !target->type->isSimpleBitVector()))
+                return nullptr;
+            if (!shared && !returned && !locals.contains(&target->symbol) &&
                 (!target->type->isSimpleBitVector() ||
                  !std::ranges::any_of(formals, [&](const auto* port) { return port == &target->symbol; })))
                 return nullptr;
@@ -2400,12 +2412,14 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             Local saved{value, before - expansion.expressions - 1};
             if (lhs) {
                 parts.erase(&target->symbol);
-                locals[&target->symbol] = saved;
+                save(*lhs, saved);
             } else {
                 parts[&target->symbol].push_back({*constantBitSpan(write->left()), saved});
             }
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
+        if (destination)
+            return nullptr;
         auto* value = bind(bind, write->right(), 0);
         if (!lhs || !instanceSignal(lhs->symbol) || !value || (singleUse && uses != 1))
             return nullptr;
@@ -2414,26 +2428,71 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                                                          expr.sourceRange);
         return nodes.emplace<ExpressionStatement>(*copy, expr.sourceRange);
     };
-    return expand(expand, sub->getBody(), false);
+    const auto* body = expand(expand, sub->getBody(), false);
+    if (!body || effects.empty())
+        return destination ? nullptr : body;
+    if (destination) {
+        const auto result = locals.find(sub->returnValVar);
+        if (result == locals.end() || !result->second.value ||
+            !destination->type->isEquivalent(*result->second.value->type))
+            return nullptr;
+        save(*destination, result->second);
+    }
+    // Bound expressions refer to the call-entry state. Commit all blocking
+    // results together so first = exchange(first) can still read old first.
+    std::vector<Expression*> left, right;
+    uint64_t width = 0;
+    for (const auto* lhs : effects) {
+        left.push_back(const_cast<NamedValueExpression*>(lhs));
+        right.push_back(locals.at(&lhs->symbol).value);
+        width += lhs->type->getBitWidth();
+    }
+    if (!width || width > slang::SVInt::MAX_BITS)
+        return nullptr;
+    auto joined = [&](const std::vector<Expression*>& items) -> Expression& {
+        if (items.size() == 1)
+            return *items.front();
+        const auto& type = nodes.getType(slang::bitwidth_t(width), IntegralFlags::FourState);
+        return *nodes.emplace<ConcatenationExpression>(type, nodes.copyFrom<Expression*>(items), expr.sourceRange);
+    };
+    auto& lhs = joined(left);
+    auto* write = nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs.type, lhs, joined(right), nullptr,
+                                                      expr.sourceRange);
+    const auto* commit = nodes.emplace<ExpressionStatement>(*write, expr.sourceRange);
+    if (destination)
+        return commit;
+    const Statement* steps[] = {body, commit};
+    return nodes.emplace<StatementList>(nodes.copyFrom<const Statement*>(steps), expr.sourceRange);
 }
 
 } // namespace
 
 const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr) {
-    const auto* call = expr.as_if<slang::ast::CallExpression>();
-    const auto* entry = call ? localAutomaticTask(*call) : nullptr;
+    using namespace slang::ast;
+    const auto* call = expr.as_if<CallExpression>();
+    const NamedValueExpression* destination = nullptr;
+    if (const auto* assignment = expr.as_if<AssignmentExpression>()) {
+        if (assignment->isNonBlocking() || assignment->isCompound() || assignment->timingControl)
+            return nullptr;
+        call = assignment->right().as_if<CallExpression>();
+        destination = assignment->left().as_if<NamedValueExpression>();
+        if (!destination || !instanceSignal(destination->symbol) || !destination->type->isSimpleBitVector())
+            return nullptr;
+    }
+    const auto* entry =
+        call ? localAutomaticRoutine(*call, destination ? SubroutineKind::Function : SubroutineKind::Task) : nullptr;
     if (!entry)
         return nullptr;
     // Nested substitutions depend on the caller's bindings and remaining budget.
     if (g_subroutine_cache)
-        if (auto it = g_subroutine_cache->task_writes.find(call); it != g_subroutine_cache->task_writes.end())
+        if (auto it = g_subroutine_cache->task_writes.find(&expr); it != g_subroutine_cache->task_writes.end())
             return it->second;
 
     TaskExpansion expansion;
-    const auto* result = expandTask(expr, expansion, 0);
+    const auto* result = expandTask(*call, expansion, 0, destination);
     if (g_subroutine_cache) {
-        g_subroutine_cache->task_writes.emplace(call, result);
-        if (!result && expansion.kind)
+        g_subroutine_cache->task_writes.emplace(&expr, result);
+        if (!destination && !result && expansion.kind)
             g_subroutine_cache->task_limits.push_back({entry->getHierarchicalPath(), expansion.kind, expansion.limit,
                                                        expr.sourceRange.start(), expansion.stopped_at});
     }
@@ -2441,6 +2500,8 @@ const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& ex
 }
 
 const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expression& expr) {
+    if (expr.kind != slang::ast::ExpressionKind::Call)
+        return nullptr;
     const auto* body = taskRegisterWrites(expr);
     const auto* stmt = body ? body->as_if<slang::ast::ExpressionStatement>() : nullptr;
     return stmt ? stmt->expr.as_if<slang::ast::AssignmentExpression>() : nullptr;

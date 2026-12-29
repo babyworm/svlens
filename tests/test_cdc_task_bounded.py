@@ -14,11 +14,35 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
     cases as boundary,
 )
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
+from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
 from bench.cdc_structural.tasks.bounded.check_labels import cases
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
 
 class BoundedTasks(unittest.TestCase):
+    def test_ordered_effects_keep_the_input_snapshot_and_update_the_caller(self):
+        for case in chain(effects.cases(), effects.controls()):
+            if case.name not in ("captured_plain", "captured_explicit", "captured_hidden_read", "read_sandwich",
+                                 "late_caller_write", "two_exchanges", "nested_read_first", "nested_write_first",
+                                 "exchange_pt", "exchange_tp", "exchange_alias", "reverse_exchanges",
+                                 "read_live_wire", "write_before_receive", "keep_first_schedule"):
+                continue
+            expected = {("top." + src, "top." + dst) for dst, inputs in case.pin_roles.items()
+                        for src, role in inputs.items() if role != "absent"}
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(name=case.name, options=options):
+                    rows, net = analyze(BIN, case.rtl, options, graph=True)
+                    targets = {"top.q", "top.snapshot"}
+                    self.assertCountEqual([(r["source"], r["dest"], r["rule"], r["category"]) for r in rows
+                                           if r["dest"] in targets],
+                                          [(*key, "Ac_cdc01", "VIOLATION") for key in expected])
+                    found = {k: v for k, v in observe(net).items() if k[1] in targets}
+                    self.assertEqual(set(found), expected)
+                    for pair, paths in found.items():
+                        route, = paths
+                        self.assertEqual(route["role"], "data", pair)
+                        self.assertTrue(route["path"], pair)
+
     def test_crossings_and_graph_keep_the_sampled_source(self):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),
                           bindings("packing"), bindings("casts"), bindings("functions"), boundary("aliases"), actuals(),

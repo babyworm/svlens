@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <ranges>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -2066,19 +2067,44 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         size_t children = 0;
     };
     std::unordered_map<const ValueSymbol*, Local> locals;
-    auto bind = [&](auto&& self, const Expression& e, unsigned depth) -> Expression* {
+    struct Part {
+        BitSpan span;
+        Local saved;
+    };
+    std::unordered_map<const ValueSymbol*, std::vector<Part>> parts;
+    auto reuse = [&](const Local& saved, const Expression& e) -> Expression* {
+        if (saved.children > expansion.expressions)
+            return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
+        expansion.expressions -= saved.children;
+        return saved.value;
+    };
+    auto bind = [&](auto&& self, const Expression& e, unsigned depth, bool underlying = false) -> Expression* {
         if (depth > TaskExpansion::maxDepth)
             return expansion.stop("expression_depth", TaskExpansion::maxDepth, e.sourceRange.start());
         if (!expansion.expressions)
             return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
         --expansion.expressions;
-        if (const auto* ref = e.as_if<NamedValueExpression>()) {
-            if (const auto it = locals.find(&ref->symbol); it != locals.end()) {
-                if (it->second.children > expansion.expressions)
-                    return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
-                expansion.expressions -= it->second.children;
-                return it->second.value;
+        const auto* ref = e.as_if<NamedValueExpression>();
+        const auto* base = ref ? ref : packedTaskBase(e);
+        if (base && !underlying && !parts.empty()) {
+            if (auto it = parts.find(&base->symbol); it != parts.end()) {
+                const auto read = constantBitSpan(e);
+                if (!read)
+                    return nullptr;
+                // A disjoint write leaves the original input or local intact.
+                // Never reuse that stale value for a partially overlapping read.
+                for (const auto& part : std::views::reverse(it->second)) {
+                    if (read->lsb + read->width <= part.span.lsb || part.span.lsb + part.span.width <= read->lsb)
+                        continue;
+                    if (*read == part.span && e.type->isEquivalent(*part.saved.value->type))
+                        return reuse(part.saved, e);
+                    return nullptr;
+                }
             }
+        }
+        if (ref) {
+            if (const auto it = locals.find(&ref->symbol); it != locals.end())
+                return reuse(it->second, e);
             for (size_t i = 0; i < formals.size(); ++i)
                 if (&ref->symbol == formals[i] && args[i]->type->isEquivalent(*e.type)) {
                     ++uses;
@@ -2104,8 +2130,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 return nodes.emplace<ReplicationExpression>(*e.type, rep->count(), *part, e.sourceRange);
             return nullptr;
         }
-        if (const auto* base = packedTaskBase(e)) {
-            auto* arg = self(self, *base, depth + 1);
+        if (base) {
+            auto* arg = self(self, *base, depth + 1, true);
             if (!arg)
                 return nullptr;
             if (!singleUse)
@@ -2260,21 +2286,28 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         if (!write->isNonBlocking()) {
             // A blocking write replaces this call's binding. Earlier NBAs
             // keep the value that was current when they were scheduled.
-            if (guarded || !lhs)
+            const auto* target = lhs ? lhs : packedTaskBase(write->left());
+            if (guarded || !target || (!lhs && write->isCompound()))
                 return nullptr;
             // Inputs are copies. Evaluate the RHS before shadowing the
             // call-site value, even when two formals share one actual.
-            if (!locals.contains(&lhs->symbol) &&
-                (!lhs->type->isSimpleBitVector() ||
-                 !std::ranges::any_of(formals, [&](const auto* port) { return port == &lhs->symbol; })))
+            if (!locals.contains(&target->symbol) &&
+                (!target->type->isSimpleBitVector() ||
+                 !std::ranges::any_of(formals, [&](const auto* port) { return port == &target->symbol; })))
                 return nullptr;
             if (write->isCompound())
                 write = writtenOut(*write);
             const size_t before = expansion.expressions;
             auto* value = bind(bind, write->right(), 0);
-            if (!value || !value->type->isEquivalent(*lhs->type))
+            if (!value || !value->type->isEquivalent(*write->left().type))
                 return nullptr;
-            locals[&lhs->symbol] = {value, before - expansion.expressions - 1};
+            Local saved{value, before - expansion.expressions - 1};
+            if (lhs) {
+                parts.erase(&target->symbol);
+                locals[&target->symbol] = saved;
+            } else {
+                parts[&target->symbol].push_back({*constantBitSpan(write->left()), saved});
+            }
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         auto* value = bind(bind, write->right(), 0);

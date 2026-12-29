@@ -106,7 +106,9 @@ private:
                      const PortInfo* port = nullptr);
     static std::optional<WireRange> resolveWireRange(const slang::ast::Expression& expr, const std::string& scopePath,
                                                      uint32_t portWidth);
-    static std::vector<WireRange> arrayWords(const slang::ast::Type& type, const std::string& key);
+    static std::vector<WireRange> arrayWords(const slang::ast::Type& type, const std::string& key, uint64_t start = 0,
+                                             uint32_t count = 0);
+    static std::vector<WireRange> arrayWords(const slang::ast::Expression& expr, const std::string& scopePath);
     struct Candidate {
         WireRange wire;
         uint32_t offset = 0;

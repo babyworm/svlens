@@ -12,6 +12,8 @@ BIN = Path(sys.argv.pop(1)).resolve()
 HERE = Path(__file__).resolve().parents[1] / "bench/conn_arrays"
 sys.path.insert(0, str(HERE))
 from loops.check_loops import designs as copy_loops
+from patterns.check_patterns import DESTS
+from patterns.check_patterns import cases as pattern_cases
 
 
 def span(bits):
@@ -130,6 +132,53 @@ endmodule"""
         self.assertCountEqual([(edge["source"], edge["dest"], edge["kind"]) for edge in doc["connections"]],
                               [(f"top.t{p}.o[7:0]", "top.r.i[7:0]", "approximate") for p in "ab"])
         self.assertEqual(doc["issues"], [])
+
+    def check_array_patterns(self, modes):
+        rtl = (HERE / "patterns/patterns.sv").read_text()
+        for mode, name, expected in pattern_cases():
+            if int(mode) not in modes:
+                continue
+            with self.subTest(mode=mode, name=name):
+                doc, _ = self.analyze(rtl, "top", f"-GMODE={mode}")
+                actual = []
+                for edge in doc["connections"]:
+                    src, dst = (re.sub(r"\[\d+:\d+\]$", "", edge[k]) for k in ("source", "dest"))
+                    if dst not in DESTS:
+                        continue
+                    self.assertEqual(edge["kind"], "direct", edge)
+                    lo, hi = span(edge["source_bits"])
+                    first, last = span(edge["dest_bits"])
+                    self.assertEqual(hi - lo, last - first)
+                    actual.extend((src, lo + i, dst, first + i) for i in range(hi - lo + 1))
+                self.assertCountEqual(actual, expected)
+                self.assertFalse(doc["summary"]["bit_flow_gap_count"])
+                self.assertFalse([issue for issue in doc["issues"] if issue["type"] == "UNDRIVEN_INPUT"])
+
+    def test_rows_and_slices_bound_to_array_ports(self):
+        self.check_array_patterns({0, 10, 11, 13, 14})
+
+    def test_different_array_slices_use_port_local_bit_numbers(self):
+        rtl = """module tx(input wire [7:0] d, output wire [3:0] q[1:0]);
+    assign q[0] = d[3:0];
+    assign q[1] = d[7:4];
+endmodule
+module rx(input wire [3:0] i[0:1], output wire [7:0] q);
+    assign q = {i[0],i[1]};
+endmodule
+module top(input wire [7:0] a, b, output wire [7:0] q,r);
+    wire [3:0] words[4:7];
+    tx ta(a, words[4 +: 2]), tb(b, words[7 -: 2]);
+    rx l(words[4:5],q), h(words[6:7],r);
+endmodule
+"""
+        for anchor, peer, other in (("l.i", "ta.q", "tb.q"), ("tb.q", "h.i", "l.i")):
+            with self.subTest(anchor=anchor):
+                doc, trace = self.analyze(rtl, "top", "--trace", f"top.{anchor}")
+                self.check_pairs(doc, "top", {"l.i": {"sources": {"ta.q": (0, 7)}},
+                                               "h.i": {"sources": {"tb.q": (0, 7)}}})
+                self.assertFalse(doc["issues"])
+                self.assertIn("top." + peer, trace)
+                self.assertNotIn("top." + other, trace)
 
     def test_word_copy_loops(self):
         rtl = (HERE / "loops/loops.sv").read_text()

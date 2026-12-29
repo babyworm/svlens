@@ -516,9 +516,10 @@ uint32_t portWidth(const slang::ast::Type& type) {
 // Slang keeps indexed part-select operands as (base, width), not (left, right).
 // Resolve their actual bounds only when both operands are elaboration-time
 // constants and the entire interval lies within the selected packed range.
-std::optional<std::pair<int64_t, int64_t>> constantRangeSelectBounds(const slang::ast::RangeSelectExpression& select) {
-    if (!select.type || !select.value().type || !select.value().type->isIntegral() ||
-        !select.value().type->hasFixedRange())
+std::optional<std::pair<int64_t, int64_t>> constantRangeSelectBounds(const slang::ast::RangeSelectExpression& select,
+                                                                     bool allowArray = false) {
+    if (!select.type || !select.value().type || !select.value().type->hasFixedRange() ||
+        (!select.value().type->isIntegral() && !(allowArray && select.value().type->isUnpackedArray())))
         return std::nullopt;
     const auto* first = select.left().getConstant();
     const auto* second = select.right().getConstant();
@@ -531,10 +532,11 @@ std::optional<std::pair<int64_t, int64_t>> constantRangeSelectBounds(const slang
 
     const auto declared = select.value().type->getFixedRange();
     // Part-select widths count elements of the selected dimension.
-    const uint64_t stride = select.value().type->getBitWidth() / declared.fullWidth();
-    if (!stride || select.type->getBitWidth() % stride)
+    const uint64_t stride = portWidth(*select.value().type) / declared.fullWidth();
+    const auto width = portWidth(*select.type);
+    if (!stride || !width || width % stride)
         return std::nullopt;
-    const auto count = select.type->getBitWidth() / stride;
+    const auto count = width / stride;
     int64_t left = *firstValue;
     int64_t right = *secondValue;
     if (select.getSelectionKind() != slang::ast::RangeSelectionKind::Simple) {
@@ -1402,18 +1404,47 @@ std::vector<ConnectionExtractor::Candidate> ConnectionExtractor::runtimeRanges(c
 
 // Enumerate fixed words in increasing storage order. The actual and
 // formal use separate subscripts even when their directions differ.
-std::vector<ConnectionExtractor::WireRange> ConnectionExtractor::arrayWords(const slang::ast::Type& type,
-                                                                            const std::string& key) {
+std::vector<ConnectionExtractor::WireRange> ConnectionExtractor::arrayWords(const slang::ast::Expression& expr,
+                                                                            const std::string& scopePath) {
+    using namespace slang::ast;
+    const auto width = portWidth(*expr.type);
+    if (!width || !expr.type->isUnpackedArray())
+        return {};
+    const auto* base = &expr;
+    uint64_t start = 0;
+    if (const auto* slice = base->as_if<RangeSelectExpression>()) {
+        const auto bounds = constantRangeSelectBounds(*slice, true);
+        base = &slice->value();
+        if (!bounds || !base->type->isUnpackedArray())
+            return {};
+        const auto range = base->type->getFixedRange();
+        start = std::abs(bounds->second - range.right) * base->type->getArrayElementType()->getBitstreamWidth();
+    }
+    const auto offset = unpackedOffset(*base);
+    if (!offset)
+        return {};
+    while (const auto* row = base->as_if<ElementSelectExpression>())
+        base = &row->value();
+    const auto* ref = base->as_if<NamedValueExpression>();
+    if (!ref)
+        return {};
+    const auto key = netKeyForExpression(*ref, std::string(ref->symbol.name), false, scopePath);
+    return arrayWords(*ref->type, key, start + *offset, width);
+}
+
+std::vector<ConnectionExtractor::WireRange>
+ConnectionExtractor::arrayWords(const slang::ast::Type& type, const std::string& key, uint64_t start, uint32_t count) {
     std::vector<WireRange> words;
-    const auto width = portWidth(type);
+    const auto total = portWidth(type);
+    const auto width = count ? count : total;
     const auto& word = storageElement(type);
-    if (!type.isUnpackedArray() || !width || width > 4096 || !word.isIntegral() || !word.hasFixedRange() ||
-        !word.getBitWidth())
+    if (!type.isUnpackedArray() || !width || width > 4096 || start > total || width > total - start ||
+        !word.isIntegral() || !word.hasFixedRange() || !word.getBitWidth() || width % word.getBitWidth())
         return words;
     const auto declared = word.getFixedRange();
     const int64_t left = flatPackedArray(word) ? int64_t(word.getBitWidth()) - 1 : declared.left;
     const int64_t right = wireRight(word);
-    for (uint32_t offset = 0; offset < width; offset += word.getBitWidth()) {
+    for (uint64_t offset = start; offset < start + width; offset += word.getBitWidth()) {
         auto name = key;
         auto ordinal = offset;
         for (auto* current = &type; current->isUnpackedArray();) {
@@ -1769,14 +1800,9 @@ bool ConnectionExtractor::recordBitFlow(const slang::ast::Expression& lhs, const
         return false;
     }
     const auto& value = rhs.unwrapImplicitConversions();
-    if (lhs.kind == slang::ast::ExpressionKind::NamedValue && lhs.type->isUnpackedArray() &&
-        value.kind == slang::ast::ExpressionKind::NamedValue && lhs.type->isEquivalent(*value.type)) {
-        const auto words = [&](const slang::ast::Expression& expr) {
-            const auto& symbol = expr.as<slang::ast::NamedValueExpression>().symbol;
-            return arrayWords(*expr.type, netKeyForExpression(expr, std::string(symbol.name), false, scopePath));
-        };
-        const auto sources = words(value);
-        const auto targets = words(lhs);
+    if (lhs.type->isUnpackedArray() && lhs.type->isEquivalent(*value.type)) {
+        const auto sources = arrayWords(value, scopePath);
+        const auto targets = arrayWords(lhs, scopePath);
         if (!sources.empty() && sources.size() == targets.size()) {
             const auto width = storageElement(*lhs.type).getBitWidth();
             for (size_t i = 0; i < sources.size(); ++i)
@@ -3356,31 +3382,34 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             }
         };
         const auto& actual = *binding;
-        if (canBridge && actual.kind == slang::ast::ExpressionKind::NamedValue && actual.type->isUnpackedArray()) {
+        if (canBridge && actual.type->isUnpackedArray()) {
             using namespace slang::ast;
             const auto& port = portSym.as<PortSymbol>();
-            if (port.isAnsiPort && port.internalSymbol && !port.getInternalExpr() &&
+            const auto* symbol = namedBaseSymbol(actual);
+            if (symbol && port.isAnsiPort && port.internalSymbol && !port.getInternalExpr() &&
                 port.getType().isEquivalent(*actual.type)) {
-                const auto& symbol = actual.as<NamedValueExpression>().symbol;
-                const auto key = netKeyForExpression(actual, std::string(symbol.name), false, scopePath);
-                const auto parent = arrayWords(*actual.type, key);
+                const auto parent = arrayWords(actual, scopePath);
                 const auto internal = arrayWords(port.getType(), childPath + "::" + pinfo.portName);
                 if (!parent.empty() && parent.size() == internal.size()) {
                     const auto width = storageElement(*actual.type).getBitWidth();
                     const bool out = pinfo.direction == ArgumentDirection::Out;
                     // Whole-array control and mux dependencies still use
                     // the declaration key, even when all words are mapped.
-                    netMap_[key].push_back({pinfo, out, ConnectionKind::Direct, {}, 0, 0, true});
+                    if (actual.kind == ExpressionKind::NamedValue) {
+                        const auto key = netKeyForExpression(actual, std::string(symbol->name), false, scopePath);
+                        netMap_[key].push_back({pinfo, out, ConnectionKind::Direct, {}, 0, 0, true});
+                    }
                     for (size_t i = 0; i < parent.size(); ++i) {
                         const auto& word = parent[i];
                         const int step = word.left >= word.right ? 1 : -1;
-                        const auto right = word.right - step * int64_t(word.storageOffset);
+                        // Pin bits start at zero even for a slice high in the parent array.
+                        const auto right = word.right - step * int64_t(i * width);
                         rangeBindings_.push_back({pinfo, out, word, pinfo.fullPath(), right, ConnectionKind::Direct,
                                                   out ? nullptr : &actual});
                         portBridges.push_back({word, internal[i], pinfo.direction, width, false});
                         if (out && (maxDepth_ < 0 || static_cast<int>(childInst.instanceDepth) <= maxDepth_)) {
                             outputCopies_.push_back(
-                                {internal[i], word, 0, 0, width, false, false, port.internalSymbol, &symbol});
+                                {internal[i], word, 0, 0, width, false, false, port.internalSymbol, symbol});
                             outputCopies_.back().outputPort = portIndex;
                         }
                     }

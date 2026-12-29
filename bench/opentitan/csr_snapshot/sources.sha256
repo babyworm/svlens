@@ -1,0 +1,4 @@
+4b268cb17a3ee01f56bc80b2f785c845cb1d0c194e55fe3fbe66f7339b877a09  hw/ip/lc_ctrl/rtl/lc_ctrl.sv
+2fa595013f2e8dc304cee2179bcbadd3127a1783c45dd227fdb41c1eaff6294e  hw/ip/lc_ctrl/rtl/lc_ctrl_reg_top.sv
+603721269362696a6f2470992eefa0654e1e90d201688034b476ad7582363dc9  hw/ip/lc_ctrl/rtl/lc_ctrl_reg_pkg.sv
+1fde26c6d5671116855c5bfbb5aff8c8abc2f4f70852e28af895204e9b9b1b3b  hw/ip/tlul/rtl/tlul_adapter_reg.sv

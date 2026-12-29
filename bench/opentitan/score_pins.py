@@ -1,4 +1,4 @@
-"""Measure structural control pins from an Earlgrey network against independent Q/D labels."""
+"""Measure structural register pins from an Earlgrey network against independent Q/D labels."""
 
 import argparse
 import json
@@ -10,6 +10,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from bench.cdc_structural.repeat.compare import columns
+from bench.opentitan.csr_snapshot import check_snapshot
 from bench.opentitan.i2c_index import check_index
 from bench.opentitan.word_index import check_words
 
@@ -21,16 +22,21 @@ def labels():
         widths[src] = check_index.SOURCES[src.rsplit(".", 1)[1]]
         widths[dst] = 47 if dst.endswith(".mio_oe_retreg_q") else 1
         irq[src, dst] = expected
-    yield "i2c_index", widths, irq
+    yield "i2c_index", widths, irq, False
 
     widths = {}
     for _, src, dst, width, _ in check_words.inventory():
         widths["top_earlgrey." + src] = width
         widths["top_earlgrey." + dst] = 64
-    yield "word_index", widths, {(src, dst): pins for src, dst, pins in check_words.top_pairs()}
+    yield "word_index", widths, {(src, dst): pins for src, dst, pins in check_words.top_pairs()}, False
+
+    sources, sinks, paths = check_snapshot.top_labels()
+    stem = "top_earlgrey." + check_snapshot.STEM
+    widths = {stem + name: width for name, width in (sources | sinks).items()}
+    yield "csr_snapshot", widths, {(stem + s, stem + d): pins for (s, d), pins in paths.items()}, True
 
 
-def measure(net, widths, truth):
+def measure(net, widths, truth, *, roles=False):
     """Every labeled bit pair remains in the denominator, even without a matching edge."""
     nodes = net["nodes"]
     names = [r["name"] for r in nodes]
@@ -57,29 +63,38 @@ def measure(net, widths, truth):
             continue
         if actual[src, dst]:
             raise ValueError(f"Duplicate edge {src} -> {dst}")
-        if (type(flags) is not int or flags & (16 | 32 | 64) != 16
+        if (type(flags) is not int or flags & 64 or (not roles and flags & 48 != 16)
                 or type(ref) is not int or not 0 <= ref < len(net["bit_maps"])):
-            raise ValueError(f"Missing or partial control mapping {src} -> {dst}")
+            raise ValueError(f"Missing or partial mapping {src} -> {dst}")
         mapping = net["bit_maps"][ref]
         entries = [mapping[k] for k in ("primary", "alternate") if k in mapping] + mapping.get("more", [])
         if not entries or type(mapping["count"]) is not int or len(entries) != mapping["count"]:
             raise ValueError("Incomplete bit mapping")
+        observed_roles = set()
         for lane in entries:
             lo, hi = lane["source"]
             start, end = lane["dest"]
-            aligned = lane.get("aligned", False)
-            if (lane["kind"] != "control" or type(aligned) is not bool
+            kind = lane["kind"]
+            aligned = lane.get("aligned", kind == "aligned")
+            if (kind not in ("aligned", "broadcast", "dependency", "control") or type(aligned) is not bool
+                    or (kind == "aligned" and not aligned) or (kind in ("dependency", "broadcast") and aligned)
                     or not all(type(x) is int for x in (lo, hi, start, end))
+                    or (kind == "broadcast" and hi - lo != 1)
                     or not (0 <= lo < hi <= widths[src] and 0 <= start < end <= widths[dst])):
-                raise ValueError(f"Invalid control range {src} -> {dst}")
+                raise ValueError(f"Invalid pin range {src} -> {dst}")
             left, right = range(lo, hi), range(start, end)
-            actual[src, dst].update(zip(left, right, strict=True) if aligned else
-                                    ((i, j) for i in left for j in right))
+            role = "control" if kind == "control" else "data"
+            observed_roles.add(role)
+            pairs = zip(left, right, strict=True) if aligned else ((i, j) for i in left for j in right)
+            actual[src, dst].update(((i, j, role) for i, j in pairs) if roles else pairs)
+        role_flag = 32 if len(observed_roles) == 2 else 16 if "control" in observed_roles else 0
+        if flags & 48 != role_flag:
+            raise ValueError(f"Inconsistent edge roles {src} -> {dst}")
 
     counts, differences = Counter(), []
     for (src, dst), pins in truth.items():
         seen = actual[src, dst]
-        total = widths[src] * widths[dst]
+        total = widths[src] * widths[dst] * (2 if roles else 1)
         counts.update(tp=len(pins & seen), fn=len(pins - seen), fp=len(seen - pins), tn=total - len(pins | seen))
         if pins != seen:
             differences.append({"source": src, "dest": dst,
@@ -95,7 +110,7 @@ if __name__ == "__main__":
     try:
         graph = {key: value for key, value in columns(args.network)
                  if key in ("nodes", "edges", "edge_bits", "bit_maps")}
-        result = {name: measure(graph, sizes, pins) for name, sizes, pins in labels()}
+        result = {name: measure(graph, sizes, pins, roles=roles) for name, sizes, pins, roles in labels()}
     except (ValueError, OSError, LookupError, TypeError) as error:
         parser.error(str(error))
     print(json.dumps(result))

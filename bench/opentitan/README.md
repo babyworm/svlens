@@ -8,6 +8,7 @@ queues](cdc_audit/README.md), [conditional holds after reset](cdc_audit/top-earl
 [Arbiter and FIFO controls at the Q/D pins](arbiter_control/README.md),
 [I²C index, interrupt and retention pins](i2c_index/README.md),
 [Word selection in the request FIFO and byte adapter](word_index/README.md),
+[Shared and private register readback fields](csr_snapshot/README.md),
 [FF path comparison with Yosys](mux_projection/README.md),
 [open output audit](conn_audit/README.md)
 and [external FIFO comparisons](../oss_fifo/README.md).
@@ -261,7 +262,7 @@ FIFO Gray assertion, write/read FIFO no-step assertions, a req/ack contract,
 and a source-to-destination data-hold contract (6/6 references). All 975 SoC
 assert labels must link to JSON. None is a CDC safety verdict.
 
-## Check the I²C and word selection pins
+## Check the I²C, word selection and readback pins
 
 Run the following on the pinned Earlgrey CDC graph from `--network-json`.
 An interactive `cdc_report.html` with the same graph also works.
@@ -271,10 +272,12 @@ python3 -B bench/opentitan/score_pins.py path/to/cdc_network.json --strict
 ```
 
 The independent references cover 1,050 I²C and 27,136 word selection Q/D
-bit pairs. Missing graph edges stay in the denominator. Missing registers,
+bit pairs. The readback reference scores 2,304 Q/D and role combinations
+separately, including data and control paths on the same pins.
+Missing graph edges stay in the denominator. Missing registers,
 partial traces and incomplete mappings invalidate the measurement.
 `--strict` also fails on any extra or missing pin. These counts measure
-structural control paths. See the [word selection cases](word_index/README.md)
+structural paths. See the [word selection cases](word_index/README.md)
 for the separate tests of settled data influence and the limits of pin
 connectivity for CDC diagnosis.
 

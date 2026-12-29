@@ -63,7 +63,9 @@ from tasks.bounded.check_labels import cases as bounded_tasks
 from tasks.rewrite.check_labels import cases as task_updates
 from tasks.rewrite.limits import cases as task_limits
 
+from bench.opentitan.csr_snapshot import check_snapshot
 from bench.opentitan.i2c_index.check_index import cases as i2c_indices
+from bench.opentitan.score_pins import measure
 from bench.opentitan.word_index.check_words import cases as selected_words
 
 
@@ -581,6 +583,18 @@ endmodule""")
                     self.assertCountEqual([r["source"] for r in rows if r["dest"] == "top.q"
                                            and r["rule"] == "Ac_cdc01" and r["category"] != "INFO"],
                                           ["top.words", "top.addr_q"])
+
+    def test_register_readback_copies_shared_fields_before_private_writes(self):
+        widths = {"top." + name: n for name, n in (check_snapshot.SOURCES | check_snapshot.SINKS).items()}
+        for name, rtl, pins in check_snapshot.cases():
+            truth = {("top." + s, "top." + d): p for (s, d), p in pins.items()}
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    self.assertEqual(measure(net, widths, truth, roles=True)["differences"], [])
+                    actual = [(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"
+                              and r["category"] == "VIOLATION"]
+                    self.assertCountEqual(actual, [pair for pair, active in truth.items() if active])
 
     def test_masked_indexed_writes_match_mapped_pins(self):
         for split in (False, True):

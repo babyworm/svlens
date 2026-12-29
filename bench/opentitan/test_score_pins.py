@@ -29,10 +29,31 @@ class Measure(unittest.TestCase):
 
     def test_reference_populations_are_independent_of_graph_coverage(self):
         populations = {
-            name: (len(pins), sum(map(len, pins.values())), sum(w[a] * w[b] for a, b in pins))
-            for name, w, pins in labels()
+            name: (len(pins), sum(map(len, pins.values())), sum(w[a] * w[b] for a, b in pins) * (2 if roles else 1))
+            for name, w, pins, roles in labels()
         }
-        self.assertEqual(populations, {"i2c_index": (24, 855, 1050), "word_index": (11, 6528, 27136)})
+        self.assertEqual(populations, {
+            "i2c_index": (24, 855, 1050), "word_index": (11, 6528, 27136), "csr_snapshot": (8, 532, 2304),
+        })
+
+    def test_exact_roles_count_data_and_control_on_the_same_pins(self):
+        net = graph()
+        net["edges"][0][2] = 32
+        item = net["bit_maps"][0]
+        item.update(count=2, alternate=dict(item["primary"], kind="aligned"))
+        del item["alternate"]["aligned"]
+        truth = {key: {(i, j, role) for i, j in pins for role in ("data", "control")}
+                 for key, pins in TRUTH.items()}
+        self.assertEqual(measure(net, WIDTHS, truth, roles=True)["counts"],
+                         {"tp": 4, "fn": 0, "fp": 0, "tn": 8})
+        net["edges"][0][2] = 16
+        with self.assertRaises(ValueError):
+            measure(net, WIDTHS, truth, roles=True)
+        item.update(count=1)
+        del item["alternate"]
+        result = measure(net, WIDTHS, truth, roles=True)
+        self.assertEqual(result["counts"], {"tp": 2, "fn": 2, "fp": 0, "tn": 8})
+        self.assertEqual(result["differences"][0]["missing"], [(0, 0, "data"), (1, 1, "data")])
 
     def test_omissions_do_not_leave_the_denominator(self):
         self.assertEqual(self.run_graph(graph())["counts"], {"tp": 2, "fn": 0, "fp": 0, "tn": 4})

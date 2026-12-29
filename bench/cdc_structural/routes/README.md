@@ -15,6 +15,9 @@ shift inputs, mapped mux paths and binary output changes for 32 designs.
 The [bus permutation examples](bit_maps/README.md) check every retained
 range and the intermediate signals on otherwise identical mappings.
 
+The [blocking assignment cases](comb_order/README.md) sample a shared
+temporary during a process and again after the last assignment.
+
 The [case selector fields](case_fields/README.md) compare the bits used by
 synthesized comparisons with the inputs that can change the RTL output.
 They include first-match priority, ascending ranges and Z wildcards.

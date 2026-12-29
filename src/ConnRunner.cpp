@@ -32,6 +32,7 @@ void connect::printConnUsage() {
         "  -o, --output <dir>             Output directory (default: ./connect_reports/)\n"
         "  --format <fmt>                 json|md|csv|table|dot|html|all (default: all)\n"
         "  --gui                          Also open findings in the desktop browser\n"
+        "  --network-json                 Write connect_network.json alongside the selected report\n"
         "  --rtl-context                  Write HTML with RTL excerpts. Review before sharing.\n"
         "  -q, --quiet                    Write the reports but print only a one-line summary\n"
         "  -h, --help                     Show this help\n"
@@ -261,6 +262,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             flag(opts.showVersion, true);
         } else if (arg == "--gui") {
             flag(opts.gui, true);
+        } else if (arg == "--network-json") {
+            flag(opts.networkJson, true);
         } else if (arg == "--rtl-context") {
             flag(opts.rtlContext, true);
         } else if (arg == "-q" || arg == "--quiet") {

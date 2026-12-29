@@ -171,6 +171,7 @@ void printUsage(std::FILE* out) {
                               "  svlens all -f rtl/filelist.f --top soc_top -o reports\n\n"
                               "Options:\n"
                               "  Add --gui to conn, cdc or all to open the results after analysis.\n"
+                              "  Add --network-json to export the conn or cdc network for scripts.\n"
                               "  Add --rtl-context to include RTL excerpts in HTML reports. Review before sharing.\n"
                               "  Run 'svlens help <mode>' for a mode's options. In 'svlens all', give each\n"
                               "  analysis's options with its prefix (--conn-format, --cdc-sdc, --metrics-topk).\n"
@@ -206,6 +207,7 @@ void printAllUsage(std::FILE* out) {
         "Common:\n"
         "  -o, --output <dir>             Output root (default: ./svlens_reports)\n"
         "  --gui                          Open both result lists, or use --conn-gui or --cdc-gui\n"
+        "  --network-json                 Write both networks, or use --conn-network-json or --cdc-network-json\n"
         "  --rtl-context                  Write both HTML reports with RTL excerpts. Review before sharing.\n"
         "                                 Use --conn-rtl-context or --cdc-rtl-context for one report.\n"
         "  -q, --quiet                    Short console output from every analysis\n"
@@ -594,6 +596,8 @@ int runAllMode(const std::vector<std::string>& args) {
     const fs::path root(route.outputRoot);
     if (route.gui)
         connOpts.gui = cdcOpts.gui = true;
+    if (route.networkJson)
+        connOpts.networkJson = cdcOpts.networkJson = true;
     if (route.rtlContext)
         connOpts.rtlContext = cdcOpts.rtlContext = true;
     connOpts.outputDir = (root / "conn").string();

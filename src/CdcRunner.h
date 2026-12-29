@@ -32,7 +32,9 @@ struct CdcCliOptions {
     bool strict = false;
     bool groupBySource = false;
     bool gui = false;
+    bool networkJson = false;
     bool rtlContext = false;
+    bool needsNetwork() const { return networkJson || writesHtml(); }
     bool writesHtml() const { return gui || rtlContext || format == "html" || format == "all"; }
     bool quiet = false;
     bool verbose = false;

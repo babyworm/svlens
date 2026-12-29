@@ -328,10 +328,15 @@ bool sameFile(const fs::path& a, const fs::path& b) {
     std::error_code ec;
     if (fs::exists(a, ec) && fs::exists(b, ec))
         return fs::equivalent(a, b, ec);
-    const auto left = fs::weakly_canonical(a, ec);
+    // A new relative output may have no existing prefix to canonicalize.
+    auto resolve = [&](const fs::path& path) {
+        const auto full = fs::absolute(path, ec);
+        return ec ? fs::path{} : fs::weakly_canonical(full, ec);
+    };
+    const auto left = resolve(a);
     if (ec)
         return false;
-    const auto right = fs::weakly_canonical(b, ec);
+    const auto right = resolve(b);
     return !ec && left == right;
 }
 
@@ -732,6 +737,15 @@ bool prepareCdcOutputs(const CdcCliOptions& opts) {
         std::cerr << "svlens cdc: error: " << error << "\n";
         return false;
     }
+    if (opts.networkJson) {
+        const auto net = fs::path(opts.outputDir) / "cdc_network.json";
+        if ((!opts.dumpGraphFile.empty() && sameFile(net, opts.dumpGraphFile)) ||
+            (!opts.svaOutputFile.empty() && sameFile(net, opts.svaOutputFile)) ||
+            (!opts.waiverFile.empty() && sameFile(net, opts.waiverFile))) {
+            std::cerr << "svlens cdc: error: --network-json conflicts with another file at '" << net.string() << "'\n";
+            return false;
+        }
+    }
     if (!opts.holdVcdDir.empty() && !ensureDirectory(opts.holdVcdDir, "--data-hold-vcd directory"))
         return false;
     if (!opts.dumpGraphFile.empty() &&
@@ -867,7 +881,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     // default mode used to miss it entirely. Other port findings and
     // the structural port summary stay behind --extended-checks, whose
     // reset domain findings would otherwise flood the report.
-    if (opts.writesHtml())
+    if (opts.needsNetwork())
         result.logic_paths = std::make_shared<sv_cdccheck::LogicPaths>();
     connectivity.analyzeWithRoutes(outputRoutes, &boundaries,
                                    opts.extendedChecks ? &result.structural.emplace().ports : nullptr, &clockDb,
@@ -1267,6 +1281,8 @@ bool emitCdcReports(const CdcCliOptions& opts, const sv_cdccheck::AnalysisResult
         return writeFailed(dir / "cdc_report.md");
     if ((opts.format == "json" || all) && !report.generateJSON(dir / "cdc_report.json"))
         return writeFailed(dir / "cdc_report.json");
+    if (opts.networkJson && !report.generateNetworkJSON(dir / "cdc_network.json"))
+        return writeFailed(dir / "cdc_network.json");
     if (opts.writesHtml() && !report.generateHTML(dir / "cdc_report.html", opts.topModule, opts.gui, opts.rtlContext))
         return writeFailed(dir / "cdc_report.html");
     if ((opts.format == "sdc" || all) && !report.generateSDC(dir / "cdc_constraints.sdc"))

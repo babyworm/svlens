@@ -1,7 +1,9 @@
-# CDC register network in HTML
+# CDC register network
 
-The `network-data` JSON script in `cdc_report.html` records dependencies
-between FFs, including same-clock pairs without a crossing diagnostic. Use
+`svlens cdc --format json --network-json` writes `cdc_network.json` beside
+[cdc_report.json](cdc_report.md). The HTML viewer embeds this graph as
+`network-data`. The graph records dependencies between FFs, including
+same-clock pairs without a crossing diagnostic. Use
 the node indices for identity. Distinct register nodes can share a name.
 
 For index `i`, `edges[i]` starts with launch node, capture node and flags.

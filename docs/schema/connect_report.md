@@ -9,6 +9,25 @@ fields, and the file in a source-text finding's `port` and `detail`, are
 relative to the directory svlens ran in when the file is below it
 (`rtl/top.sv`), and absolute otherwise (`/ip/uart/uart.sv`), never `../`.
 
+## Port network
+
+`svlens conn --format json --network-json` also writes `connect_network.json`.
+This is the additional `network-data` graph used by the HTML viewer.
+Read peer wiring and selector bits from `connect_report.json` in the same
+run. The network supplements those connections.
+
+* `nodes` use the full hierarchical `name`. Port nodes carry `direction`,
+  `width` and available declaration and binding locations. Local nets
+  have direction `net`.
+* `edges` use `source` and `dest` node names. A `binding` connects a port
+  to a local signal. An `assignment` follows a recorded driver. A `copy`
+  preserves the indicated bit order. A `dependency` can include logic or a
+  registered capture. Ranges, when present, are inclusive. A `route_count`
+  greater than one marks multiple routes.
+* `truncated` marks the limit of 250,000 expanded dependencies. Missing
+  edges can also reflect filters or an unavailable port summary. Absence
+  alone cannot prove an open pin.
+
 ## Top-level keys
 - `version` -- report format version, `"1.1"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`

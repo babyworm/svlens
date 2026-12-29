@@ -1,6 +1,11 @@
 #pragma once
 #include "ReportGenerator.h"
 namespace connect {
+class NetworkReportGenerator : public IReportGenerator {
+public:
+    void generate(const ReportData& data, std::ostream& out) const override;
+};
+
 class HtmlReportGenerator : public IReportGenerator {
     bool resultsFirst_ = false;
     bool rtlContext_ = false;

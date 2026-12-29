@@ -337,6 +337,11 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
             out.gui = true;
             continue;
         }
+        if (name == "--network-json") {
+            noValue(name);
+            out.networkJson = true;
+            continue;
+        }
         if (name == "--rtl-context") {
             noValue(name);
             out.rtlContext = true;

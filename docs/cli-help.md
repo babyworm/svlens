@@ -463,6 +463,29 @@ and diagnostic evidence. Share it with the same care as the RTL.
    the matching module and highlights the issue. **Trace in network**
    returns to that finding. **Network explorer** restores the graph view.
 
+### Networks for scripts
+
+Use `--format json --network-json` to get findings and the graph used by
+the viewer in one run. Neither mode needs a browser.
+
+```sh
+svlens cdc bench/agent_review/rtl/birch.sv --top birch --format json --network-json -o out/cdc
+svlens conn bench/agent_review/rtl/atlas.sv --top atlas --format json --network-json -o out/conn
+```
+
+* Pair `cdc_report.json` with [cdc_network.json](schema/cdc_network.md).
+  Follow a crossing from the launch FF to the capture FF, including
+  available bit mappings and intermediate RTL steps. Treat partial
+  traces as incomplete.
+* Pair `connect_report.json` with [connect_network.json](schema/connect_report.md#port-network).
+  Use the report for peer connections and the graph to continue through
+  bindings and module internals.
+
+The switch adds a file to the chosen output format. It leaves the exit
+policy unchanged. Use a fresh directory for each run. Network files include
+design names and source locations. `--rtl-context` adds source excerpts
+only to the HTML report.
+
 ### RTL excerpts
 
 Enable **Include RTL excerpts in HTML** in the desktop window or pass
@@ -1766,7 +1789,10 @@ approximate. Key points:
   Use `--conn-gui` or `--cdc-gui` to open just one.
 - `--rtl-context` embeds [RTL excerpts](#rtl-excerpts) in both HTML reports.
   Use `--conn-rtl-context` or `--cdc-rtl-context` to include code in just one.
-- Only `--top`, `-o/--output`, `-q`, `--gui`, `--rtl-context`, `-h/--help` and `--version` are written
+- `--network-json` writes [both networks](#networks-for-scripts). Use
+  `--conn-network-json` or `--cdc-network-json` to request one.
+- Only `--top`, `-o/--output`, `-q`, `--gui`, `--rtl-context`, `--network-json`,
+  `-h/--help` and `--version` are written
   unprefixed. Every other option belongs to one analysis and takes its
   prefix: `--conn-<option>`, `--cdc-<option>`, `--metrics-<option>` (for
   example `--conn-format json`, `--cdc-sdc syn/clocks.sdc`,

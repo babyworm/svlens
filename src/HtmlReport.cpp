@@ -233,6 +233,11 @@ void writeNetwork(std::ostream& out, const ReportData& data, RtlContext* rtl) {
 
 } // anonymous namespace
 
+void NetworkReportGenerator::generate(const ReportData& data, std::ostream& out) const {
+    writeNetwork(out, data, nullptr);
+    out << '\n';
+}
+
 void HtmlReportGenerator::generate(const ReportData& data, std::ostream& out) const {
     std::optional<RtlContext> rtl;
     if (rtlContext_)

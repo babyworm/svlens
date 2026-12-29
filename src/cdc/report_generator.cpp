@@ -2787,6 +2787,15 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
     out << '}';
 }
 
+bool ReportGenerator::generateNetworkJSON(const std::filesystem::path& output_path) const {
+    std::ofstream out(output_path);
+    if (!out.is_open())
+        return false;
+    writeNetwork(out, result_, nullptr);
+    out << '\n';
+    return finishWrite(out);
+}
+
 bool ReportGenerator::generateHTML(const std::filesystem::path& output_path, const std::string& top_module,
                                    bool results_first, bool rtl_context) const {
     std::optional<RtlContext> rtl;

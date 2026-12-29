@@ -3,9 +3,9 @@
 import unittest
 
 if __package__:
-    from .score import score
+    from .score import array_scores, score
 else:
-    from score import score
+    from score import array_scores, score
 
 
 def evaluate(name, *rows):
@@ -76,6 +76,100 @@ class Scorecard(unittest.TestCase):
         self.assertEqual(result["unexpected"], ["macro_pins.fake.busy"])
         self.assertEqual(result["evidence"]["wrong"], [omitted["port"]])
         self.assertEqual(result["evidence"]["exact"], 1)
+
+
+def span(lo, hi):
+    return {"low": lo, "high": hi}
+
+
+def edge(source, src, dst, kind="direct"):
+    return {"source": source, "dest": "top.r.d[7:0]", "kind": kind,
+            "source_bits": span(*src), "dest_bits": span(*dst)}
+
+
+class ArrayScorecard(unittest.TestCase):
+    def test_fixed_denominators_even_without_predictions(self):
+        empty = array_scores({})
+        for name, tp, tn, bits in (
+            ("array_pairs", 12, 84, 48), ("direction_pairs", 14, 21, 60),
+            ("loop_pairs", 9, 9, 72), ("loop_selectors", 2, 7, 12),
+            ("array_gaps", 4, 4, 0), ("array_drivers", 4, 4, 0),
+            ("direction_gaps", 1, 6, 0), ("loop_gaps", 2, 7, 0),
+        ):
+            row = empty[name]
+            self.assertEqual((row["fn"], row["tn"]), (tp, tn), name)
+            if bits:
+                self.assertEqual(row["bits"]["expected"], bits, name)
+                self.assertEqual(len(row["bits"]["missing"]), bits)
+                self.assertIsNone(row["bits"]["precision"])
+
+    def test_reverse_unlabeled_and_wrong_target(self):
+        source, dest = "top.fill[1].active.u.q[3:0]", "top.missing.d[7:0]"
+        hit = dict(edge(source, (0, 3), (0, 3)), dest=dest)
+        other = dict(hit, dest="top.arr.d[7:0]")
+        reverse = dict(hit, source=dest, dest=source)
+        result = array_scores({"array": {"connections": [hit, other, reverse]}})["array_pairs"]
+        self.assertEqual((result["tp"], result["fp"], result["unexpected"]), (1, 1, []))
+        self.assertEqual(result["bits"]["precision"], 0.5)
+
+    def test_wrong_direction_and_missing_ranges(self):
+        src, dst = "array_directions.p0.q", "array_directions.manual.d"
+        hit = dict(edge(src + "[3:0]", (0, 3), (4, 7)), dest=dst + "[7:0]")
+        for row, extra in ((hit, 4), ({"source": src, "dest": dst, "kind": "direct"}, 0)):
+            out = array_scores({"direction": {"connections": [row]}})["direction_pairs"]
+            self.assertEqual((out["tp"], out["evidence"]["exact"]), (1, 0))
+            self.assertEqual(len(out["bits"]["extra"]), extra)
+
+    def test_generated_overlaps_and_gap_intervals(self):
+        site = dict(span(4, 7), file="arrays.sv", line=18, column=36, port="top.writers[0].u.q")
+        other = dict(site, port="top.writers[1].u.q")
+        overlap = {"type": "MULTIPLE_DRIVERS", "port": "top.block", "severity": "ERROR",
+                   "driver_overlap": [span(4, 7)], "driver_sites": [site, other]}
+        gap = {"type": "UNDRIVEN_INPUT", "port": "top.missing.d", "severity": "ERROR",
+               "undriven_bits": [span(6, 7), span(4, 5)]}
+        out = array_scores({"array": {"issues": [overlap, gap]}})
+        for key in ("array_gaps", "array_drivers"):
+            self.assertEqual(out[key]["evidence"]["exact"], 1)
+        bad = [dict(overlap, driver_sites=[site, site]), dict(overlap, port="top.switched"),
+               dict(gap, undriven_bits=[span(4, 6), span(6, 7)])]
+        out = array_scores({"array": {"issues": bad}})
+        self.assertEqual(out["array_drivers"]["evidence"]["exact"], 0)
+        self.assertEqual(out["array_drivers"]["extra"], ["top.switched"])
+        self.assertEqual(out["array_gaps"]["evidence"]["exact"], 0)
+
+    def test_mixed_copy_conditional_duplicate_and_gap(self):
+        src = "top.ta.q[7:0]"
+        rows = [edge(src, (0, 3), (0, 3)), edge(src, (4, 7), (4, 7), "approximate"),
+                edge(src, (0, 3), (4, 7), "approximate")]
+        for edges, correct in ((rows, 1), (rows + rows[:1], 0), (rows[:2] + [dict(rows[2], kind="direct")], 0)):
+            out = array_scores({"equal_low": {"connections": edges}})["loop_pairs"]
+            self.assertEqual((out["tp"], out["bits"]["matched"]), (1, 12))
+            self.assertEqual(out["evidence"]["exact"], correct)
+        gap = {"port": "top.r.d", "type": "UNDRIVEN_INPUT", "severity": "ERROR",
+               "undriven_bits": [span(0, 3)]}
+        result = array_scores({"skipped": {"issues": [gap]}, "copy": {"issues": [gap]}})["loop_gaps"]
+        self.assertEqual((result["tp"], result["fp"], result["evidence"]["exact"]), (1, 1, 0))
+
+    def test_selector_hit_optional_ranges_mixed_keys_and_extra_bits(self):
+        raw = {"source": "top.s.q", "dest": "top.r.d[7:0]", "kind": "approximate"}
+        def predict(**extra):
+            out = array_scores({"equal_low": {"connections": [dict(raw, **extra)]}})["loop_selectors"]
+            self.assertEqual((out["tp"], out["fp"]), (1, 0))
+            return out["bits"]
+        valid = {"source_bit": 0, "dest_bits": [span(4, 7)]}
+        self.assertEqual(len(predict()["unavailable"]), 1)
+        self.assertEqual(predict(selector_bits=[valid])["matched"], 4)
+        self.assertEqual(predict(selector_bits=[{"dest_bits": [span(4, 7)]}])["matched"], 4)
+        self.assertEqual(predict(selector_bits=[dict(valid, dest_bits=[span(4, 6)])])["matched"], 3)
+        self.assertEqual(len(predict(selector_bits=[valid, valid])["duplicates"]), 4)
+        mixed = predict(selector_bits=[dict(valid, dest_bits=[span(0, 1), span(4, 5)])])
+        self.assertEqual((mixed["matched"], mixed["precision"]), (2, 0.5))
+        self.assertEqual(len(mixed["extra"]), 2)
+        direct = predict(selector_bits=[valid], kind="direct")
+        self.assertEqual(len(direct["wrong_kind"]), 4)
+        self.assertEqual(len(predict(selector_bits=[dict(valid, dest_bits=[span(0, 7)])])["extra"]), 4)
+        self.assertEqual(len(predict(selector_bits=[valid], source_bits=span(0, 0))["invalid"]), 1)
+        self.assertEqual(len(predict(selector_bits=[dict(valid, source_bit=1)])["invalid"]), 1)
 
 
 if __name__ == "__main__":

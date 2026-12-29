@@ -27,6 +27,9 @@ std::vector<const slang::ast::Expression*> indicesOf(const slang::ast::Expressio
 // picks from.
 std::optional<std::pair<int64_t, int64_t>> writtenBits(const slang::ast::Expression& target);
 
+// Keep disjoint fields in different rows separate when packing an FF's local bits.
+std::vector<std::pair<int64_t, int64_t>> writtenParts(const slang::ast::Expression& target);
+
 // What `expr` reads, in the functions that it calls as well.
 std::vector<BitsRead> bitsRead(const slang::ast::Expression& expr);
 

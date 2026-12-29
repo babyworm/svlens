@@ -3882,8 +3882,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     if (ff->declared_path.empty()) {
                         int64_t width = 0;
                         for (const auto* ai : var_infos)
-                            if (const auto bits = writtenBits(*ai->target))
-                                ff->parts = uniteBits(std::move(ff->parts), {*bits});
+                            ff->parts = uniteBits(std::move(ff->parts), writtenParts(*ai->target));
                         for (const auto& [first, last] : ff->parts)
                             width += last - first;
                         if (ff->variable && !inField(target) &&

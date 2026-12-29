@@ -34,3 +34,7 @@ A complete two-row write of 4,096 copies has 8,192 data mappings and a
 single source control interval. The address and the enable FFs have
 separate control intervals. At 4,160 copies the source is still sampled
 and must be marked partial. The address and enable evidence is complete.
+
+[Indexed field writes](fields/README.md) cover disjoint memory rows
+and columns feeding two independent two-stage receivers. The labels
+test the identity of storage pins separately from bus coherence.

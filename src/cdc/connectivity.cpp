@@ -857,7 +857,7 @@ struct Driver {
     slang::SourceLocation binding;
     ScalarPath scalar = ScalarPath::Unknown;
     BitRange target;          // the bits of the net it drives
-    int64_t base = 0;         // a flop: the bit of the net where the row starts that an index picks
+    int64_t base = 0;         // for a modport concatenation, the net bit at port offset zero
     bool exact = true;        // false: a dynamic index picks which of `target`
     int64_t offset = 0;       // where `target` starts in the value driven (an LHS concatenation splits one)
     int64_t width = kAllBits; // the width of the part of the LHS driving `target`
@@ -1008,8 +1008,9 @@ void addDriver(const slang::ast::Expression& lhs, int64_t offset, const Driver& 
     if (!driver.flop_path.empty())
         target->mergeWholeRows();
     for (int64_t i = 0; i < target->count; ++i) {
-        driver.base = target->rowOffset(i);
-        driver.target = shifted(target->bits, driver.base);
+        // startOf() removes the gaps between this FF's parts. Removing
+        // the row offset too would alias the same column of every word.
+        driver.target = shifted(target->bits, target->rowOffset(i));
         drivers.push_back(driver);
     }
 }
@@ -2977,6 +2978,32 @@ int64_t startOf(const FFNode& ff, int64_t lo) {
     return skipped;
 }
 
+// Translate rows once, before repeating the RHS routes. For a sliced
+// writer, mem[idx][2:1] packs [1,3) and [5,7) into four local FF bits.
+bool packRows(SignalBits& target, const FFNode& ff) {
+    if (ff.parts.empty())
+        return true;
+    auto part = ff.parts.begin();
+    int64_t base = 0, first = 0;
+    std::vector<int64_t> offsets;
+    offsets.reserve(target.count);
+    for (int64_t i = 0; i < target.count; ++i) {
+        const auto row = shifted(target.bits, target.rowOffset(i));
+        while (part != ff.parts.end() && part->second <= row.lo) {
+            base += part->second - part->first;
+            ++part;
+        }
+        if (part == ff.parts.end() || row.lo < part->first || row.hi > part->second)
+            return false;
+        const auto local = base + row.lo - part->first;
+        if (!i)
+            first = local;
+        offsets.push_back(local - first);
+    }
+    target.offsets = std::move(offsets);
+    return true;
+}
+
 // Whether nothing but `ff` drives the signal, which `facts` are of the instance of.
 bool onlyFlop(const InstanceFacts& facts, const slang::ast::ValueSymbol& symbol, FFNode* ff,
               const std::unordered_map<std::string, FFNode*>& flops) {
@@ -3637,7 +3664,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     // A variable address changes which word is written, not the bit
     // order within that word. Resolve the RHS once in first-word space.
     const bool byRow = target && target->exact && target->stride && assign.assignment && !assign.in_loop &&
-                       dest->parts.empty() && written.lo >= 0 &&
+                       written.lo >= 0 && packRows(*target, *dest) &&
                        written.hi + target->rowOffset(target->count - 1) <= width;
     const auto slice = fixed || byRow ? window.value_or(written) : BitRange{0, width};
     Feed feed;
@@ -4147,6 +4174,19 @@ std::optional<std::pair<int64_t, int64_t>> writtenBits(const slang::ast::Express
     const auto& port = isSelect(target) ? selectedBase(target) : target;
     const auto bits = constantPart(target).value_or(BitRange{0, widthOf(port)});
     return modportValue(port) ? std::optional(std::pair(bits.lo, bits.hi)) : std::nullopt;
+}
+
+std::vector<std::pair<int64_t, int64_t>> writtenParts(const slang::ast::Expression& target) {
+    std::vector<std::pair<int64_t, int64_t>> parts;
+    if (auto signal = signalBits(target); signal && signal->exact && signal->stride) {
+        signal->mergeWholeRows();
+        for (int64_t i = 0; i < signal->count; ++i) {
+            const auto bits = shifted(signal->bits, signal->rowOffset(i));
+            parts.emplace_back(bits.lo, bits.hi);
+        }
+    } else if (const auto bits = writtenBits(target))
+        parts.push_back(*bits);
+    return parts;
 }
 
 std::vector<BitsRead> bitsRead(const slang::ast::Expression& expr) {

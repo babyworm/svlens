@@ -43,6 +43,7 @@ from parity.check_parity import pressure as parity_pressure
 from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
 from storage.check_pressure import cases as storage_pressure
+from storage.fields.field_cases import cases as field_writes
 from storage.write_cases import cases as word_writes
 from storage.write_cases import separate_sources
 from syndrome.check_syndrome import cases as syndrome_cases
@@ -115,6 +116,34 @@ class RouteEvidence(unittest.TestCase):
                         self.assertEqual(bits, {"count": 1, "primary": {
                             "source": [0, 1 if name == "top.idx" else 4], "dest": [0, width], "kind": "control"}})
                 self.assertFalse(expected)
+
+    def test_partial_writes_keep_distinct_storage_bits_on_duplicate_sync_checks(self):
+        for name, rtl, duplicate in field_writes():
+            _, shape, pair = name.rsplit("_", 2)
+            stride = {"scalar": 1, "partial": 2, "full": 4}[shape]
+            lo = 1 if shape == "full" else 0
+            other = lo + {"same": 0, "rows": stride, "lanes": 1}[pair]
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(name=name, options=options):
+                    rows, net = self.run_case(rtl, *options)
+                    chains = [r for r in rows if r["dest"] in ("top.ff0", "top.ff1")]
+                    self.assertCountEqual([r["dest"] for r in chains], ["top.ff0", "top.ff1"])
+                    for row in chains:
+                        self.assertEqual(row["sync_type"], "two_ff")
+                        self.assertEqual("duplicate=" in row["rationale"], duplicate)
+                        if options or not duplicate:
+                            self.assertEqual(row["rule"], "Ac_cdc03" if duplicate else "Ac_cdc04")
+                    mem, = [n for n in net["nodes"] if n["name"].startswith("top.mem")]
+                    self.assertEqual(mem["width"], 2 * stride)
+                    links = {(net["nodes"][a]["name"], net["nodes"][b]["name"]): net["bit_maps"][i]
+                             for (a, b, *_), i in zip(net["edges"], net["edge_bits"], strict=True)}
+                    for dst, bit in (("top.ff0", lo), ("top.ff1", other)):
+                        self.assertEqual(links[mem["name"], dst], {"count": 1, "primary": {
+                            "source": [bit, bit + 1], "dest": [0, 1], "kind": "aligned"}})
+                    data = links["top.d", mem["name"]]
+                    self.assertEqual(data["count"], 2)
+                    self.assertEqual(data["primary"]["dest"], [lo, lo + min(stride, 2)])
+                    self.assertEqual(data["alternate"]["dest"], [lo + stride, lo + stride + min(stride, 2)])
 
     def test_selected_extension_is_a_copy_or_a_replication_of_the_sign_bit(self):
         for key, rtl, signed in extensions():

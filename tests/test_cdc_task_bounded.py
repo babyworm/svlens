@@ -68,10 +68,9 @@ class BoundedTasks(unittest.TestCase):
     def test_crossings_and_graph_keep_the_sampled_source(self):
         for case in chain(cases(), cases(boundaries=True), priority(), bindings("formals"), bindings("guards"),
                           bindings("packing"), bindings("casts"), bindings("functions"), boundary("aliases"), actuals(),
-                          predecessors.cases("predecessor_single"), predecessors.controls(),
-                          (c for c in predecessors.cases() if c.name.startswith(("pred_direct", "pred_case"))),
-                          (c for c in bindings("locals") if c.name in ("if_direct", "ternary", "case_direct", "casez_direct")),
-                          boundary("case_keys"), (c for c in boundary("selectors") if c.name != "complementary_if")):
+                          predecessors.cases(), predecessors.controls(), bindings("locals"), boundary("case_keys"),
+                          (c for c in boundary("selectors") if c.name != "complementary_if"),
+                          (c for c in boundary("lanes") if c.name not in ("overlap_copy", "xor_lane"))):
             if case.limit:
                 continue
             rule, category = ("Ac_cdc01", "VIOLATION")

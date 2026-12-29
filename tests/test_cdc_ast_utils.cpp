@@ -18,6 +18,7 @@
 
 #include "slang/ast/ASTVisitor.h"
 #include "slang/ast/Compilation.h"
+#include "slang/ast/EvalContext.h"
 #include "slang/ast/symbols/CompilationUnitSymbols.h"
 #include "slang/ast/symbols/InstanceSymbols.h"
 #include "slang/ast/symbols/MemberSymbols.h"
@@ -610,6 +611,58 @@ TEST_CASE("taskRegisterWrites: local copies bind each call in statement order", 
         }
     }
     CHECK(checked == 5);
+}
+
+TEST_CASE("taskRegisterWrites: local updates preserve procedural X and Z selection", "[cdc][ast_utils][subroutine]") {
+    using namespace slang::ast;
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module dut(input logic clk, output logic a, b, c, d);
+            logic data;
+            logic [1:0] select;
+            task automatic sample(input logic x, input logic [1:0] s);
+                logic v;
+                v = x;
+                a <= v;
+                if (s) v = 1'b0;
+                b <= v;
+                if (s[0]) v = x; else v = 1'b0;
+                c <= v;
+                case (s[0]) 1'b1: v = x; default: v = 1'b0; endcase
+                d <= v;
+            endtask
+            always @(posedge clk) sample(data, select);
+        endmodule
+    )",
+                                                    "task_choice");
+    REQUIRE(compiled);
+    const auto& top = compiled.compilation->getRoot().topInstances.front()->body;
+    const auto& block = *top.membersOfType<ProceduralBlockSymbol>().begin();
+    const auto& call = block.getBody().as<TimedStatement>().stmt.as<ExpressionStatement>().expr;
+    const auto* body = sv_cdccheck::taskRegisterWrites(call);
+    REQUIRE(body);
+    std::vector<const AssignmentExpression*> writes;
+    collectAssignmentExprs(*body, writes);
+    REQUIRE(writes.size() == 4);
+    const std::string states = "01xz";
+    for (char high : states)
+        for (char low : states)
+            for (char data : states) {
+                CAPTURE(high, low, data);
+                EvalContext eval(ASTContext(top, LookupLocation::max), EvalFlags::IsScript);
+                eval.pushEmptyFrame();
+                eval.createLocal(&top.find("data")->as<ValueSymbol>(),
+                                 slang::SVInt::fromString(std::string("1'b") + data));
+                eval.createLocal(&top.find("select")->as<ValueSymbol>(),
+                                 slang::SVInt::fromString(std::string("2'b") + high + low));
+                const char expected[] = {data, high == '1' || low == '1' ? '0' : data, low == '1' ? data : '0',
+                                         low == '1' ? data : '0'};
+                for (size_t i = 0; i < writes.size(); ++i) {
+                    CAPTURE(i);
+                    auto value = writes[i]->right().eval(eval);
+                    REQUIRE(value.isInteger());
+                    CHECK(exactlyEqual(value.integer(), slang::SVInt::fromString(std::string("1'b") + expected[i])));
+                }
+            }
 }
 
 TEST_CASE("taskRegisterWrites: nested tasks share limits and keep effects at the outer call site",

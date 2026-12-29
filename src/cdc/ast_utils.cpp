@@ -2021,6 +2021,71 @@ std::vector<const slang::ast::Expression*> caseSelectors(const slang::ast::CaseS
     return hi || fields.size() == concat->operands().size() ? std::vector{&choice.expr} : fields;
 }
 
+// A local blocking update changes the substitution at this point. Both
+// alternatives must use the old binding, including an implicit else.
+const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const slang::ast::Statement& stmt,
+                                         const slang::ast::SubroutineSymbol& sub) {
+    using namespace slang::ast;
+    const auto* branch = stmt.as_if<ConditionalStatement>();
+    const auto* match = stmt.as_if<CaseStatement>();
+    if (branch) {
+        if (branch->check != UniquePriorityCheck::None || branch->conditions.size() != 1 ||
+            branch->conditions.front().pattern)
+            return nullptr;
+    } else if (!match || match->check != UniquePriorityCheck::None ||
+               match->condition != CaseStatementCondition::Normal || match->items.size() != 1 ||
+               match->items.front().expressions.size() != 1)
+        return nullptr;
+    auto update = [](const Statement& arm) {
+        const auto* effect = arm.as_if<ExpressionStatement>();
+        const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
+        return write && !write->isNonBlocking() && !write->isCompound() && !write->timingControl ? write : nullptr;
+    };
+    const auto* yes = update(branch ? branch->ifTrue : *match->items.front().stmt);
+    const auto* other = branch ? branch->ifFalse : match->defaultCase;
+    const auto* no = other ? update(*other) : nullptr;
+    if (!yes || (other && !no))
+        return nullptr;
+    auto target = [](const Expression& e) {
+        const auto* ref = e.as_if<NamedValueExpression>();
+        return ref ? ref : packedTaskBase(e);
+    };
+    const auto* ref = target(yes->left());
+    if (!ref || !declaredIn(ref->symbol, sub) || !ref->type->isSimpleBitVector())
+        return nullptr;
+    if (no) {
+        const auto* alt = target(no->left());
+        if (!alt || &alt->symbol != &ref->symbol || !yes->left().type->isMatching(*no->left().type) ||
+            constantBitSpan(yes->left()) != constantBitSpan(no->left()))
+            return nullptr;
+    }
+    auto* test = const_cast<Expression*>(branch ? &*branch->conditions.front().expr : &match->expr);
+    if (!test->type->isIntegral())
+        return nullptr;
+    const auto range = stmt.sourceRange;
+    Expression* key;
+    if (branch) {
+        // A procedural if with no known one takes the false arm. A raw
+        // four-state ternary would merge its two operands on X or Z.
+        if (test->type->getBitWidth() > 1)
+            test = nodes.emplace<UnaryExpression>(UnaryOperator::BitwiseOr, nodes.getLogicType(), *test, range, range);
+        key = nodes.emplace<IntegerLiteral>(nodes, nodes.getLogicType(), slang::SVInt(1, 1, false), false, range);
+    } else {
+        key = const_cast<Expression*>(match->items.front().expressions.front());
+        if (!key || !key->type->isIntegral())
+            return nullptr;
+    }
+    auto* taken =
+        nodes.emplace<BinaryExpression>(BinaryOperator::CaseEquality, nodes.getBitType(), *test, *key, range, range);
+    const ConditionalExpression::Condition guard{taken};
+    auto& lhs = const_cast<Expression&>(yes->left());
+    auto* value = nodes.emplace<ConditionalExpression>(
+        *lhs.type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}), range.start(),
+        const_cast<Expression&>(yes->right()), const_cast<Expression&>(no ? no->right() : lhs), range, false, false);
+    auto* write = nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs.type, lhs, *value, nullptr, range);
+    return nodes.emplace<ExpressionStatement>(*write, range);
+}
+
 // Only the final statement may return early. Keep every preceding
 // assignment, including writes made after assigning the function result.
 template <typename Visit>
@@ -2521,6 +2586,9 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             locals.try_emplace(&local);
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
+        if (!guarded && (stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case))
+            if (const auto* update = localChoice(nodes, stmt, *sub))
+                return self(self, *update, false);
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
             if (branch->conditions.size() != 1 || branch->conditions[0].pattern)
                 return nullptr;

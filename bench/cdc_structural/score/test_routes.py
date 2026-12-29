@@ -63,7 +63,7 @@ class RouteScores(unittest.TestCase):
             cases.add(key)
             counts[case.family] += len(case.alerts)
             kinds.update(role for _, _, role in case.graph)
-        self.assertEqual(kinds, {"data": 229, "control": 88, "both": 27, "absent": 167})
+        self.assertEqual(kinds, {"data": 233, "control": 88, "both": 31, "absent": 169})
         self.assertEqual(
             counts,
             {
@@ -79,7 +79,7 @@ class RouteScores(unittest.TestCase):
                 "tasks/rewrite/over_budget": 8,
                 "tasks/bounded/folded": 56,
                 "tasks/bounded/pressure": 10,
-                "tasks/priority/writes": 34,
+                "tasks/priority/writes": 44,
                 "tasks/priority/pressure": 8,
             },
         )
@@ -175,7 +175,7 @@ class RouteScores(unittest.TestCase):
                   for k, r in results.items()}
         self.assertEqual(totals, {"tasks/rewrite/in_budget": (4, 4), "tasks/rewrite/over_budget": (4, 4),
                                   "tasks/bounded/folded": (27, 27), "tasks/bounded/pressure": (5, 0),
-                                  "tasks/priority/writes": (15, 15), "tasks/priority/pressure": (4, 0)})
+                                  "tasks/priority/writes": (20, 20), "tasks/priority/pressure": (4, 0)})
         folded = results["tasks/bounded/folded"]
         self.assertEqual((folded["alerts"]["fn"], folded["graph"]["fn"]), (30, 39))
         self.assertEqual(len(folded["alerts"]["missing_info"]), 2)

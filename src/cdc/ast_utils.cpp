@@ -1843,7 +1843,7 @@ struct TaskExpansion {
 
 // Within a run of plain nonblocking writes, no value or condition can
 // change before the next assignment samples it. Stop at local rebinding,
-// compound guards and calls. Bound the scan even for an oversized task.
+// unrecognized guards and calls. Bound the scan even for an oversized task.
 std::vector<bool> redundantTaskWrites(const slang::ast::StatementList& list) {
     using namespace slang::ast;
     if (list.list.size() < 2 || list.list.size() > TaskExpansion::maxStatements)
@@ -1854,15 +1854,40 @@ std::vector<bool> redundantTaskWrites(const slang::ast::StatementList& list) {
             return nullptr;
         return ref->symbol.kind == SymbolKind::FormalArgument || instanceSignal(ref->symbol) ? &ref->symbol : nullptr;
     };
+    struct Guard {
+        const ValueSymbol* lhs = nullptr;
+        const ValueSymbol* rhs = nullptr;
+        std::optional<UnaryOperator> unary;
+        std::optional<BinaryOperator> binary;
+        bool operator==(const Guard&) const = default;
+        explicit operator bool() const { return lhs; }
+    };
+    // One operator on unchanged simple signals. Include both operands in
+    // source order and exclude conversions, side effects and local values.
+    const auto guardOf = [&](const Expression& e) -> Guard {
+        if (const auto* op = e.as_if<UnaryExpression>()) {
+            if (op->op == UnaryOperator::BitwiseNot || op->op == UnaryOperator::LogicalNot)
+                return {.lhs = signal(op->operand()), .unary = op->op};
+        }
+        if (const auto* op = e.as_if<BinaryExpression>()) {
+            if (op->op == BinaryOperator::BinaryAnd || op->op == BinaryOperator::BinaryOr ||
+                op->op == BinaryOperator::BinaryXor)
+                if (const auto* rhs = signal(op->right()))
+                    return {.lhs = signal(op->left()), .rhs = rhs, .binary = op->op};
+        }
+        return {.lhs = signal(e)};
+    };
     struct Write {
-        const ValueSymbol *target, *guard, *data;
+        const ValueSymbol* target;
+        Guard guard;
+        const ValueSymbol* data;
     };
     std::vector<Write> writes;
     for (const auto* stmt : list.list) {
-        const ValueSymbol* guard = nullptr;
+        Guard guard;
         if (const auto* cond = stmt->as_if<ConditionalStatement>()) {
             if (cond->ifFalse || cond->check != UniquePriorityCheck::None || cond->conditions.size() != 1 ||
-                cond->conditions[0].pattern || !(guard = signal(*cond->conditions[0].expr))) {
+                cond->conditions[0].pattern || !(guard = guardOf(*cond->conditions[0].expr))) {
                 writes.push_back({});
                 continue;
             }

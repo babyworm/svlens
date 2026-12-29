@@ -38,6 +38,11 @@ BODIES = {
     ),
     "call_depth": "logic v; v = r; q <= v;",
     "statements": "logic v; v = r ^ l; q <= v; " + "if (gr ^ gl) q <= l; if (gl) q <= r; " * 32,
+    "xor_shadow": "q <= r; if (gr ^ gl) q <= l; if (gr ^ gl) q <= r;",
+    "not_shadow": "q <= l; if (~gl) q <= r; if (~gl) q <= l;",
+    "changed_op": "q <= 1'b1; if (gr | gl) q <= l; if (gr ^ gl) q <= r;",
+    "changed_input": "q <= 1'b0; if (gr | gl) q <= l; if (gr | gr) q <= r;",
+    "write_barrier": "logic v; " + "v = r ^ l; q <= v; " * 64,
     "expression_depth": "logic v; v = " + "~(" * 5 + "r" + " ^ l)" * 5 + "; q <= v;",
     "expressions": "logic v; v = r; " + "v = (v ^ l) & (v | l); " * 11 + "q <= v;",
 }

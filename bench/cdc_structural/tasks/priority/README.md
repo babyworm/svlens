@@ -72,15 +72,15 @@ possible sources for every receiver, including `snapshot` when present.
    whether a crossing is active.
 4. Yosys SAT starts at each binary source state with arbitrary initial
    receiver contents. It verifies the next sampled values for all four
-   original states and all 16 split states. The 19 designs give 304
-   four-state simulations, 304 binary role probes and 380 SAT checks.
+   original states and all 16 split states. The 24 designs give 384
+   four-state simulations, 384 binary role probes and 480 SAT checks.
    These checks describe the sampled RTL value. They do not establish
    metastability behavior, clock timing or protocol safety.
 
 ## Ordinary cases
 
-The 15 circuits cover 34 candidate FF pairs. The labels include 9 data
-paths, 3 control paths, 15 with both roles and 7 exclusions.
+The 20 circuits cover 44 candidate FF pairs. The labels include 11 data
+paths, 3 control paths, 21 with both roles and 9 exclusions.
 
 | Cases | Property under test |
 | --- | --- |
@@ -90,6 +90,9 @@ paths, 3 control paths, 15 with both roles and 7 exclusions.
 | distinct_guards, opposite_guard, rebound_guard | Different conditions, inverse conditions and a reassigned local can select different values. |
 | order, late_l, late_r | Source order matters when both conditions are true. X and Z also distinguish the default from a two-state reduction. |
 | two_targets, target_interleave | A write to another destination cannot replace a scheduled update to this receiver. |
+| xor_shadow, not_shadow | A repeated XOR or inverse guard leaves only the default source. |
+| changed_op, changed_input | The same inputs with a different operator, or a different operand with the same operator, keep the earlier write live. |
+| statements | Two conditional writes repeat 32 times. Only the last pair and default affect the receiver. |
 
 ## Coverage controls
 
@@ -102,7 +105,7 @@ when the call cannot be expanded.
 | Case | Bound | Construction |
 | --- | ---: | --- |
 | call_depth | 8 nested calls | Ten calls pass `(a ^ b, a)`. |
-| statements | 128 statements | Two conditional writes repeat 32 times, one uses an XOR guard. |
+| write_barrier | 128 statements | Each of 64 writes samples a newly assigned task local. |
 | expression_depth | 8 levels | Invert an XOR five times inside a single expression. |
 | expressions | 16,384 visits | Eleven updates of `v = (v ^ l) & (v | l)` duplicate the prior expression. |
 
@@ -110,7 +113,7 @@ when the call cannot be expanded.
 
 svlens 0.5.4 at `1ef3d15`
 produced the same results with and without `--extended-checks`.
-Both the crossing report and FF graph contained 27 true positives,
+On the original 15 small tasks the report and graph contained 27 true positives,
 6 false positives, 1 true negative and no missing ordinary pairs.
 
 The extra pairs were all `t -> q` in `overwritten_data`, `intervening`,
@@ -122,4 +125,8 @@ all eight active pairs.
 
 After eliminating superseded writes, both modes report all 27 active
 pairs and exclude all seven inactive pairs with the expected roles.
-The four coverage controls remain separate from these counts.
+At `97966b2`, the larger `statements` case still missed both active
+pairs. Each new shadow case added one false positive. Comparing
+unchanged operands and operators recovers the two missed pairs and
+excludes both false positives. The expanded set has a new statement
+limit control, `write_barrier`, to keep coverage failures visible.

@@ -3763,6 +3763,13 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             }
         }
     }
+    // The value and the word select are independent projections. Keep
+    // their bounded samples separate until both have been traced.
+    std::vector<Origin> word;
+    if (byRow) {
+        word.swap(feed.origins);
+        feed.compacted = 0;
+    }
     bool indexed = false;
     if (target && (!target->exact || target->stride)) {
         std::vector<SignalBits> indices;
@@ -3787,6 +3794,11 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         g_extended->incomplete[dest->hier_path].merge(feed.incomplete);
     if (feed.mayOmitSources())
         g_extended->missing_sources.insert(dest);
+    if (!word.empty()) {
+        word.insert(word.end(), feed.origins.begin(), feed.origins.end());
+        word.swap(feed.origins);
+        feed.compacted = 0;
+    }
     coalesce(feed, g_extended->paths);
     auto eachWrite = [&](BitRange bits, bool aligned, auto&& emit) {
         if (!byRow || bits.empty()) {

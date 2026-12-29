@@ -21,3 +21,16 @@ Icarus clocks each launch combination into the actual FFs. The testbench deposit
 Yosys maps the original RTL to single-bit gates. The checker walks each storage D pin back to the launch Q pins. A path through a mux select has role `control`. Operand paths have role `data`. The checker evaluates the gates on all snapshots, compares each D bit with Icarus and rejects any discrepancy between structural support, functional influence and the supplied labels.
 
 **The prior storage value matters.** For `packed_low`, a selected write clears bit 0. With that bit initially one, toggling the enable chooses between holding one and writing zero. A zero-only initial state hides 48 real control dependencies across the suite. An all-ones initial state hides 16. These results describe one binary update. They make no assumptions about reset reachability, physical timing or CDC safety.
+
+## A full word at the trace limit
+
+Run `python3 -B check_pressure.py` with Icarus. The 4,032, 4,096 and
+4,160 two-bit copies in each word straddle the value projection limit.
+The enable combines a reduction with source bit zero. The source must
+keep both its positional data and its control role. Each case exercises
+all 128 launch states against two alternating prior storage patterns.
+
+A complete two-row write of 4,096 copies has 8,192 data mappings and a
+single source control interval. The address and the enable FFs have
+separate control intervals. At 4,160 copies the source is still sampled
+and must be marked partial. The address and enable evidence is complete.

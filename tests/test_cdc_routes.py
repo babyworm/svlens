@@ -42,6 +42,7 @@ from parity.check_parity import cases as parity_cases
 from parity.check_parity import pressure as parity_pressure
 from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
+from storage.check_pressure import cases as storage_pressure
 from storage.write_cases import cases as word_writes
 from storage.write_cases import separate_sources
 from syndrome.check_syndrome import cases as syndrome_cases
@@ -90,6 +91,30 @@ class RouteEvidence(unittest.TestCase):
                     key = net["nodes"][a]["name"].removeprefix("top.")
                     self.assertEqual(net["bit_maps"][ref]["count"], counts.pop(key))
                 self.assertFalse(counts)
+
+    def test_storage_address_and_guard_do_not_evict_a_complete_data_word(self):
+        for groups, rtl in storage_pressure():
+            with self.subTest(groups=groups):
+                _, net = self.run_case(rtl)
+                width = groups * 256
+                expected = {"top.idx", "top.src", "top.check"}
+                for (a, b, flags, *_), index in zip(net["edges"], net["edge_bits"], strict=True):
+                    name = net["nodes"][a]["name"]
+                    expected.remove(name)
+                    self.assertEqual(net["nodes"][b]["name"], "top.mem")
+                    bits = net["bit_maps"][index]
+                    if name == "top.src":
+                        self.assertEqual(flags & 48, 32)
+                        self.assertEqual(bool(flags & 64), groups > 64)
+                        if groups <= 64:
+                            self.assertEqual(bits["count"], groups * 128 + 1)
+                        self.assertEqual(bits["primary"], {"source": [0, 2], "dest": [0, 2], "kind": "aligned"})
+                        self.assertEqual(bits["alternate"], {"source": [0, 1], "dest": [0, width], "kind": "control"})
+                    else:
+                        self.assertEqual(flags & 112, 16)
+                        self.assertEqual(bits, {"count": 1, "primary": {
+                            "source": [0, 1 if name == "top.idx" else 4], "dest": [0, width], "kind": "control"}})
+                self.assertFalse(expected)
 
     def test_selected_extension_is_a_copy_or_a_replication_of_the_sign_bit(self):
         for key, rtl, signed in extensions():

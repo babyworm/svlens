@@ -29,16 +29,27 @@ function pathSteps(id, fork) {
   return fork ? [] : steps;
 }
 
-// Offsets start at the FF's LSB. Only a known, flat declaration gives
-// them RTL indices. An offset on a split writer is local to that FF.
+// The right bound of every declared dimension starts at offset zero.
+// Keep FF offsets for split writers and selections spanning multiple words.
 function ffRange(node, range) {
-  if (!range || node.packed?.length===0) return '';
-  const [lo,hi] = range;
-  if (!node.packed)
-    return hi===lo+1 ? ' · FF offset '+lo : ' · FF offsets '+lo+'–'+(hi-1);
-  const [left,right] = node.packed;
-  const index = n => right + (left>=right ? n : -n);
-  return '['+(hi===lo+1 ? '' : index(hi-1)+':')+index(lo)+']';
+  if (!range) return '';
+  const offsets = () => range[1]===range[0]+1 ? ' · FF offset '+range[0] :
+    ' · FF offsets '+range[0]+'–'+(range[1]-1);
+  const packed = node.element_packed || node.packed;
+  if (!packed) return offsets();
+  const index = ([left,right],n) => right + (left>=right ? n : -n);
+  let [lo,hi] = range;
+  let prefix = '', width = node.width;
+  for (const dim of node.dimensions || []) {
+    width /= Math.abs(dim[0]-dim[1])+1;
+    const row = Math.floor(lo/width);
+    if (Math.floor((hi-1)/width)!==row) return offsets();
+    prefix += '['+index(dim,row)+']';
+    lo -= row*width;
+    hi -= row*width;
+  }
+  if (!packed.length) return prefix;
+  return prefix+'['+(hi===lo+1 ? '' : index(packed,hi-1)+':')+index(packed,lo)+']';
 }
 
 // Only a directed register edge can supply an ordered route. A finding's

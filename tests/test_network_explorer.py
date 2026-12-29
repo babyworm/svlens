@@ -697,6 +697,28 @@ clock -name aclk -domain D -period 10
         self.assertCountEqual(pairs, [("launch_q[4:7]", "capture_q[11:8]"),
                                       ("launch_q[0:3]", "capture_q[7:4]")])
 
+    def test_unpacked_offsets_follow_the_actual_word_and_bit_directions(self):
+        report = self.open_path("memory", "--rtl-context")
+        ids = {r["dest"].split(".")[-1]: r["id"] for r in report["crossings"]}
+        for dest, source, width in (
+                ("low", "rows[2][3:0]", "4 of 32 bits"),
+                ("hi", "lanes[3][4:7]", "4 of 32 bits"),
+                ("seen", "marks[-1]", "1 of 4 bits"),
+                ("sub", "nested[0][1][3:0]", "4 of 16 bits")):
+            with self.subTest(dest=dest):
+                self.finding(ids[dest], ids[dest])
+                self.page.locator(f'#nx-path [data-hop-name$=".{dest}"]').click()
+                expected = dest if dest == "seen" else dest + "[3:0]"
+                self.assertEqual(self.path_bits("Lane mapping"), (source, expected))
+                node = self.scene.locator(f'[data-node$=".{source.split("[")[0]}"]')
+                expect(node).to_contain_text(width)
+        self.finding(ids["live"], ids["live"])
+        self.page.locator('#nx-path [data-hop-name$=".live"]').click()
+        self.assertEqual(self.path_bits("Possible dependency"), ("rows[3][3:0]", "live[3:0]"))
+        expect(self.inspector).to_contain_text("Selection may vary")
+        self.signal("cdc_path_memory.rows")
+        expect(self.inspector).to_contain_text("4 words × 8 bits")
+
     def test_path_bits_separate_runtime_data_from_address_control(self):
         report = self.open_path("index")
         for source, kind in [("payload_q[3:0]", "Possible dependency"), ("address_q[1:0]", "Control dependency")]:
@@ -711,9 +733,9 @@ clock -name aclk -domain D -period 10
         self.open_path("candidates")
         self.finding("rows_q", "VIOLATION-1")
         expect(self.page.locator("#nx-path")).to_contain_text("Variable selection")
-        expect(self.page.locator("#nx-route-select option").first).to_contain_text("Data · FF offsets")
+        expect(self.page.locator("#nx-route-select option").first).to_contain_text("Data · [0][3:0]")
         self.page.locator('#nx-path [data-hop-name$=".selected"]').click()
-        self.assertEqual(self.path_bits("Possible dependency"), ("rows_q · FF offsets 0–3", "nibble_q[3:0]"))
+        self.assertEqual(self.path_bits("Possible dependency"), ("rows_q[0][3:0]", "nibble_q[3:0]"))
         expect(self.inspector).to_contain_text("4 bit mappings")
         self.finding("payload_q", "VIOLATION-2")
         picker = self.page.locator("#nx-route-select")

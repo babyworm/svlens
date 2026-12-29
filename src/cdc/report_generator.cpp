@@ -2478,19 +2478,41 @@ static void addDiagnosticPaths(RtlContext& rtl, const AnalysisResult& result, Vi
     }
 }
 
-// BitRoute offsets are relative to the FF, not necessarily its RTL variable.
-// Slice writers and memories can have compressed or flattened positions.
-static void writePackedRange(std::ostream& out, const FFNode& ff) {
-    if (!ff.variable || ff.storage_depth || !ff.parts.empty())
+// Only a whole, fixed layout can translate flattened FF offsets into RTL indices.
+static void writeBitLayout(std::ostream& out, const FFNode& ff) {
+    if (!ff.variable || !ff.parts.empty() || ff.bitSpan() <= 0)
         return;
-    const auto& type = ff.variable->getType();
-    if (type.isScalar() && ff.width == 1) {
-        out << ",\"packed\":[]";
-    } else if (type.isSimpleBitVector() && type.hasFixedRange()) {
-        const auto range = type.getFixedRange();
-        if (range.fullWidth() == uint64_t(ff.bitSpan()))
-            out << ",\"packed\":[" << range.left << ',' << range.right << ']';
+    const auto* type = &ff.variable->getType();
+    uint64_t span = ff.bitSpan();
+    std::vector<slang::ConstantRange> dimensions;
+    while (type->isUnpackedArray() || (type->isPackedArray() && !type->isSimpleBitVector())) {
+        if (!type->hasFixedRange())
+            return;
+        const auto range = type->getFixedRange();
+        if (span % range.fullWidth())
+            return;
+        span /= range.fullWidth();
+        dimensions.push_back(range);
+        type = type->getArrayElementType();
     }
+    if (!type->isSimpleBitVector() || !type->hasFixedRange() || type->getFixedRange().fullWidth() != span)
+        return;
+    auto write = [&](slang::ConstantRange range) { out << '[' << range.left << ',' << range.right << ']'; };
+    if (dimensions.empty()) {
+        out << ",\"packed\":";
+    } else {
+        out << ",\"dimensions\":[";
+        for (size_t i = 0; i < dimensions.size(); ++i) {
+            if (i)
+                out << ',';
+            write(dimensions[i]);
+        }
+        out << "],\"element_packed\":";
+    }
+    if (type->isScalar())
+        out << "[]";
+    else
+        write(type->getFixedRange());
 }
 
 // A large mux cone often has thousands of edges with the same lane mapping.
@@ -2528,10 +2550,12 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
         if (!index.empty())
             out << ',';
         index.emplace(ff.get(), index.size());
-        out << "{\"name\":\"" << ReportGenerator::jsonEscape(ff->hier_path) << "\",\"width\":" << ff->width;
+        out << "{\"name\":\"" << ReportGenerator::jsonEscape(ff->hier_path) << "\",\"width\":" << ff->bitSpan();
+        if (ff->storage_bits && ff->storage_depth)
+            out << ",\"storage_depth\":" << ff->storage_depth;
         slang::SourceLocation traceSite;
         if (result.logic_paths) {
-            writePackedRange(out, *ff);
+            writeBitLayout(out, *ff);
             const auto& gaps = result.logic_paths->incomplete;
             if (auto it = gaps.find(ff->hier_path); it != gaps.end()) {
                 writeTraceIssues(out, it->second.issues);

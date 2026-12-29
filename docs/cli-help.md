@@ -574,6 +574,14 @@ writer or a complex layout, **FF offsets** count from zero at the low
 end of the modeled FF. In `tests/sv/cdc_path_permute.sv`, both mappings
 visit the same signals. Use the selector to switch between the two halves.
 
+For fixed arrays, the graph uses the entire storage width. Try
+`tests/sv/cdc_path_memory.sv` with `--top cdc_path_memory`. The path from
+`rows[2][3:0]` to `low` uses four of the 32 bits in four eight-bit words.
+The path to `live` shows an example word selected by `rd`. A different
+address can select a different word. Selections spanning words use FF
+offsets. The signal inspector also shows the number and width of words
+when the element is a scalar or a simple vector.
+
 Each step identifies an RTL signal, port or assignment. One expression can
 contain more operations than its label. **Partial trace** means the selected
 FF pair may be missing lane mappings. When one source loses lanes to

@@ -42,7 +42,9 @@ function describe(parent, n, title, loc, writes, edge) {
   if (!n) return;
   const heading = add(parent,'div','', 'nx-line');
   badge(heading,title,domainColor(groupKey(n)));
-  add(heading,'span',[nodeKind(n),nodeWidth(n)].filter(Boolean).join(' · '),'nx-muted');
+  const words = n.dimensions?.reduce((total,[l,r])=>total*(Math.abs(l-r)+1),1);
+  const layout = words && words+' word'+(words===1 ? '' : 's')+' × '+nodeWidth({width:n.width/words});
+  add(heading,'span',[nodeKind(n),nodeWidth(n),layout].filter(Boolean).join(' · '),'nx-muted');
   jump(parent,n);
   if (cdc) {
     const clock = add(parent,'p',[clockLabel(n.domain),n.edge].filter(Boolean).join(' · '));

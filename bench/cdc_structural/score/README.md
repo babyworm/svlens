@@ -123,6 +123,7 @@ python3 -B "$d/tasks/priority/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
+python3 -B "$d/tasks/bindings/effects/check_labels.py" --sat
 ```
 
 * [Enable](../routes/enable/README.md) checks the crossing from `src`
@@ -160,6 +161,10 @@ python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
   add 82 pairs across 21 circuits. All three synthesis stages agree on
   the 47 active and 35 absent pairs. Five additional controls with side
   effects have their own comparison to keep evaluation order explicit.
+* [Ordered function effects](../tasks/bindings/effects/README.md) add
+  34 active and 30 absent pairs across 16 circuits. Score only the two
+  launch FFs against the two receivers. Seven contrasts and two calls
+  with competing argument effects stay outside the population.
 * [Ordered task writes](../tasks/priority/README.md) check the final
   value of each receiver and independently vary data and guards for
   role labels. An earlier nonblocking assignment can affect a snapshot

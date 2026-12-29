@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[5]))
 from bench.cdc_structural.score import route_pairs, score
 from bench.cdc_structural.tasks.bindings.actuals.check_labels import cases, controls
+from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
 
 
 def compare(binary, samples, options):
@@ -25,13 +26,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--extended-checks", action="store_true")
+    parser.add_argument("--effects", action="store_true", help="score ordered function effects and their controls")
     parser.add_argument("--json", action="store_true", help="include individual mismatches and role evidence")
     args = parser.parse_args()
     options = ["--extended-checks"] if args.extended_checks else []
-    results = {
-        name: compare(args.binary.resolve(), samples, options)
-        for name, samples in (("pure", cases()), ("controls", controls()))
-    }
+    groups = (("ordered", effects.cases()), ("controls", effects.controls())) if args.effects else (
+        ("pure", cases()), ("controls", controls()))
+    results = {name: compare(args.binary.resolve(), samples, options) for name, samples in groups}
     if args.json:
         print(json.dumps(results, indent=2))
     else:

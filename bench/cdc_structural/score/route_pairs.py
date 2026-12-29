@@ -20,6 +20,7 @@ from repeat.compare import Network
 from tasks.bindings.actuals.check_labels import cases as binding_actuals
 from tasks.bindings.boundaries.check_labels import cases as binding_boundaries
 from tasks.bindings.check_labels import cases as bindings
+from tasks.bindings.effects.check_labels import cases as binding_effects
 from tasks.bounded.check_labels import cases as bounded
 from tasks.priority.check_labels import cases as priority
 from tasks.rewrite.check_labels import cases as rewrites
@@ -101,7 +102,7 @@ def cases():
         case.notice = task, kind, None
         yield case
 
-    for call in chain(bindings(), binding_boundaries(), binding_actuals()):
+    for call in chain(bindings(), binding_boundaries(), binding_actuals(), binding_effects()):
         # Preserve mux arms that disappear when tied selectors settle.
         graph = [(s, d, role) for d, reads in call.pin_roles.items() for s, role in reads.items()]
         alerts = [(s, d, "absent" if r == "absent" else "raw") for s, d, r in graph]

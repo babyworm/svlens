@@ -1,0 +1,17 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+effect_capture,captured_plain,t_i,absent,data,t_i,absent,data
+effect_capture,captured_explicit,t_i,absent,data,p_i,data,absent
+effect_capture,captured_hidden_read,t_i,absent,data,p_i,data,absent
+effect_capture,read_only_nested_sites,t_i,absent,data,p_i,data,absent
+effect_writes,read_sandwich,t_i,absent,data,p_i,data,absent
+effect_writes,late_caller_write,~p_i,data,absent,p_i,data,absent
+effect_writes,read_at_entry,~p_i,data,absent,t_i,absent,data
+effect_writes,two_exchanges,t_i,absent,data,p_i,data,absent
+effect_calls,ignored_nested_call,t_i,absent,data,p_i,data,absent
+effect_calls,wrapped_write,p_i,data,absent,t_i,absent,data
+effect_calls,independent_writes,p_i,data,absent,t_i,absent,data
+effect_calls,task_twice_plain,t_i,absent,data,p_i,data,absent
+effect_order,nested_read_first,t_i,absent,data,p_i,data,absent
+effect_order,nested_write_first,p_i,data,absent,p_i,data,absent
+effect_order,exchange_pt,p_i ^ t_i,data,data,p_i,data,absent
+effect_order,exchange_tp,t_i,absent,data,p_i ^ t_i,data,data

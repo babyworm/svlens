@@ -1,0 +1,10 @@
+read_json cut.json
+prep -top timer_irq
+check -assert
+# All D inputs remain zero when the two enables, two pending bits,
+# two IRQs and both two-stage synchronizers are zero.
+sat -set-def-inputs -set kept 0 -set reg_we 0 -prove next_values 0 -verify
+# A test write sets state[1:0] in kept[3:2]. After writes stop, both
+# IRQ bits in kept[5:4] still rise at the next AON edge.
+sat -set-def-inputs -set kept 0 -set reg_we 1 -set reg_error 0 -set addr_hit 512 -set data 3 -prove next_values 12 -verify
+sat -set-def-inputs -set kept 12 -set reg_we 0 -prove next_values 60 -verify

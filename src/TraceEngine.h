@@ -11,6 +11,7 @@ namespace connect {
 struct TraceHop {
     Connection connection;
     int depth;
+    bool control = false;
 };
 
 class TraceEngine {

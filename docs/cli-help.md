@@ -835,8 +835,10 @@ fixed slices, repeated or rearranged operands, constant masks and logical
 shifts, sign extension, inversion and nested instances with fixed pin
 bindings. A control can affect several disjoint result bits. For example,
 `sel ? 4'b0101 : 4'b1100` can change bits 3 and 0. The trace keeps both
-ranges. The JSON control edge stays unnumbered because the selector has
-no one-to-one correspondence with those output bits.
+ranges. Both directions mark selector dependencies with `[control]`.
+The JSON `selector_bits` records the affected destination ranges and,
+when available, the selector's `source_bit`. An absent source bit means
+only the source port is known. A selector does not drive the data input.
 
 The positional analysis requires complete, nonoverlapping writes through
 supported assignments. It handles vectors up to 4,096 bits and visits up

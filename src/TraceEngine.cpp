@@ -78,7 +78,7 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
                                farEnd(conn).fullPath(), far.high, far.low);
         if (!visited.insert(std::move(key)).second)
             return;
-        hops.push_back({conn, depth});
+        hops.push_back({conn, depth, selected.has_value()});
         auto& clipped = hops.back().connection;
         if (selected) {
             clipped.destBits = *selected;
@@ -237,6 +237,8 @@ std::string TraceEngine::formatTrace(const std::vector<TraceHop>& hops,
         else
             os << indent << dst << " <- " << src;
 
+        if (hop.control)
+            os << "  [control]";
         if (conn.kind != ConnectionKind::Approximate && sourceWidth != destWidth)
             os << "  \u26a0 " << sourceWidth << "b\u2192" << destWidth << "b";
 

@@ -48,6 +48,28 @@ class ArrayPorts(unittest.TestCase):
                 self.assertEqual(run.returncode, min(254, doc["summary"]["errors"]))
             return doc, run.stdout + run.stderr
 
+    def test_trace_distinguishes_an_address_from_the_selected_data(self):
+        for name, split, form, design, _, _ in indexed_ports():
+            if name != "and_even" or form != "bridge":
+                continue
+            selector = "top.a1.q" if split else "top.a.q"
+            expected = selector if split else selector + "[1:1]"
+            for target in ("top.capture.d", selector):
+                with self.subTest(split=split, target=target):
+                    _, trace = self.analyze(design, "top", "--trace", target)
+                    active = [line.strip() for line in trace.splitlines() if "[control]" in line]
+                    for dest in ("top.via.i", "top.capture.d"):
+                        path = (f"{dest} [1b] <- {expected} [1b]" if target == "top.capture.d"
+                                else f"{expected} [1b] -> {dest} [1b]")
+                        self.assertIn(path + "  [control]", active)
+                    self.assertEqual(len(active), 2)
+                    self.assertNotIn("top.a0.q", trace)
+                    self.assertNotIn("top.a.q[0:0]", trace)
+            if split:
+                _, trace = self.analyze(design, "top", "--trace", "top.a0.q")
+                self.assertNotIn("top.capture.d", trace)
+                self.assertNotIn("top.via.i", trace)
+
     def test_each_index_in_a_packed_port_controls_only_its_own_result(self):
         rtl = """module pipe(input wire [1:0] a, output wire [1:0] q); assign q=a; endmodule
 module receive(input wire [1:0] x); endmodule
@@ -419,7 +441,7 @@ endmodule
                 self.assertEqual(bool(selects), selected)
                 if name == "equal_low":
                     self.assertEqual([line.strip() for line in trace.splitlines() if "top.s.q" in line],
-                                     ["top.r.d[7:4] [4b] <- top.s.q [1b]"])
+                                     ["top.r.d[7:4] [4b] <- top.s.q [1b]  [control]"])
                 missing = [i for i, label in enumerate(nibbles) if label == "x"]
                 gaps = [missing[0] * 4, missing[-1] * 4 + 3] if missing else None
                 self.check_gaps(doc, "top", {"r.d": {"gaps": gaps}})

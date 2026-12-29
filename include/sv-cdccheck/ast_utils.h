@@ -164,6 +164,7 @@ struct AssignInfo {
     std::vector<const slang::ast::Expression*> required;
     const slang::ast::Statement* outer_choice = nullptr;
     const slang::ast::Statement* outer_arm = nullptr;
+    bool used_in_call = false;                        // blocking result already substituted into the same call
     bool in_loop = false;                             // one that repeats
     const slang::ast::Statement* statement = nullptr; // reads all of its inputs before it writes
     std::vector<BlockStep> path;                      // innermost first

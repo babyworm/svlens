@@ -498,10 +498,15 @@ bool declaredIn(const slang::ast::Symbol& symbol, const slang::ast::SubroutineSy
 
 } // namespace
 
+struct BoundTask {
+    const slang::ast::Statement* body = nullptr;
+    std::span<const slang::ast::ValueSymbol* const> used;
+};
+
 struct SubroutineReadsCacheData {
     std::unordered_map<const slang::ast::SubroutineSymbol*, BodySummary> summaries;
     std::unordered_map<const slang::ast::CallExpression*, std::vector<BodyRead>> calls;
-    std::unordered_map<const slang::ast::Expression*, const slang::ast::Statement*> task_writes;
+    std::unordered_map<const slang::ast::Expression*, BoundTask> task_writes;
     std::vector<TaskLimit> task_limits;
     std::unordered_map<const slang::ast::SubroutineSymbol*, std::optional<BodyState>> results;
     std::unordered_map<std::string, std::optional<BodyState>> replays;          // by subroutine and fixed arguments
@@ -1843,6 +1848,7 @@ struct TaskExpansion {
 
     slang::SourceLocation stopped_at;
     const slang::ast::ValueSymbol* stopped_signal = nullptr;
+    std::vector<const slang::ast::ValueSymbol*> substituted;
 
     std::nullptr_t stop(const char* reason, size_t maximum, slang::SourceLocation site,
                         const slang::ast::ValueSymbol* signal = nullptr) {
@@ -2374,6 +2380,9 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             if (const auto it = locals.find(&ref->symbol); it != locals.end()) {
                 if (!it->second.value)
                     return expansion.stop("local_value", 0, e.sourceRange.start(), &ref->symbol);
+                if (instanceSignal(ref->symbol) &&
+                    std::ranges::find(expansion.substituted, &ref->symbol) == expansion.substituted.end())
+                    expansion.substituted.push_back(&ref->symbol);
                 return reuse(it->second, e);
             }
             for (size_t i = 0; i < formals.size(); ++i)
@@ -2790,39 +2799,48 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
 
 } // namespace
 
-const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr) {
+static BoundTask boundTask(const slang::ast::Expression& expr) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
     const NamedValueExpression* destination = nullptr;
     if (const auto* assignment = expr.as_if<AssignmentExpression>()) {
         if (assignment->isNonBlocking() || assignment->isCompound() || assignment->timingControl ||
             assignment->isLValueArg())
-            return nullptr;
+            return {};
         call = assignment->right().as_if<CallExpression>();
         destination = assignment->left().as_if<NamedValueExpression>();
         if (!destination || !instanceSignal(destination->symbol) || !destination->type->isSimpleBitVector())
-            return nullptr;
+            return {};
     }
     const auto* entry =
         call ? localAutomaticRoutine(*call, destination ? SubroutineKind::Function : SubroutineKind::Task) : nullptr;
     if (!entry)
-        return nullptr;
+        return {};
     // Nested substitutions depend on the caller's bindings and remaining budget.
     if (g_subroutine_cache)
         if (auto it = g_subroutine_cache->task_writes.find(&expr); it != g_subroutine_cache->task_writes.end())
             return it->second;
 
     TaskExpansion expansion;
-    const auto* result = expandTask(*call, expansion, 0, destination);
+    BoundTask result;
+    result.body = expandTask(*call, expansion, 0, destination);
+    if (result.body && !expansion.substituted.empty()) {
+        auto& nodes = entry->getParentScope()->getCompilation();
+        result.used = nodes.copyFrom<const ValueSymbol*>(expansion.substituted);
+    }
     if (g_subroutine_cache) {
         g_subroutine_cache->task_writes.emplace(&expr, result);
-        if (!destination && !result && expansion.kind)
+        if (!destination && !result.body && expansion.kind)
             g_subroutine_cache->task_limits.push_back(
                 {entry->getHierarchicalPath(), expansion.kind, expansion.limit, expr.sourceRange.start(),
                  expansion.stopped_at,
                  expansion.stopped_signal ? expansion.stopped_signal->getHierarchicalPath() : ""});
     }
     return result;
+}
+
+const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr) {
+    return boundTask(expr).body;
 }
 
 const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expression& expr) {
@@ -2971,8 +2989,17 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     case slang::ast::StatementKind::ExpressionStatement: {
         auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
         auto& expr = exprStmt.expr;
-        if (const auto* body = taskRegisterWrites(expr))
-            return collect(*body, assignments);
+        if (const auto task = boundTask(expr); task.body) {
+            collect(*task.body, assignments);
+            // A substituted read consumed the new value at this edge. It
+            // must not create an additional dependency on the previous Q.
+            if (!task.used.empty())
+                for (auto& entry : std::span(assignments).subspan(start))
+                    if (entry.target && !entry.assignment->isNonBlocking())
+                        entry.used_in_call =
+                            std::ranges::find(task.used, writtenVariable(*entry.target)) != task.used.end();
+            return;
+        }
         for (const auto* assignment : assignmentsIn(expr))
             assign(*assignment);
         if (expr.kind == slang::ast::ExpressionKind::Call) {
@@ -3312,6 +3339,8 @@ BlockTemporaries blockTemporaries(std::span<const AssignInfo> writes) {
         check(readBy(write));
         kept.merge(variablesIn({nullptr, {}, write.jumps}));
         const auto* target = writtenVariable(*write.target);
+        if (write.used_in_call)
+            used.insert(target);
         use(target, write.path);
         if (write.assignment->isNonBlocking() || partly.contains(target))
             kept.insert(target);

@@ -24,6 +24,9 @@ from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
 from bench.cdc_structural.tasks.bindings.predecessors import (
     check_labels as predecessors,
 )
+from bench.cdc_structural.tasks.bindings.temporaries.check_labels import (
+    cases as temporary_cases,
+)
 from bench.cdc_structural.tasks.bounded.check_labels import cases
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
@@ -46,6 +49,22 @@ class BoundedTasks(unittest.TestCase):
                         route, = paths
                         self.assertEqual(route["role"], "data", pair)
                         self.assertTrue(route["path"], pair)
+
+    def test_scratch_values_do_not_hide_state_seen_by_a_later_clock(self):
+        for name, rtl, scratch, retained in temporary_cases():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = analyze(BIN, rtl, args, graph=True)
+                    graph = observe(net)
+                    for var in retained:
+                        ref = "top." + var
+                        self.assertIn(ref, net.names)
+                        self.assertTrue(any(dest == ref for _, dest in graph))
+                        target = "top.tap" if name.startswith("observer_") else "top.q"
+                        self.assertIn((ref, target), graph)
+                    transient = {"top." + s for s in scratch}
+                    self.assertFalse(transient.intersection(net.names), net.names)
+                    self.assertFalse([r["id"] for r in rows if {r["source"], r["dest"]} & transient])
 
     def test_local_value_gaps_identify_the_call_and_the_first_missing_input(self):
         for rtl, token in (

@@ -1693,6 +1693,7 @@ private:
 // The variables that something reads outside the always blocks for which they are temporaries.
 class OtherReads : public slang::ast::ASTVisitor<OtherReads, true, true> {
 public:
+    std::unordered_set<const slang::ast::ProceduralBlockSymbol*> callers;
     FFClassifier::BlockVariables temporaries;
     std::unordered_set<const slang::ast::ValueSymbol*> found;
 
@@ -1700,6 +1701,29 @@ public:
         block_ = &block;
         visitDefault(block);
         block_ = nullptr;
+    }
+    void handle(const slang::ast::SubroutineSymbol& sub) {
+        using namespace slang::ast;
+        // A module routine declaration is not a separate process. Examine
+        // reads where each call runs. Keep other scopes conservative.
+        const auto* inst = sub.getParentScope()->asSymbol().as_if<InstanceBodySymbol>();
+        if (!inst || inst->getDefinition().definitionKind != DefinitionKind::Module ||
+            sub.defaultLifetime != VariableLifetime::Automatic)
+            visitDefault(sub);
+    }
+    void handle(const slang::ast::ExpressionStatement& stmt) {
+        if (block_ && callers.contains(block_))
+            if (const auto* body = taskRegisterWrites(stmt.expr))
+                return body->visit(*this);
+        visitDefault(stmt);
+    }
+    void handle(const slang::ast::CallExpression& call) {
+        // An opaque call might read prior state even inside the writer's
+        // own block. Only a successfully expanded call can rule that out.
+        for (const auto& read : subroutineReads(call))
+            if (const auto* value = writtenVariable(*read.expr))
+                found.insert(value);
+        visitDefault(call);
     }
     void handle(const slang::ast::AssignmentExpression& assign) {
         if (assign.isCompound() || !assign.left().as_if<slang::ast::ValueExpressionBase>())
@@ -4192,8 +4216,10 @@ void FFClassifier::analyze() {
     }
     OtherReads reads;
     for (const auto& ff : ff_nodes_)
-        if (ff->temporary)
+        if (ff->temporary) {
             reads.temporaries.emplace(ff->block, ff->variable);
+            reads.callers.insert(ff->block);
+        }
     if (reads.temporaries.empty())
         return;
     for (const auto* inst : compilation_.getRoot().topInstances)

@@ -18,6 +18,9 @@ clock, reset and setup rules. The port graph used by
 [`conn --trace`](../cli-help.md#--trace) can show a path through several
 registers without identifying the clock boundary.
 
+The HTML report also carries a [register network](cdc_network.md) with
+per-edge bit mappings for debugging and independent pin comparisons.
+
 ## Top-level keys
 - `version` -- report format version, `"1.8"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`

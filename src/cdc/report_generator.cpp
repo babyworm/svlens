@@ -25,6 +25,7 @@
 #include <optional>
 #include <set>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace sv_cdccheck {
@@ -2524,8 +2525,12 @@ static void writeBitLayout(std::ostream& out, const FFNode& ff) {
 // Store one table entry for each distinct selection, in first-use order.
 struct DisplayBits {
     BitRoute primary, alternate;
-    size_t count;
-    auto operator<=>(const DisplayBits&) const = default;
+    // Borrow from the immutable edge list. Equal examples and counts
+    // alone can hide different permutations of the remaining lanes.
+    const std::vector<BitRoute>& all;
+    bool operator<(const DisplayBits& other) const {
+        return std::tie(primary, alternate, all) < std::tie(other.primary, other.alternate, other.all);
+    }
 };
 
 static void writeBitRoute(std::ostream& out, const BitRoute& bits) {
@@ -2534,7 +2539,10 @@ static void writeBitRoute(std::ostream& out, const BitRoute& bits) {
                       : bits.positional ? "aligned"
                                         : "dependency";
     out << "{\"source\":[" << bits.src_lo << ',' << bits.src_hi << "],\"dest\":[" << bits.dst_lo << ',' << bits.dst_hi
-        << "],\"kind\":\"" << kind << "\"}";
+        << "],\"kind\":\"" << kind << '"';
+    if (bits.control && bits.positional && bits.src_hi - bits.src_lo > 1)
+        out << ",\"aligned\":true";
+    out << '}';
 }
 
 // Paths can be shared by distinct FFs. Use their positions in the node
@@ -2648,18 +2656,23 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
         if (paths && edge.display_partial)
             flags |= 64;
         out << '[' << src->second << ',' << dst->second << ',' << flags;
-        if (paths)
+        if (paths) {
             edgeBits.push_back(SIZE_MAX);
-        if (paths && edge.display_path) {
-            const auto& routes = paths->routes(edge.display_path);
-            DisplayBits bits{routes.bits, routes.alternate, edge.bit_routes.size()};
-            const auto [entry, fresh] = bitIds.try_emplace(bits, mappings.size());
-            if (fresh)
-                mappings.push_back(&entry->first);
-            edgeBits.back() = entry->second;
-            out << ',' << reference(routes.primary);
-            if (routes.fork.replacement)
-                out << ',' << reference(routes.fork.prefix) << ',' << reference(routes.fork.replacement);
+            const auto* routes = edge.display_path ? &paths->routes(edge.display_path) : nullptr;
+            if (!edge.bit_routes.empty()) {
+                // A limit on ordered RTL paths need not discard FF pin evidence.
+                const auto& primary = routes ? routes->bits : edge.bit_routes.front();
+                DisplayBits bits{primary, routes ? routes->alternate : primary, edge.bit_routes};
+                const auto [entry, fresh] = bitIds.try_emplace(bits, mappings.size());
+                if (fresh)
+                    mappings.push_back(&entry->first);
+                edgeBits.back() = entry->second;
+            }
+            if (routes) {
+                out << ',' << reference(routes->primary);
+                if (routes->fork.replacement)
+                    out << ',' << reference(routes->fork.prefix) << ',' << reference(routes->fork.replacement);
+            }
         }
         out << ']';
     }
@@ -2679,12 +2692,22 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
             const auto& mapping = *mappings[i];
             if (i)
                 out << ',';
-            out << "{\"count\":" << mapping.count << ",\"primary\":";
+            out << "{\"count\":" << mapping.all.size() << ",\"primary\":";
             writeBitRoute(out, mapping.primary);
             if (mapping.primary != mapping.alternate) {
                 out << ",\"alternate\":";
                 writeBitRoute(out, mapping.alternate);
             }
+            bool more = false;
+            for (const auto& route : mapping.all) {
+                if (route == mapping.primary || route == mapping.alternate)
+                    continue;
+                out << (more ? "," : ",\"more\":[");
+                writeBitRoute(out, route);
+                more = true;
+            }
+            if (more)
+                out << ']';
             out << '}';
         }
         out << ']';

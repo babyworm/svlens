@@ -159,6 +159,19 @@ class RouteScores(unittest.TestCase):
         with self.assertRaises(ValueError):
             evaluate(network(0, "unknown"), [crossing()])
 
+    def test_every_exported_lane_is_checked_including_ones_without_an_rtl_example(self):
+        item = network()
+        record = item["bit_maps"][0]
+        record["count"] = 2
+        _, graph = evaluate(item, [crossing()])
+        self.assertEqual((graph["verified"], len(graph["unverified"])), (0, 1))
+        record["more"] = [dict(record["primary"], dest=[1, 2])]
+        _, graph = evaluate(item, [crossing()])
+        self.assertEqual((graph["verified"], len(graph["wrong_bits"])), (0, 1))
+        record["more"][0]["kind"] = "control"
+        _, graph = evaluate(item, [crossing()])
+        self.assertEqual((graph["verified"], len(graph["wrong_role"])), (0, 1))
+
     def test_no_bit_info_is_only_a_graph_false_pair(self):
         info = dict(
             crossing(), category="INFO", severity="info", hold_check={"reason": "No bit of s reaches q."}

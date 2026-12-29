@@ -14,6 +14,8 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 CASES = Path(__file__).resolve().parents[1] / "bench/cdc_structural/routes"
 sys.path.insert(0, str(CASES))
 sys.path.insert(0, str(CASES.parent))
+from bit_maps.check_maps import RTL as mapped_rtl
+from bit_maps.check_maps import pins as mapped_pins
 from case_fields.check_fields import cases as case_fields
 from check_pads import pads
 from check_project import (
@@ -68,6 +70,29 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_shared_path_examples_do_not_merge_distinct_bus_mappings(self):
+        for args in ((), ("--extended-checks",)):
+            with self.subTest(args=args):
+                _, net = self.run_case(mapped_rtl, *args)
+                ids = {net["nodes"][edge[1]]["name"][4:]: ref
+                       for edge, ref in zip(net["edges"], net["edge_bits"], strict=True)}
+                self.assertEqual(set(ids), set(mapped_pins()))
+                self.assertEqual(ids["again"], ids["second"])
+                self.assertNotEqual(ids["first"], ids["second"])
+                for name, expected in mapped_pins().items():
+                    item = net["bit_maps"][ids[name]]
+                    lanes = [item["primary"], item["alternate"], *item["more"]]
+                    self.assertEqual(len(lanes), item["count"])
+                    actual = []
+                    for lane in lanes:
+                        src, dst = range(*lane["source"]), range(*lane["dest"])
+                        role = "control" if lane["kind"] == "control" else "data"
+                        if lane["kind"] == "aligned" or lane.get("aligned"):
+                            actual.extend((a, b, role) for a, b in zip(src, dst, strict=True))
+                        else:
+                            actual.extend((a, b, role) for a in src for b in dst)
+                    self.assertCountEqual(actual, expected, name)
 
     def test_case_selectors_keep_only_the_synthesized_control_pins(self):
         for name, rtl, expected in case_fields():

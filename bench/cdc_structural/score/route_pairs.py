@@ -162,9 +162,11 @@ def observe(net: Network):
         role = "both" if flags & 32 else "control" if flags & 16 else "data"
         mapping = json.loads(bits) if bits else {}
         lanes = [mapping[k] for k in ("primary", "alternate") if k in mapping]
+        lanes.extend(mapping.get("more", []))
         if any(lane["kind"] not in ("aligned", "control", "dependency", "broadcast") for lane in lanes):
             raise ValueError("Unknown route kind")
-        pairs[src, dst].append({"flags": flags, "role": role, "lanes": lanes, "path": bool(path)})
+        complete = len(lanes) == mapping.get("count", len(lanes))
+        pairs[src, dst].append({"flags": flags, "role": role, "lanes": lanes, "path": bool(path), "complete": complete})
     return pairs
 
 
@@ -204,7 +206,7 @@ def add(result, case, rows, net):
         if active and len(seen) == 1:
             hit = seen[0]
             kinds = {"control" if lane["kind"] == "control" else "data" for lane in hit["lanes"]}
-            if not hit["path"] or not kinds:
+            if not hit["path"] or not kinds or not hit["complete"]:
                 issues.append("unverified")
             elif (
                 hit["role"] != role

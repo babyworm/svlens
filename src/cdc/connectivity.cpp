@@ -585,6 +585,45 @@ bool shiftInputs(const slang::ast::BinaryExpression& op, BitRange want, const au
     return true;
 }
 
+// Both replication forms store one group. A fanin query needs each
+// selected input only once. A route also needs its output position.
+bool projectCopies(const slang::ast::Expression& expr, BitRange want, bool routes, const auto& visit) {
+    using namespace slang::ast;
+    auto group = positionalOperands(expr);
+    const Expression* single = nullptr;
+    if (const auto* repeat = expr.as_if<ReplicationExpression>()) {
+        single = &repeat->concat();
+        group = {&single, 1};
+    }
+    const auto total = widthOf(expr);
+    int64_t width = 0;
+    for (const auto* part : group) {
+        const auto bits = part ? widthOf(*part) : 0;
+        if (bits <= 0 || bits > total - width)
+            return false;
+        width += bits;
+    }
+    if (!width || total == kAllBits || total % width)
+        return false;
+    if (width == 1 && want.hi - want.lo > 1) {
+        visit(*group.front(), BitRange{0, 1}, true);
+        return true;
+    }
+    // A shorter selection can straddle two copies.
+    if (!routes && want.hi - want.lo >= width)
+        want = {0, width};
+    if ((want.hi - 1) / width - want.lo / width >= kMaxIndexedRows)
+        return false;
+    for (auto base = want.lo / width * width; base < want.hi; base += width) {
+        auto offset = base + width;
+        for (const auto* part : group) {
+            offset -= widthOf(*part);
+            visit(*part, shifted(want, -offset), false);
+        }
+    }
+    return true;
+}
+
 // The signals feeding bits `want` of `expr`'s value. Selects, packed struct
 // members, concatenations, replications and conversions pass bits on
 // unchanged. A packed mux preserves lane positions but still adds logic.
@@ -621,7 +660,6 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
         break;
     case EK::SimpleAssignmentPattern:
     case EK::StructuredAssignmentPattern:
-    case EK::ReplicatedAssignmentPattern:
     case EK::Concatenation: {
         const auto operands = svlens::inDeclarationOrder(expr, positionalOperands(expr));
         if (std::any_of(operands.begin(), operands.end(),
@@ -693,23 +731,12 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
         logic = true;
         return;
     }
-    case EK::Replication: {
-        const auto& unit = expr.as<slang::ast::ReplicationExpression>().concat();
-        const auto width = widthOf(unit);
-        if (width <= 0 || width == kAllBits)
-            break;
-        // A contiguous selection touches at most two partial copies.
-        const auto length = want.hi - want.lo;
-        if (length >= width)
-            feedingBits(unit, {}, reads, logic);
-        else {
-            const auto start = want.lo % width;
-            feedingBits(unit, {start, start + length}, reads, logic);
-            if (start + length > width)
-                feedingBits(unit, {0, start + length - width}, reads, logic);
-        }
-        return;
-    }
+    case EK::ReplicatedAssignmentPattern:
+    case EK::Replication:
+        if (projectCopies(expr, want, false,
+                          [&](const auto& part, BitRange input, bool) { feedingBits(part, input, reads, logic); }))
+            return;
+        break;
     case EK::Conversion: {
         const auto& operand = expr.as<slang::ast::ConversionExpression>().operand();
         const auto width = widthOf(operand);
@@ -1652,7 +1679,6 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
     }
     case EK::SimpleAssignmentPattern:
     case EK::StructuredAssignmentPattern:
-    case EK::ReplicatedAssignmentPattern:
     case EK::Concatenation: {
         const auto operands = svlens::inDeclarationOrder(expr, positionalOperands(expr));
         if (std::any_of(operands.begin(), operands.end(),
@@ -1679,25 +1705,18 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         }
         return;
     }
-    case EK::Replication: {
-        const auto& value = expr.as<ReplicationExpression>().concat();
-        const auto width = widthOf(value);
-        // Every selected output bit reads the same scalar. A single
-        // one-to-many dependency preserves that relationship even when
-        // nested replications would exhaust the per-net route budget.
-        if (width == 1 && want.hi - want.lo > 1) {
-            via.broadcast = via.positional && !via.control && !via.logic;
-            via.positional = false;
-            routeReads(value, {0, 1}, via, push);
+    case EK::ReplicatedAssignmentPattern:
+    case EK::Replication:
+        if (projectCopies(expr, want, true, [&](const auto& part, BitRange input, bool broadcast) {
+                auto copy = via;
+                if (broadcast) {
+                    copy.broadcast = via.positional && !via.control && !via.logic;
+                    copy.positional = false;
+                }
+                routeReads(part, input, copy, push);
+            }))
             return;
-        }
-        if (width > 0 && width != kAllBits && want.hi / width - want.lo / width <= kMaxIndexedRows) {
-            for (auto offset = want.lo / width * width; offset < want.hi; offset += width)
-                routeReads(value, shifted(want, -offset), via, push);
-            return;
-        }
         break;
-    }
     default:
         break;
     }

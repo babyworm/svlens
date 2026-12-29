@@ -24,6 +24,7 @@ from enable.check_labels import designs as enabled_stages
 from mux.check_mux import cases as mux_cases
 from pages.check_pages import cases as page_cases
 from pages.check_pages import writes as page_writes
+from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
 from tasks.rewrite.check_labels import cases as task_updates
 from tasks.rewrite.limits import cases as task_limits
@@ -168,6 +169,38 @@ endmodule""")
     def test_restricted_command_loops_use_only_live_slots(self):
         for name, rtl, labels in window_cases():
             self.check_projection(name, rtl, labels, "top.q")
+
+    def test_each_pattern_copy_preserves_the_producer_at_the_selected_lane(self):
+        for name, offset, rtl, labels in repeated_cases():
+            inputs = {f"tx.{p}": "data" if labels[offset] == p else "absent" for p in "ab"}
+            self.check_projection(f"{name}[{offset}]", rtl, inputs, "top.rx.q")
+
+    def test_repeated_groups_keep_both_producers_beyond_the_projection_limit(self):
+        for copies in (4, 256, 257):
+            rtl = f"""module top(input logic src_clk, dst_clk, x, y, output logic [{2*copies-1}:0] q);
+                logic a, b;
+                always_ff @(posedge src_clk) begin a <= x; b <= y; end
+                wire [{2*copies-1}:0] data = '{{{copies}{{a,b}}}};
+                always_ff @(posedge dst_clk) q <= data;
+            endmodule"""
+            with self.subTest(copies=copies):
+                rows, net = self.run_case(rtl)
+                self.assertCountEqual([(r["source"], r["category"]) for r in rows],
+                                      [("top.a", "VIOLATION"), ("top.b", "VIOLATION")])
+                self.assertEqual(len(net["edges"]), 2)
+                for (a, b, flags, *steps), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    self.assertEqual(net["nodes"][b]["name"], "top.q")
+                    self.assertTrue(steps)
+                    self.assertEqual(flags & 16, 0)
+                    bits = net["bit_maps"][ref]
+                    if copies > 256:
+                        self.assertEqual(bits["primary"]["kind"], "dependency")
+                        self.assertEqual(bits["primary"]["dest"], [0, 2 * copies])
+                    else:
+                        self.assertEqual(bits["count"], copies)
+                        low = int(net["nodes"][a]["name"] == "top.a")
+                        self.assertEqual(bits["primary"]["dest"], [low, low + 1])
+                        self.assertEqual(bits["alternate"]["dest"], [low + 2, low + 3])
 
     def test_each_pad_can_capture_every_peripheral_but_only_its_own_controls(self):
         for name, rtl, labels in retention_cases():

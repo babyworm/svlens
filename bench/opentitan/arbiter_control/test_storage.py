@@ -52,6 +52,18 @@ class StorageScore(unittest.TestCase):
         row["rationale"] = row["rationale"].replace("[211:107]", "[210:107]")
         self.assertEqual(score(report, graph)["missing"], [(24, 0, 211), (24, 1, 211)])
 
+    def test_same_width_range_requires_independent_pin_coverage(self):
+        report, graph = fixture()
+        row = report["crossings"][0]
+        row["rationale"] = row["rationale"].replace(
+            "[1:0] -> [211:107] control",
+            "[1:0] -> [209:107] control [0] -> [211:210] control [1:0] -> [211:210] control [1] -> [211:210] control")
+        graph["bit_maps"][0]["count"] = 5
+        self.assertEqual(score(report, graph)["tp"], 5460)
+        row["rationale"] = row["rationale"].replace("[1] -> [211:210]", "[1] -> [211]")
+        with self.assertRaisesRegex(ValueError, "aligned"):
+            score(report, graph)
+
     def test_reject_incomplete_or_inconsistent_evidence(self):
         for change in ("count", "missing", "duplicate", "mixed", "partial", "limit", "example", "bounds", "reset",
                        "ambiguous"):

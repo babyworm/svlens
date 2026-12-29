@@ -1,0 +1,23 @@
+# Dynamic storage writes
+
+An indexed write can select either word while individual input bits still reach only their own lanes. Each of the 16 designs in [write_cases.py](write_cases.py) writes one four-bit word in an eight-bit register or memory. Four layouts cover packed and unpacked declarations in ascending and descending order. The words combine a constant at either end, a selected payload or a mux that reuses one data bit.
+
+## Replay
+
+Run from this directory with Python 3.10 or later, Icarus Verilog (`iverilog` and `vvp`) and Yosys with Slang on PATH. The checker needs no svlens executable.
+
+```sh
+python3 -B check_writes.py
+```
+
+`cases()` yields `(name, rtl, pins)`. Each source in `pins` maps to a set of `(source_offset, flat_offset, role)` triples. Offsets start at the least significant bit of the packed value. The rightmost declared word occupies offsets 0 through 3. The flat assignment specifies the order explicitly for unpacked arrays. A missing offset pair denotes an absent dependency. An empty set keeps the unused source in the evaluation.
+
+The six source bits are `d[2:0]`, `idx`, `en` and `sel`. Across 768 source-to-storage pairs, 104 are data paths, 288 are control paths and 376 are absent. The checker also repeats every design with `separate_sources(rtl)`, which splits the three data FFs into scalar declarations. It compares the complete results and counts each logical design once.
+
+## Evidence
+
+Icarus clocks each launch combination into the actual FFs. The testbench deposits each possible prior value into the unreset storage, checks the value at `flat`, then samples the next rising-edge update after nonblocking assignments settle. Toggling one launch bit while holding all other bits and the prior word fixed establishes binary influence. There are 64 × 256 snapshots per implementation, or 524,288 captures overall.
+
+Yosys maps the original RTL to single-bit gates. The checker walks each storage D pin back to the launch Q pins. A path through a mux select has role `control`. Operand paths have role `data`. The checker evaluates the gates on all snapshots, compares each D bit with Icarus and rejects any discrepancy between structural support, functional influence and the supplied labels.
+
+**The prior storage value matters.** For `packed_low`, a selected write clears bit 0. With that bit initially one, toggling the enable chooses between holding one and writing zero. A zero-only initial state hides 48 real control dependencies across the suite. An all-ones initial state hides 16. These results describe one binary update. They make no assumptions about reset reachability, physical timing or CDC safety.

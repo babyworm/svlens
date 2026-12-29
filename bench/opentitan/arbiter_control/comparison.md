@@ -17,6 +17,8 @@ The CLI prints JSON. `extra` and `missing` list each pin as `[socket, mask bit, 
 
 The single-clock cut uses `cdc --extended-checks --format all`. Every mask bit has one asynchronous reset. The storage FFs have none. For this specific boundary, [reset analysis](../../../src/cdc/reset_rules.cpp) prints every control interval in one `Rdc_crossing` rationale per socket. The HTML graph supplies the route count, role and examples. The checker requires agreement, rejects partial evidence and merges overlapping intervals before counting. The rationale is human-readable text, so a format change can invalidate the comparison.
 
-The checker also rejects equal multi-bit source and destination widths because the control text alone cannot distinguish aligned lanes from all-to-all dependencies.
+The text cannot distinguish aligned lanes from all-to-all dependencies
+for equal multi-bit widths. The checker skips those ranges and refuses to
+score if any possible pin lacks independent coverage from another range.
 
 A route from both mask bits to the full 212-bit register adds four spare pairs per socket. Across 13 sockets this gives 5,460 TP, 52 FP, 0 FN and 0 TN. Excluding both spare offsets while preserving the payload gives 5,460 TP, 0 FP, 0 FN and 52 TN. These are local control-pin counts. Reset warning validity and whole-chip CDC accuracy require separate evaluation.

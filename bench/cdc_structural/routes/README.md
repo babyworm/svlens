@@ -228,3 +228,10 @@ constant padding. The sign bit alone feeds the high selections. A single
 selected copy is aligned and a three-bit selection is a broadcast. The
 low bit always feeds a separate receiver. The script checks D and clock
 pins before optimization independently of the svlens graph.
+
+## Addressed writes
+
+The [two-word storage set](storage/README.md) checks 768 possible pin
+pairs across 16 layouts and expressions. The independent capture and
+synthesis checks include the previous storage value. Constant padding
+has no data source, but the address and enable can still change it.

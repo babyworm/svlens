@@ -34,8 +34,6 @@ def intervals(row, mapping):
         lo, hi, start, end = int(b or a), int(a) + 1, int(d or c), int(c) + 1
         if not (0 <= lo < hi <= 2 and 0 <= start < end <= 212):
             raise ValueError("Control range exceeds the declared FF width")
-        if hi - lo == end - start > 1:
-            raise ValueError("Control text cannot distinguish aligned and all-to-all lanes")
         routes.add((lo, hi, start, end))
     examples = [mapping["primary"]]
     if "alternate" in mapping:
@@ -43,7 +41,16 @@ def intervals(row, mapping):
     for example in examples:
         if example["kind"] != "control" or (*example["source"], *example["dest"]) not in routes:
             raise ValueError("HTML example disagrees with the RDC ranges")
-    return routes
+    # Equal multi-bit widths admit both aligned and all-to-all readings.
+    # Accept them only when every possible pin is already present without them.
+    definite = set()
+    ambiguous = set()
+    for lo, hi, start, end in routes:
+        pins = ambiguous if hi - lo == end - start > 1 else definite
+        pins.update((i, j) for i in range(lo, hi) for j in range(start, end))
+    if ambiguous - definite:
+        raise ValueError("Control text cannot distinguish aligned and all-to-all lanes")
+    return definite
 
 
 def score(report, network) -> dict:
@@ -85,8 +92,7 @@ def score(report, network) -> dict:
         if key in seen or key not in maps:
             raise ValueError(f"Duplicate or unmatched RDC row for {key}")
         seen.add(key)
-        for lo, hi, start, end in intervals(row, maps[key]):
-            actual.update((pairs[key], i, j) for i in range(lo, hi) for j in range(start, end))
+        actual.update((pairs[key], i, j) for i, j in intervals(row, maps[key]))
     if seen != pairs.keys():
         raise ValueError(f"Missing RDC evidence for {pairs.keys() - seen}")
     return {"sockets": len(pairs), "pins": len(pins), "tp": len(actual & expected), "tn": len(pins.keys() - expected - actual),

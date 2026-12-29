@@ -3634,7 +3634,12 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     const auto width = std::max(dest->bitSpan(), 1);
     const auto written = target ? shifted(target->bits, -startOf(*dest, target->bits.lo)) : BitRange{};
     const bool fixed = target && target->exact && !target->stride && written.hi <= width;
-    const auto slice = fixed ? window.value_or(written) : BitRange{0, width};
+    // A variable address changes which word is written, not the bit
+    // order within that word. Resolve the RHS once in first-word space.
+    const bool byRow = target && target->exact && target->stride && assign.assignment && !assign.in_loop &&
+                       dest->parts.empty() && written.lo >= 0 &&
+                       written.hi + target->rowOffset(target->count - 1) <= width;
+    const auto slice = fixed || byRow ? window.value_or(written) : BitRange{0, width};
     Feed feed;
     // By an index that comes from a register or a port, or by the counter of a loop that writes the
     // same bits in each pass. `y[i] <= s[i]` picks nothing.
@@ -3674,16 +3679,17 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         const int64_t offset = assign.target == shift->tail ? widthOf(*shift->pipe) : 0;
         routeReads(assign.assignment->right(), shifted(slice, offset), {slice, true}, push);
     } else {
-        const auto taken = fixed ? storedBits(assign, written) : std::nullopt;
+        const auto taken = fixed || byRow ? storedBits(assign, written) : std::nullopt;
         const bool whole = !window;
         const auto want = whole ? taken.value_or(BitRange{}) : shifted(slice, -written.lo);
         routeReads(*assign.value, want, {slice, taken.has_value()}, push);
         // Give each group of independent destination bits the same budget
         // as literal slice writes. Retain complete slices when another
         // bit still needs sampling. The same memo and walk budget apply.
-        if (whole && taken && feed.incomplete.issues == TraceGap::origins && assign.guards.empty() && locals.empty() &&
-            written.hi - written.lo > 1 && written.hi - written.lo <= (1 << HierarchyWalk::maxSplitDepth) &&
-            taken->lo == 0 && taken->hi == widthOf(*assign.value) && isWholeSignal(*assign.value)) {
+        if (fixed && whole && taken && feed.incomplete.issues == TraceGap::origins && assign.guards.empty() &&
+            locals.empty() && written.hi - written.lo > 1 &&
+            written.hi - written.lo <= (1 << HierarchyWalk::maxSplitDepth) && taken->lo == 0 &&
+            taken->hi == widthOf(*assign.value) && isWholeSignal(*assign.value)) {
             if (const auto read = signalBits(*assign.value);
                 read && read->bits == *taken && !read->uncertainSelection()) {
                 std::vector<BitRange> parts;
@@ -3736,8 +3742,8 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
                 dest->input_logic_sources.push_back(
                     portSlice(g_extended->ports.at(o.port), o.port->getType(), o.source));
     }
-    if (g_extended->summary && dest->nonblocking_copy && !dest->storage_depth && assign.value && !feed.incomplete &&
-        !feed.logic && feed.origins.size() == 1) {
+    if (g_extended->summary && !byRow && dest->nonblocking_copy && !dest->storage_depth && assign.value &&
+        !feed.incomplete && !feed.logic && feed.origins.size() == 1) {
         const auto& origin = feed.origins.front();
         const bool copy = isWholeSignal(*assign.value);
         const bool select = assign.value->unwrapImplicitConversions().kind == slang::ast::ExpressionKind::ElementSelect;
@@ -3782,9 +3788,23 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     if (feed.mayOmitSources())
         g_extended->missing_sources.insert(dest);
     coalesce(feed, g_extended->paths);
+    auto eachWrite = [&](BitRange bits, bool aligned, auto&& emit) {
+        if (!byRow || bits.empty()) {
+            emit(bits);
+            return;
+        }
+        // An enable or address covers contiguous words in one interval.
+        // Aligned lanes and fields separated by spare pins need distinct rows.
+        if (!aligned && target->offsets.empty() && bits.hi - bits.lo == target->stride) {
+            emit(BitRange{bits.lo, bits.hi + target->rowOffset(target->count - 1)});
+            return;
+        }
+        for (int64_t i = 0; i < target->count; ++i)
+            emit(shifted(bits, target->rowOffset(i)));
+    };
     for (const auto& range : feed.undriven)
         if (const auto bits = intersect(range, slice); !bits.empty())
-            dest->outside_data.emplace_back(int(bits.lo), int(bits.hi));
+            eachWrite(bits, false, [&](BitRange dst) { dest->outside_data.emplace_back(int(dst.lo), int(dst.hi)); });
     for (const auto& origin : feed.origins) {
         if (origin.inactive) {
             if (const auto it = incoming.find(origin.ff); it != incoming.end())
@@ -3798,15 +3818,21 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         }
         auto src = intersect(origin.source, {0, std::max(1, origin.ff->bitSpan())});
         auto dst = intersect(origin.output, slice);
-        BitRoute route{int(src.lo),     int(src.hi),    int(dst.lo),
-                       int(dst.hi),     origin.control, origin.positional && src.hi - src.lo == dst.hi - dst.lo,
-                       origin.broadcast};
+        auto routes = [&](auto&& record) {
+            const bool aligned = origin.positional && src.hi - src.lo == dst.hi - dst.lo;
+            eachWrite(dst, aligned, [&](BitRange out) {
+                record(BitRoute{int(src.lo), int(src.hi), int(out.lo), int(out.hi), origin.control, aligned,
+                                origin.broadcast});
+            });
+        };
         if (origin.ff == dest) {
-            route.positional &= !origin.logic; // a mux only holds the value
             if (origin.control)
                 addOtherRead(*dest, origin.source);
-            if (known.emplace(dest, dest, route).second)
-                (origin.control ? dest->own_controls : dest->own_routes).push_back(route);
+            routes([&](BitRoute route) {
+                route.positional &= !origin.logic; // a mux only holds the value
+                if (known.emplace(dest, dest, route).second)
+                    (origin.control ? dest->own_controls : dest->own_routes).push_back(route);
+            });
             continue;
         }
         const auto it = incoming.find(origin.ff);
@@ -3827,10 +3853,12 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             g_extended->unmapped.insert(it->second);
             continue;
         }
-        if (auto* paths = g_extended->paths)
-            paths->record(edge.display_path, origin.path, origin.fork, route);
-        if (known.emplace(origin.ff, dest, route).second)
-            edge.bit_routes.push_back(route);
+        routes([&](BitRoute route) {
+            if (auto* paths = g_extended->paths)
+                paths->record(edge.display_path, origin.path, origin.fork, route);
+            if (known.emplace(origin.ff, dest, route).second)
+                edge.bit_routes.push_back(route);
+        });
     }
 }
 

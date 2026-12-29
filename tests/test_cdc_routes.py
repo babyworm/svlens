@@ -2,6 +2,7 @@
 
 import csv
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,8 @@ from parity.check_parity import cases as parity_cases
 from parity.check_parity import pressure as parity_pressure
 from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
+from storage.write_cases import cases as word_writes
+from storage.write_cases import separate_sources
 from syndrome.check_syndrome import cases as syndrome_cases
 from syndrome.check_syndrome import pressure as syndrome_pressure
 from tasks.bounded.check_labels import cases as bounded_tasks
@@ -60,6 +63,33 @@ class RouteEvidence(unittest.TestCase):
         tag = '<script id="network-data" type="application/json">'
         net = json.loads(html.split(tag, 1)[1].split("</script>", 1)[0])
         return report["crossings"], net
+
+    def test_dynamic_write_keeps_the_word_layout_at_every_possible_address(self):
+        for name, rtl, pins in word_writes():
+            with self.subTest(name=name):
+                rows, net = self.run_case(separate_sources(rtl), "--extended-checks")
+                actual = {source: set() for source in pins}
+                counts = {}
+                for row in rows:
+                    if row["rule"] != "Rdc_crossing":
+                        continue
+                    self.assertEqual(row["dest"], "top.mem")
+                    source = row["source"].removeprefix("top.")
+                    self.assertNotIn(source, counts)
+                    key, i = ("d", int(source[1])) if source.startswith("d") else (source, 0)
+                    ranges = row["rationale"].split(" path with asynchronous resets ")[0]
+                    intervals = list(re.finditer(r" \[0\] -> \[(\d+)(?::(\d+))?\] (data|control)", ranges))
+                    self.assertEqual("Same-clock" + "".join(m[0] for m in intervals), ranges)
+                    counts[source] = len(intervals)
+                    for m in intervals:
+                        actual[key].update((i, j, m[3]) for j in range(int(m[2] or m[1]), int(m[1]) + 1))
+                self.assertEqual(actual, pins)
+                for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    self.assertFalse(flags & 64)
+                    self.assertEqual(net["nodes"][b]["name"], "top.mem")
+                    key = net["nodes"][a]["name"].removeprefix("top.")
+                    self.assertEqual(net["bit_maps"][ref]["count"], counts.pop(key))
+                self.assertFalse(counts)
 
     def test_selected_extension_is_a_copy_or_a_replication_of_the_sign_bit(self):
         for key, rtl, signed in extensions():

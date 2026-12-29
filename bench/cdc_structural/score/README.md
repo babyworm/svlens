@@ -170,6 +170,10 @@ python3 -B "$d/tasks/bindings/predecessors/check_labels.py" --sat
   across eleven tasks. These include the caller assignment that a later
   task overwrites. Three independent controls check reversed statement
   order, a conditional overwrite and swapped launch signals.
+* [Task references](../tasks/bindings/references/README.md) add 72 pairs
+  across 18 circuits including six alias and input-copy controls. Original
+  binary captures come from Verilator. Inline controls supply independent
+  pin roles and SAT checks.
 * [Ordered task writes](../tasks/priority/README.md) check the final
   value of each receiver and independently vary data and guards for
   role labels. An earlier nonblocking assignment can affect a snapshot

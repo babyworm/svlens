@@ -44,6 +44,10 @@ def roles(top, dest):
             if ff(src, "src_clk")["D"] != [bit(src + "_i")]:
                 raise ValueError(f"Wrong launch wiring for {src}")
             launches[bit(src)] = src
+    if bit(dest) in ("0", "1"):
+        # opt can remove an FF with constant D. The netlist replay still
+        # verifies the value and the original pin labels must both be absent.
+        return {"p": "absent", "t": "absent"}
     receiver = ff(dest, "dst_clk")
     stack = [(receiver["D"][0], False)] + [(v, True) for v in receiver.get("SRST", [])]
     paths = {"p": set(), "t": set()}

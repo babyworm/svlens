@@ -1,0 +1,13 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+references,constant,p_i,data,absent,t_i,absent,data
+references,mutable,p_i,data,absent,t_i,absent,data
+references,swapped,t_i,absent,data,p_i,data,absent
+references,two_names,t_i,absent,data,t_i,absent,data
+references,discard,t_i,absent,data,t_i,absent,data
+references,logic,p_i ^ t_i,data,data,~p_i,data,absent
+references,select,t_i ? p_i : 1'b0,data,control,t_i,absent,data
+references,copy_first,p_i,data,absent,1'b0,absent,absent
+references,forward,t_i,absent,data,p_i,data,absent
+references,local,p_i,data,absent,t_i,absent,data
+references,function,~p_i,data,absent,t_i,absent,data
+references,function_arg,~t_i,absent,data,p_i,data,absent

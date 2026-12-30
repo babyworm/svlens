@@ -268,14 +268,16 @@ def _unproven_hold(hold: dict) -> str:
             if blocker == "driver_input":
                 return subject + "Establish the input value at each parent edge."
             if blocker == "related_parent":
-                return subject + ("The parent cannot advance independently of the opposite clock. "
+                return subject + ("The parent cannot advance independently of another participating clock. "
                                   "Check SGDC domains and phase before replaying.")
-            if blocker in ("parent_depth", "stationary_driver"):
+            if blocker in ("parent_depth", "stationary_driver", "control_reasserted"):
                 step, count = replay.get("failed_step"), replay.get("parent_edges")
                 if step is not None and count is not None:
                     subject += f"Replay stopped at candidate step {step} after {count} parent edges. "
                 if blocker == "parent_depth":
                     return subject + "Increase --data-hold-depth to allow more parent edges."
+                if blocker == "control_reasserted":
+                    return subject + "The internal control asserted again. Check for an asynchronous reset during replay."
                 return subject + "The divider stopped changing. Check its reset, enable and next state."
             return subject + "Verify the reset and gate enables before replaying the candidate."
     return ("Data-hold is unproven. Inspect search limits and startup conditions. "
@@ -293,8 +295,14 @@ def _divider_advice(divider: dict) -> str:
     total = sum(t["parent_edges"] for t in ticks)
     parent = f"{divider['parent_event']} {divider['parent_clock']}"
     generated = f"{divider['generated_event']} {divider['generated_clock']}"
+    local = ""
+    release = divider.get("release")
+    if (isinstance(release, dict) and release.get("register") and release.get("active") in (0, 1)
+            and type(release.get("parent_edge")) is int and 0 < release["parent_edge"] <= total):
+        local = (f"Local reset {release['register']}={release['active']} releases "
+                 f"after parent edge {release['parent_edge']}. ")
     return (f"Start with {divider['reset']}={divider['reset_active']}, then release reset. "
-            f"Replay {total} parent edge{'s' if total != 1 else ''} ({parent}) to reproduce {generated}. "
+            f"{local}Replay {total} parent edge{'s' if total != 1 else ''} ({parent}) to reproduce {generated}. "
             "The parent may pause between steps. Verify fixed clock timing separately.")
 
 

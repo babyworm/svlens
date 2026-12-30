@@ -560,10 +560,31 @@ class AgentReviewTests(unittest.TestCase):
             change, = self.compare()["changes"]
             self.assertEqual(change["after"]["hold_check"]["divider_replay"][key], value)
 
+    def test_divider_replay_identifies_the_last_local_reset_edge(self):
+        release = {"register": "top.sync2", "active": 0, "parent_edge": 2}
+        replay = {"generated_clock": "top.div", "generated_event": "posedge", "release": release,
+                  "parent_clock": "top.p", "parent_event": "posedge", "reset": "top.rst_n", "reset_active": 0,
+                  "ticks": [{"step": 2, "parent_edges": 3}]}
+        held = {"status": "violated", "divider_replay": replay, "trace": ["change", "capture"]}
+        row = dict(self.row, hold_check=held)
+        self.write([row], [])
+        finding, = self.run_agent("--finding", self.row["id"])["findings"]
+        alert, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+        for text in (finding["review"], alert["message"]["text"]):
+            self.assertIn("top.sync2=0", text)
+            self.assertIn("after parent edge 2", text)
+            self.assertIn("3 parent edges", text)
+        self.baseline([row])
+        release["parent_edge"] = 1
+        self.write([row], [])
+        change, = self.compare()["changes"]
+        self.assertEqual(change["before"]["hold_check"]["divider_replay"]["release"]["parent_edge"], 2)
+
     def test_divider_replay_disambiguates_a_depth_stop_and_a_clock_constraint(self):
         replay = {"kind": "internal_clock", "driver_register": "top.div", "driver_clock": "top.io_clk",
                   "driver_event": "negedge", "candidate_rounds": 4}
         for blocker, message in (("related_parent", "SGDC"), ("parent_depth", "--data-hold-depth"),
+                                 ("control_reasserted", "asserted again"),
                                  ("stationary_driver", "stopped changing")):
             stop: dict = dict(replay, blocker=blocker)
             if blocker != "related_parent":

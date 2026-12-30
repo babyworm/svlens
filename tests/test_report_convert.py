@@ -587,6 +587,36 @@ class AgentReviewTests(unittest.TestCase):
             change, = self.compare()["changes"]
             self.assertEqual(change["before"]["hold_check"]["clock_replay"]["blocker"], blocker)
 
+    def test_clock_replay_suggests_the_missing_control_and_tracks_only_real_dependency_changes(self):
+        dependencies = [
+            {"role": "other_clock", "signal": "top.aon", "event": "negedge"},
+            {"role": "async_control", "signal": "top.release", "register": "top.release",
+             "event": "posedge", "clock": "top.raw"},
+            {"role": "next_state", "signal": "top.cfg[0]", "register": "top.cfg"},
+        ]
+        stop = {"kind": "internal_clock", "driver_register": "top.div", "driver_inputs": dependencies,
+                "blocker": "additional_clocks", "driver_inputs_incomplete": True}
+        row = dict(self.row, hold_check={"status": "unproven", "clock_replay": stop, "trace": []})
+        self.write([row], [])
+        finding, = self.run_agent("--finding", self.row["id"])["findings"]
+        alert, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+        for text in (finding["review"], alert["message"]["text"]):
+            for hint in ("negedge top.aon", "top.release", "top.cfg[0]", "partial"):
+                self.assertIn(hint, text)
+            self.assertNotIn("--data-hold-depth", text)
+        self.baseline([row])
+        dependencies.reverse()
+        self.write([row], [])
+        self.assertFalse(self.compare()["changes"])
+        dependencies[0]["signal"] = "top.cfg[1]"
+        self.write([row], [])
+        change, = self.compare()["changes"]
+        self.assertIn("top.cfg[1]", json.dumps(change["after"]))
+        dependencies[0]["signal"] = "top.cfg[0]"
+        del stop["driver_inputs_incomplete"]
+        self.write([row], [])
+        self.assertEqual(len(self.compare()["changes"]), 1)
+
     def test_unreplayed_clock_is_not_a_request_for_more_search_steps(self):
         replay = {"kind": "internal_clock", "clock": "top.gclk", "register": "top.sample",
                   "driver_register": "top.div", "driver_clock": "top.io_clk", "driver_event": "negedge",

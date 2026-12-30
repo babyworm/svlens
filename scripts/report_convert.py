@@ -224,6 +224,27 @@ def _hold_proof_kind(hold: dict) -> str:
     return next((key for key in _HOLD_SCOPE_REVIEW if hold.get(key)), "")
 
 
+def _clock_inputs(replay: dict) -> str:
+    pins = replay.get("driver_inputs")
+    labels = (("other_clock", "Additional clock"), ("parent_clock", "Parent clock"),
+              ("async_control", "Asynchronous control"), ("gate", "Gate"),
+              ("next_state", "Next-state input"))
+    notes = []
+    for role, label in labels:
+        if not isinstance(pins, list):
+            break
+        names = []
+        for pin in pins:
+            if isinstance(pin, dict) and pin.get("role") == role and pin.get("signal"):
+                event = pin.get("event") if role.endswith("_clock") else ""
+                names.append((f"{event} " if event else "") + str(pin["signal"]))
+        if names:
+            notes.append(f"{label} {names[0]}" + (f" and {len(names)-1} more." if len(names) > 1 else "."))
+    if replay.get("driver_inputs_incomplete"):
+        notes.append("The driver input list is partial.")
+    return " ".join(notes)
+
+
 def _unproven_hold(hold: dict) -> str:
     replay = hold.get("clock_replay")
     if isinstance(replay, dict):
@@ -236,7 +257,16 @@ def _unproven_hold(hold: dict) -> str:
             origin = f" from {driver}" if driver else ""
             parent = f" on {event} {clock}" if driver and clock and event else ""
             subject = f"Data-hold is unproven. Check the generated clock{origin}{parent}. "
+            inputs = _clock_inputs(replay)
+            if inputs:
+                subject += inputs + " "
             blocker = replay.get("blocker")
+            if blocker == "additional_clocks":
+                return subject + "Replay all participating clocks together, including reset release."
+            if blocker == "internal_control":
+                return subject + "Establish the internal asynchronous control before replaying the divider."
+            if blocker == "driver_input":
+                return subject + "Establish the input value at each parent edge."
             if blocker == "related_parent":
                 return subject + ("The parent cannot advance independently of the opposite clock. "
                                   "Check SGDC domains and phase before replaying.")
@@ -1234,7 +1264,12 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
                 fields = ("kind", "register", "clock", "event", "edge", "driver_register", "driver_clock",
                           "driver_event", "folded_gates", "related_register", "related_clock", "related_event",
                           "related_edge", "blocker")
-                state[name]["clock_replay"] = {key: replay[key] for key in fields if key in replay}
+                clock = {key: replay[key] for key in fields if key in replay}
+                if isinstance(replay.get("driver_inputs"), list):
+                    clock["driver_inputs"] = sorted(replay["driver_inputs"], key=lambda p: json.dumps(p, sort_keys=True))
+                if replay.get("driver_inputs_incomplete"):
+                    clock["driver_inputs_incomplete"] = True
+                state[name]["clock_replay"] = clock
             divider = check.get("divider_replay")
             if isinstance(divider, dict):
                 state[name]["divider_replay"] = divider

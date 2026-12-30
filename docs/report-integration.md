@@ -108,6 +108,10 @@ changes to the clock source, event and replay blocker independently
 of the candidate round count. A `parent_depth` stop suggests a higher
 `--data-hold-depth`. For `stationary_driver`, inspect the divider logic.
 For `related_parent`, check the opposite clock's SGDC timing.
+Read `driver_inputs` for clock roots, asynchronous controls and inputs
+to the driver. Follow each `register` upstream before changing RTL.
+The review names the first signal per role. Inspect the full evidence
+for the rest and check `driver_inputs_incomplete` for missing entries.
 
 For a violation with `evidence.hold_check.divider_replay`, start the
 divider in the reported reset state and then release reset. Replay the

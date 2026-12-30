@@ -1137,19 +1137,24 @@ always_comb begin
 end
 ram u(clk_b, req, we, ADDR, data, MASK, y[0]);
 """
+        def sources(rows, dest):
+            return {r["source"].split(".")[-1] for r in rows
+                    if r["dest"] == "top.u." + dest and r["category"] == "VIOLATION"}
+
         for extended in (False, True):
-            for read_we, addr, mask, live in (("1'b0", "addr", "sel", set()),
-                                               ("1'b1", "addr", "sel", {"cmd", "rd"}),
-                                               ("1'b0", "addr", "rd", {"rd"}),
-                                               ("1'b0", "sel ? addr : rd", "sel", {"rd"})):
+            for read_we, addr, mask, live in (("1'b0", "addr", "sel", {"wr"}),
+                                               ("1'b1", "addr", "sel", {"wr", "cmd", "rd"}),
+                                               ("1'b0", "addr", "rd", {"wr", "rd"}),
+                                               # The mask must be high on a write. Check both mux
+                                               # orders and an independent select that can be low.
+                                               ("1'b0", "sel ? addr : rd", "sel", {"wr"}),
+                                               ("1'b0", "d[0] ? addr : rd", "sel", {"wr", "rd"}),
+                                               ("1'b0", "sel ? rd : addr", "sel", {"rd"})):
                 with self.subTest(extended=extended, read_we=read_we, addr=addr, mask=mask):
                     rows = self.report(body.replace("ADDR", addr).replace("MASK", mask),
                                        extra=ram.replace("READ_WE", read_we), extended=extended)["crossings"]
-                    def sources(dest):
-                        return {r["source"].split(".")[-1] for r in rows
-                                if r["dest"] == "top.u." + dest and r["category"] == "VIOLATION"}
-                    self.assertEqual(sources("mem"), {"mode", "wr"} | live)
-                    self.assertIn("rd", sources("q"))
+                    self.assertEqual(sources(rows, "mem"), {"mode"} | live)
+                    self.assertIn("rd", sources(rows, "q"))
 
     def test_memory_write_follows_packed_grant(self):
         body = """

@@ -5,6 +5,10 @@ assert `u_rstmgr_aon.u_cpu_info.dump_capture_i` in this local model.
 All four CPU dump sources share this control. Closing it makes transfers
 unreachable. That result supplies **no successful data-hold test**.
 
+The [terminal-edge experiment](terminal/README.md) checks the slot
+after a capture. A dump can reset the CPU on that edge while the
+independently reset slot still stores the pre-edge word.
+
 | Profile | MAIN enable after reset | NDM request | First possible capture step |
 | --- | --- | --- | --- |
 | free | free | free | 14 |

@@ -3619,6 +3619,7 @@ public:
     }
 
     bool isRetry() const { return g_extended && &memo_ == &g_extended->selector_retry; }
+    const WriteConditions* conditions() const { return write_; }
     static constexpr int maxSplitDepth = 6;
 
     // Resolve crowded output muxes in slices. Feed storage stays in the
@@ -3904,7 +3905,7 @@ private:
         }
     }
 
-    bool tracing() const { return g_extended && (&memo_ == &g_extended->memo || isRetry()); }
+    bool tracing() const { return g_extended && (write_ || &memo_ == &g_extended->memo || isRetry()); }
 
     // Local lookups need no frame storage. Pending steps keep pointers across deque growth.
     std::deque<InstanceFrame>& frames() {
@@ -4321,7 +4322,8 @@ private:
 // A source must be blocked in every possible write. If any walk cannot
 // prove an exclusion, keep all dependencies.
 std::unordered_set<FFNode*> excludedWriteSources(const AssignInfo& assign, const std::vector<SignalBits>& reads,
-                                                 const std::unordered_map<std::string, FFNode*>& output_map) {
+                                                 const std::unordered_map<std::string, FFNode*>& output_map,
+                                                 std::optional<WriteConditions>& projection) {
     std::unordered_set<FFNode*> excluded;
     size_t alternatives = 1;
     for (size_t i = 0; i < alternatives; ++i) {
@@ -4334,6 +4336,12 @@ std::unordered_set<FFNode*> excludedWriteSources(const AssignInfo& assign, const
             continue;
         if (!conditions.needed(assign, reads))
             return {};
+        // A single selection of guards and grants can be applied directly
+        // during bit tracing. A packed FF can supply both mux arms.
+        if (alternatives == 1) {
+            projection.emplace(std::move(conditions));
+            return {};
+        }
         HierarchyWalk walk(output_map, g_extended->memo, *g_instance_facts, &conditions);
         auto blocked = walk.excludedSources(assign);
         if (excluded.empty())
@@ -4643,7 +4651,10 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
                 continue;
         }
         condition = guard;
-        routeReads(*guard, {}, {slice, false, true, "if"}, push);
+        const auto* selected = walk.conditions() ? walk.conditions()->simplify(*g_instance_frame, *guard) : nullptr;
+        routeReads(*guard, {}, {slice, false, true, "if", selected != nullptr}, push);
+        if (selected)
+            routeReads(*selected, {}, {slice, false, true, "if"}, push);
     }
     if (walk.isRetry() && feed.incomplete)
         return false;
@@ -5209,10 +5220,11 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
             dest->stored_inputs.insert(dest->stored_inputs.end(), value.data.begin(), value.data.end());
         appendReadNames(value.reads, value.data);
         std::unordered_set<FFNode*> excluded;
+        std::optional<WriteConditions> projection;
         if (g_extended && g_instance_frame && localValues.empty() && !assign.required.empty() && assign.value) {
             const auto target = signalBits(*assign.target);
             if (target && (!target->exact || target->stride))
-                excluded = excludedWriteSources(assign, value.reads, output_map);
+                excluded = excludedWriteSources(assign, value.reads, output_map, projection);
         }
         auto& sources = incoming[dest];
         const auto firstEdge = edges.size();
@@ -5247,7 +5259,11 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
             }
         }
         if (g_extended && g_instance_frame) {
-            HierarchyWalk walk(output_map, g_extended->memo, *g_instance_facts);
+            // A write-specific projection must never replace the same
+            // signal's unguarded dependencies at a different receiver.
+            WalkMemo local;
+            HierarchyWalk walk(output_map, projection ? local : g_extended->memo, *g_instance_facts,
+                               projection ? &*projection : nullptr);
             traceAssignment(assign, dest, sources, edges, output_map, localValues, known, walk, replaced, columns);
         }
     };

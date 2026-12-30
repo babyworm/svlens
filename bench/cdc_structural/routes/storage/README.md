@@ -170,13 +170,16 @@ in both index orders, directly and through one or two continuous drivers.
 A separate conservative test keeps the full word set for sequential,
 delayed, multiply driven and conditionally unrestricted addresses.
 
-Run `python3 -B check_port_writes.py` to verify 33 shared read/write
+Run `python3 -B check_port_writes.py` to verify 37 shared read/write
 port cases. The USB RAM shares the request and address paths across reads
 and writes. Here two one-bit storage cells model a smaller port. Icarus
 enumerates every binary assignment to seven launch bits and both prior
 storage bits for each circuit. A launch FF can affect a write if changing
 only that bit changes either stored value after the clock edge. This
-gives 125 live and 106 inactive pairs over 16,896 clock sequences.
+gives 145 live and 114 inactive FF pairs over 18,944 clock sequences.
+Repeat with all seven inputs packed in one FF and check each source bit
+against both storage bits. Check DATA and control separately. Twin RAMs
+use the same signals under independent enables in both instance orders.
 
 The controls include separate instances of the same module, disjunctive
 and conjunctive enables, a separate address selector and a read address
@@ -184,7 +187,7 @@ also used as data. An input that is irrelevant to one write may still be
 needed in another cone. These labels test write connectivity and leave
 data-hold timing and unknown values outside the experiment.
 
-A second set of 27 positive paths carries either address, data or request
+A second set of 27 positive paths per representation carries either address, data or request
 through a latch or delay. Change only one earlier read bit, close the
 latch, then write identical inputs. The final two storage bits must
 differ. The address mux also has a current use as a data operand. Caching
@@ -195,5 +198,5 @@ purely combinational paths.
 Add `--yosys` for 18 bounded SAT checks on nine synthesizable latch
 variants. They use `read_slang`, memory mapping, `clk2fflogic` and eleven
 time steps with zero initial state. Delays and incomplete `always_comb`
-blocks are simulation-only stress cases. The 27 positives have no
+blocks are simulation-only stress cases. The 54 positives have no
 labelled negatives and are scored separately.

@@ -88,12 +88,23 @@ def cases():
     port second(sel, rd, wa, ra, data, other, wr, r0, w0, addr, din);""")
     yield "two_producers", path, sibling, set(SIGNALS) - {"rd"}
 
-    # A combined request does not establish which term triggered it.
+    # A combined request does not establish which input triggered it.
     path, rtl = design("wires", "rd | write", "write ? wa : ra", "write ? data : other")
     yield "optional_write", path, rtl.replace("req, write, addr, din, q);",
                                               "req, write | sel, addr, din, q);"), set(SIGNALS)
     yield "joint_guard", path, rtl.replace("if (req)\n            if (we)",
                                            "if (req & we)"), COMMON
+
+    # Two receivers use the same mux under different write conditions.
+    # Either can reach the mux first during graph construction.
+    sink = "ram sink(b, req, write, addr, din, q);"
+    for reverse in (False, True):
+        for first in (False, True):
+            one = sink if first else sink.replace("din, q", "din, unused")
+            two = f"ram second(b, req, sel, addr, din, {'unused' if first else 'q'});"
+            pair = (two, one) if reverse else (one, two)
+            twins = rtl.replace(sink, "wire [1:0] unused;\n    " + "\n    ".join(pair))
+            yield f"twins_{reverse}_{first}", path if first else "second.mem", twins, COMMON if first else set(SIGNALS)
 
     path, rtl = design("wires", "rd | write", "write ? wa : ra", "write ? data : other")
     for name, value in (("addr", "write ? wa : ra"), ("din", "write ? data : other"),
@@ -110,6 +121,19 @@ def cases():
     always_comb for (int i=0; i<2; i++) lanes[i] = chosen;
     wire {name} = lanes[1];"""
         yield "loop_" + name, path, rtl.replace(f"wire {name} = {value};", loop), COMMON
+
+
+def pack(rtl):
+    start = rtl.index("    logic wr, rd,")
+    end = rtl.index("    end\n", start) + len("    end\n")
+    launch = "    logic [6:0] bundle;\n    always_ff @(posedge a) bundle <= v;\n"
+    launch += "".join(f"    wire {sig} = bundle[{i}];\n" for i, sig in enumerate(SIGNALS))
+    return rtl[:start] + launch + rtl[end:]
+
+
+def packed_cases():
+    for name, path, rtl, want in cases():
+        yield name, path, pack(rtl), want
 
 
 def prior_values():
@@ -223,19 +247,22 @@ if __name__ == "__main__":
     with TemporaryDirectory() as folder:
         witnesses = proofs = 0
         for label, target, circuit, src in prior_values():
-            result = simulate_prior(Path(folder), circuit, target, src)
-            assert result == ([1, 2] if src == "ra" else [0, 1]), (label, result)
-            witnesses += 1
+            for variant in (circuit, pack(circuit)):
+                result = simulate_prior(Path(folder), variant, target, src)
+                assert result == ([1, 2] if src == "ra" else [0, 1]), (label, result)
+                witnesses += 1
             if options.yosys and label.startswith(("latch_", "inferred_", "local_")):
                 prove_prior(Path(folder), circuit, src)
                 proofs += 2
         print(f"Confirmed {witnesses} previous-value dependencies with Icarus")
         if options.yosys:
             print(f"Checked {proofs} final values with Yosys SAT")
-        tp = tn = 0
-        for label, target, circuit, expected in cases():
-            actual = simulate(Path(folder), circuit, target)
-            assert actual == expected, (label, actual, expected)
-            tp += len(expected)
-            tn += len(SIGNALS) - len(expected)
-        print(f"{tp} live and {tn} inactive FF pairs from {512 * (tp + tn) // len(SIGNALS)} write cycles")
+        for group in (cases, packed_cases):
+            tp = tn = 0
+            for label, target, circuit, expected in group():
+                actual = simulate(Path(folder), circuit, target)
+                assert actual == expected, (label, actual, expected)
+                tp += len(expected)
+                tn += len(SIGNALS) - len(expected)
+            print(f"{group.__name__} verified {tp} live and {tn} inactive sources "
+                  f"from {512 * (tp + tn) // len(SIGNALS)} write cycles")

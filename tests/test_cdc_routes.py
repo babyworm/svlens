@@ -355,6 +355,38 @@ class RouteEvidence(unittest.TestCase):
                     self.assertIn(pair, [(net["nodes"][a]["name"], net["nodes"][b]["name"])
                                          for a, b, *_ in net["edges"]])
 
+    def test_shared_port_keeps_prior_values_in_the_packed_source(self):
+        for label, path, rtl, source in port_writes.prior_values():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(label=label, args=args):
+                    _, net = self.run_case(port_writes.pack(rtl), *args)
+                    ref, = [item for (a, b, *_), item in zip(net["edges"], net["edge_bits"])
+                            if net["nodes"][b]["name"] == "top." + path and net["nodes"][a]["name"] == "top.bundle"]
+                    self.assertGreaterEqual(ref, 0)
+                    pins = set(self.mapping_pins(net["bit_maps"][ref]))
+                    role = "data" if source == "other" else "control"
+                    for dst in range(2):
+                        self.assertIn((port_writes.SIGNALS.index(source), dst, role), pins)
+
+    def test_shared_port_filters_packed_inputs_per_pin_and_role(self):
+        for label, path, rtl, expected in port_writes.packed_cases():
+            data = {"data", "other"}
+            if label.endswith("_shared"):
+                data.add("ra")
+            pins = {(i, dst, "data" if signal in data else "control")
+                    for i, signal in enumerate(port_writes.SIGNALS) if signal in expected for dst in range(2)}
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(label=label, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    sink = "top." + path
+                    self.assertEqual([r["source"] for r in rows if r["rule"] == "Ac_cdc01" and r["dest"] == sink],
+                                     ["top.bundle"])
+                    (flags, ref), = [(f, item) for (a, b, f, *_), item in zip(net["edges"], net["edge_bits"])
+                                     if net["nodes"][b]["name"] == sink and net["nodes"][a]["name"] == "top.bundle"]
+                    self.assertFalse(flags & 64)
+                    self.assertGreaterEqual(ref, 0)
+                    self.assertSetEqual(set(self.mapping_pins(net["bit_maps"][ref])), pins)
+
     def test_shared_port_write_excludes_only_the_read_cone(self):
         for label, path, rtl, expected in port_writes.cases():
             for args in ((), ("--extended-checks",)):

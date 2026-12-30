@@ -53,12 +53,41 @@ def check_duplicates(out):
     return traces
 
 
+def check_original(out):
+    """Two RTL receivers disappear together when their XOR is optimized."""
+    top = "task_branch_outputs"
+    work = out / top
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "top.sv").write_bytes((LABELS.parents[7] / "tests/cdc/basic" / (top + ".sv")).read_bytes())
+    for name, read in (("native", "read_verilog -sv"), ("slang", f"read_slang --top {top}")):
+        plugin = ["-m", "slang"] if name == "slang" else []
+        steps = [f"{read} top.sv", f"hierarchy -top {top}", "proc", "check -assert", f"write_json {name}.json",
+                 "sat -seq 2 -prove ox[4] 0 -prove-skip 1 -verify", "opt", f"write_json {name}_opt.json"]
+        log = oracle.run(work, "yosys", "-Q", "-T", *plugin, "-p", "; ".join(steps))
+        (work / (name + ".log")).write_text(log)
+        module = json.loads((work / (name + ".json")).read_text())["modules"][top]
+        bits = {key: net["bits"] for key, net in module["netnames"].items()}
+        if bits["m_w"] == bits["q_modw"]:
+            raise ValueError(f"{name}: receivers already merged after proc")
+        for target, source, clock in (("a10", "d", "clk_a10"), ("m_w", "a10", "clk_b"), ("q_modw", "a10", "clk_b")):
+            driver, = (cell for cell in module["cells"].values()
+                       if cell["type"] == "$dff" and cell["connections"]["Q"] == bits[target])
+            pins = driver["connections"]
+            if (pins["D"] != bits[source] or pins["CLK"] != bits[clock]
+                    or int(driver["parameters"]["CLK_POLARITY"], 2) != 1):
+                raise ValueError(f"{name}: wrong driver for {target}")
+        after = json.loads((work / (name + "_opt.json")).read_text())["modules"][top]
+        if after["ports"]["ox"]["bits"][4] != "0":
+            raise ValueError(f"{name}: expected a constant XOR after opt")
+
+
 def verify(out):
     suite = list(cases())
     with LABELS.open(newline="") as stream:
         if list(csv.reader(stream)) != [list(oracle.FIELDS)] + [list(row) for case in suite for row in case.labels]:
             raise ValueError("labels.csv disagrees with mixed task labels")
-    counts = Counter()
+    check_original(out)
+    counts = Counter(original_ff_pins=6, original_xor_proofs=2)
     for case in suite:
         cwd = out / case.name
         cwd.mkdir(parents=True, exist_ok=True)

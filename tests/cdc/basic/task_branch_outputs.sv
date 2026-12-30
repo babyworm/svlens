@@ -19,7 +19,8 @@
 //   * arg:    if (en) x = y; ox = x; keeps the call's x on the else path:
 //             a9 -> s1_arg VIOLATION (the whole call: a9 mixed with e)
 //   * modw:   m_w = x; oy = m_w; through a module variable the task writes:
-//             a10 -> q_modw VIOLATION
+//             a10 -> m_w and a10 -> q_modw VIOLATION. Both feed ox[4].
+//             The two D pins are distinct before XOR simplification.
 //   * not:    ox = ~x; oy = y; with x = e, y = a11: ox reads e only, so no
 //             a11 -> q_not; s1_not takes a11 alone: INFO two_ff
 //   * width:  ox [3:0] = x (1 bit): w_width takes a12 alone, VIOLATION (no
@@ -31,7 +32,7 @@
 //   * notm:   ox = ~x; oy = m_a15; ox reads e alone (no m_a15 -> q_notm),
 //             s1_notm takes m_a15: INFO two_ff
 // Each source has its own clock, so no two crossings share a domain pair.
-// Expected: 15 crossings, 6 VIOLATION, 1 CAUTION and 8 INFO, exit 6.
+// Expected: 16 crossings, 7 VIOLATION, 1 CAUTION and 8 INFO, exit 7.
 
 module task_branch_outputs (
     input  logic       clk_a1, clk_a2, clk_a3, clk_a4, clk_a5, clk_a6, clk_a7, clk_a8,

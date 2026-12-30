@@ -45,6 +45,9 @@ from bench.cdc_structural.tasks.bindings.branch_effects.words import designs as 
 from bench.cdc_structural.tasks.bindings.branch_effects.words.copyout import (
     designs as copyout,
 )
+from bench.cdc_structural.tasks.bindings.branch_effects.words.mixed import (
+    designs as mixed,
+)
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -209,6 +212,20 @@ endmodule"""
                     rows, _ = analyze(BIN, text, ("--network-json",), graph=True)
                     row, = (r for r in rows if r["source"] == "top.src")
                     self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+
+    def test_task_module_write_and_copyout_have_separate_visible_fanout(self):
+        rtl = (Path(__file__).parent / "cdc/basic/task_branch_outputs.sv").read_text()
+        rtl = rtl.replace("module task_branch_outputs", "module top")
+        rows, net = analyze(BIN, rtl, ("--network-json",), graph=True)
+        targets = {"top.m_w", "top.q_modw"}
+        self.assertCountEqual([(r["dest"], r["category"]) for r in rows if r["source"] == "top.a10"],
+                              [(dst, "VIOLATION") for dst in targets])
+        self.assertEqual({dst for src, dst in observe(net) if src == "top.a10"}, targets)
+
+    def test_task_module_writes_take_effect_before_output_copyback(self):
+        for case in mixed.cases():
+            self.check_routes(case, {("top." + src, "top." + dst): role for dst, pins in case.pin_roles.items()
+                                     for src, role in pins.items() if role != "absent"})
 
     def test_task_copyout_keeps_caller_reads_distinct_from_previous_output_writes(self):
         self.check_word_sites("output", "output_seed", "inout")

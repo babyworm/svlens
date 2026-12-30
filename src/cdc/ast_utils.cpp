@@ -2631,6 +2631,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         const NamedValueExpression* actual;
     };
     std::vector<CopyOut> results;
+    std::unordered_set<const ValueSymbol*> copyTargets;
     std::vector<size_t> pending;
     for (size_t i = 0; !destination && i < args.size(); ++i) {
         // An actual is evaluated once, before the task. Never duplicate
@@ -2645,8 +2646,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             if (level || !actual || !actual->type->isSimpleBitVector() ||
                 !(instanceSignal(actual->symbol) || isBlockLocal(actual->symbol)) ||
                 !port->getType().isMatching(*actual->type) || actual->type->getBitWidth() > taskBudget().expressions ||
-                std::ranges::any_of(results,
-                                    [&](const auto& other) { return &other.actual->symbol == &actual->symbol; }))
+                !copyTargets.insert(&actual->symbol).second)
                 return nullptr;
             results.push_back({port, actual});
             continue;
@@ -3549,8 +3549,6 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         body = expand(expand, sub->getBody(), false);
         if (!body || (effects.empty() && results.empty()))
             return body;
-        if (!effects.empty() && !results.empty())
-            return nullptr;
         // Snapshot every result before writing any actual. A later formal
         // may still refer to the caller's pre-call value of an earlier one.
         for (const auto& [port, actual] : results) {
@@ -3566,6 +3564,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     // Bound expressions refer to the call-entry state. Commit all blocking
     // results together so first = exchange(first) can still read old first.
     for (const auto* lhs : effects) {
+        // Earlier reads already saw the body write. At return a formal
+        // copied to the same actual replaces only that write's final value.
+        if (copyTargets.contains(&lhs->symbol))
+            continue;
         left.push_back(const_cast<NamedValueExpression*>(lhs));
         right.push_back(locals.at(&lhs->symbol).value);
         width += lhs->type->getBitWidth();

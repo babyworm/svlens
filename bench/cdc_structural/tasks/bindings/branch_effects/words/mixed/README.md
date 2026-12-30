@@ -11,6 +11,21 @@ The CSV covers 14 circuits and 84 pairs from the three src_clk launch FFs
 this count. Every scored receiver has a distinct, nonconstant value over
 the eight binary inputs.
 
+## Original receiver check
+
+In [task_branch_outputs.sv](../../../../../../../tests/cdc/basic/task_branch_outputs.sv),
+`t_modw` writes `m_w` directly and copies the same data into `q_modw` at
+return. Both feed the XOR on `ox[4]`. The checker verifies both D and
+clock pins after `proc` on the unmodified file. Both D pins read `a10`
+and both sample on `clk_b`. Count two structural paths from one launch.
+
+A two-state SAT check proves that the XOR is zero after one shared
+capture from arbitrary initial FF values. Both tested readers reduce
+it to zero at `opt`. A nonzero RTL path count does not predict a
+post-synthesis defect. This digital check assumes equal samples and
+cannot establish analog behavior. These original pins are separate
+from the 84 labels.
+
 ## Capture rules
 
 * blocking seeds a and b with two assignments. chained does so through a

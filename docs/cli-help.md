@@ -574,6 +574,15 @@ that violates data-hold. A **proven** data-hold result applies to the
 modeled bits and assumptions. The structural check can still report an
 asynchronous crossing without a recognized synchronizer.
 
+For a shared RAM port, a **MUX true input** step can show the exact
+signal that must be high during a write. Select **Follow enable** to
+inspect a recorded control path into the same receiver. **Back** restores
+the data path and selected bit. The viewer examines up to 256 control
+mappings with complete evidence and skips partial edges. When the enable
+comes from a primary input or no matching FF path is recorded, the
+condition remains visible on its own. Scripts can read the same
+[write guard](schema/cdc_network.md#write-conditions-along-a-ram-path).
+
 For a replayed data-hold violation, select the previous clock edge, the
 source change or the final sample above the **Events** list to jump to
 that step. A first sample may have no earlier receiving edge. When the

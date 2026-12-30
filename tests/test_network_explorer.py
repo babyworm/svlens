@@ -23,6 +23,7 @@ from routes.bit_maps.check_maps import RTL as mapped_rtl
 from routes.bit_maps.check_maps import with_wires
 from routes.fsm_influence.check_fsm import cases as fsm_influence_cases
 from routes.index_reads.check_reads import cases as indexed_cases
+from routes.storage import check_port_writes as port_writes
 from routes.storage import check_ram_limits as ram_limits
 from routes.storage import check_ram_reads as ram_reads
 from tasks.bindings.boundaries.check_labels import undriven
@@ -879,6 +880,62 @@ clock -name aclk -domain D -period 10
         expect(self.inspector).to_contain_text("Selection may vary")
         self.signal("cdc_path_memory.rows")
         expect(self.inspector).to_contain_text("4 words × 8 bits")
+
+    def test_write_guard_names_the_selected_mux_pin_and_the_alternate_receiver(self):
+        rtl = next(c for c in port_writes.cases() if c[0] == "twins_False_True")[2]
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        for dest, conditional in (("sink", True), ("second", False), ("sink", True)):
+            with self.subTest(dest=dest):
+                row, = [r for r in report["crossings"] if r["source"] == "top.data"
+                        and r["dest"] == "top." + dest + ".mem"]
+                self.finding(row["id"], row["id"])
+                mux = self.page.locator('#nx-path [data-hop-name="top.din"]')
+                mux.click()
+                expect(mux).to_contain_text("MUX true input" if conditional else "MUX data", timeout=1000)
+                expect(self.inspector.locator(".nx-lines [aria-current]")).to_contain_text("write ? data : other")
+                why = self.inspector.locator(".nx-write-guard")
+                if conditional:
+                    expect(why).to_contain_text("top.write = 1")
+                    expect(why).to_contain_text("true input")
+                else:
+                    expect(why).to_have_count(0)
+
+    def test_write_guard_follows_the_enable_and_restores_the_data_step(self):
+        for group, data, control in ((port_writes.cases, "data", "wr"),
+                                     (port_writes.packed_cases, "bundle", "bundle")):
+            with self.subTest(source=data):
+                rtl = next(c for c in group() if c[0] == "wrapper_read")[2]
+                report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+                row, = [r for r in report["crossings"] if r["source"] == "top." + data
+                        and r["dest"] == "top.sink.u_ram.mem"]
+                self.finding(row["id"], row["id"])
+                mux = self.page.locator('#nx-path [data-hop-name="top.make.din"]')
+                mux.click()
+                link = self.inspector.get_by_role("button", name="Follow enable")
+                expect(link).to_be_visible(timeout=1000)
+                link.click()
+                expect(self.page.locator("#nx-current")).to_have_text(f"top.{control} → top.sink.u_ram.mem")
+                expect(self.page.locator('#nx-path [aria-current="true"]')).to_have_attribute(
+                    "data-hop-name", "top.make.write")
+                expect(self.inspector).to_contain_text("Control dependency")
+                expect(self.inspector.locator(".nx-lines [aria-current]")).to_contain_text("assign write = wr;")
+                if data == control:
+                    expect(self.page.locator("#nx-path")).to_contain_text("bundle[0]")
+                self.page.locator("#nx-back").click()
+                expect(mux).to_have_attribute("aria-current", "true")
+                expect(link).to_be_visible()
+                if data == control:
+                    expect(self.page.locator("#nx-path")).to_contain_text("bundle[4]")
+
+    def test_write_guard_does_not_offer_an_unrecorded_path_to_a_primary_input(self):
+        rtl = next(c for c in port_writes.cases() if c[0] == "wires_read")[2]
+        rtl = rtl.replace("wire write = wr;", "wire write = v[0];")
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        row, = [r for r in report["crossings"] if r["source"] == "top.data"]
+        self.finding(row["id"], row["id"])
+        self.page.locator('#nx-path [data-hop-name="top.din"]').click()
+        expect(self.inspector.locator(".nx-write-guard")).to_contain_text("top.write = 1")
+        expect(self.inspector.get_by_role("button", name="Follow enable")).to_have_count(0)
 
     def test_path_bits_separate_runtime_data_from_address_control(self):
         report = self.open_path("index")

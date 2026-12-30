@@ -1,6 +1,7 @@
 function operation(step) {
   if (step.indexed_read && !step.control && !step.op) return 'Indexed read ('+step.indexed_read.direction+')';
   if (step.possible && !step.control && !step.op) return 'Variable selection';
+  if (step.op==='?:' && step.write_guard) return 'MUX true input';
   if (step.op==='?:') return step.control ? 'MUX select' : 'MUX data';
   if (step.op==='if') return 'Condition';
   if (step.op==='index') return 'Index';
@@ -92,6 +93,28 @@ function pathSteps(id, fork) {
     } else steps.push(network.steps[ref-1]);
   }
   return fork ? [] : steps;
+}
+
+// Look for a recorded control path into this receiver. The same mux
+// name can occur on another receiver or on the data arm of a mixed edge.
+function enablePath(receiver, signal) {
+  // Bound inspection on high-fan-in memories. Leave the condition
+  // visible when no complete path is found in the sample.
+  let budget = 256;
+  for (const edge of receiver.inputs) {
+    if (isReview(edge) || edge.flags & 64 || !edge.route || !edge.bitMap) continue;
+    const {primary, alternate, more} = edge.bitMap;
+    for (let i=0; i<2+(more?.length || 0); i++) {
+      const lane = i===0 ? primary : i===1 ? alternate || (edge.fork && primary) : more[i-2];
+      if (lane?.kind!=='control') continue;
+      if (!budget--) return;
+      const steps = i<2 ? pathSteps(edge.route,i===1 && edge.fork) : pathSteps(extraPath(edge,i-2));
+      const last = steps?.[steps.length-1];
+      if (last?.name!==receiver.name || !last.control || last.op!=='if') continue;
+      const hop = [edge.a,...steps].findIndex(s=>s.name===signal);
+      if (hop>=0) return {edge,hop,branch:i===1 ? 1 : 0,mapping:i>=2 ? lane : null};
+    }
+  }
 }
 
 // The right bound of every declared dimension starts at offset zero.
@@ -275,6 +298,22 @@ function pathTab(state,tab,box) {
       add(evidence,'span',dependency);
       add(evidence,'code',leaf(a.name)+ranges[0]+' → '+leaf(b.name)+ranges[1]);
       if (step.possible && !step.indexed_read) add(evidence,'small','Selection may vary at this step.');
+    }
+    if (step.write_guard) {
+      const {signal,value} = step.write_guard;
+      const why = add(info,'div',null,'nx-bit-map nx-write-guard');
+      add(why,'span','Write condition');
+      add(why,'code',signal+' = '+value);
+      add(why,'span',step.op==='?:' ? 'Selects the true input.' : 'Forces the OR output high.');
+      const next = enablePath(b,signal);
+      if (next) {
+        const jump = button(why,'Follow enable',()=>{
+          visit({...next,origin:index,pairOnly:state.pairOnly});
+          $('path-tab')?.click();
+          $('path').querySelector('[aria-current="true"]')?.focus();
+        });
+        jump.title = 'Inspect the control path from '+next.edge.a.name+' to '+b.name;
+      }
     }
     if (i===path.length) add(info,'p',input+' · '+clockLabel(b.domain));
     if (i===0) add(info,'p',clockLabel(a.domain));

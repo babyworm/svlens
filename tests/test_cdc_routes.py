@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from itertools import chain
+from itertools import chain, product
 from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
@@ -649,7 +649,8 @@ endmodule
                 self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), pins)
 
     def test_ram_masks_intersect_all_read_groups_with_the_live_writes(self):
-        direct = ((*case, False, True) for case in ram_overlaps.cases())
+        patterns = chain(ram_overlaps.cases(), ram_overlaps.overlaps())
+        direct = ((*case, False, True) for case in patterns)
         limits = ((w, r, True, True, exact) for w, r, exact in ram_overlaps.boundaries())
         for writes, read, descending, via, exact in chain(direct, limits):
             with self.subTest(writes=writes, read=read, descending=descending):
@@ -682,13 +683,14 @@ endmodule
                     # A conservative answer must retain all writes and
                     # stay inside the read mask, even after a late rollback.
                     allowed = ram_overlaps.labels(("x" * len(read),), read, descending)
-                    self.assertFalse(actual - allowed)
+                    self.assertTrue(actual == expected or actual == allowed)
 
     def test_repeated_ram_reads_keep_all_capture_paths_at_the_origin_limit(self):
         for copies in (15, 16):
-            for via in (False, True):
-                with self.subTest(copies=copies, via=via):
-                    rtl = ram_overlaps.design((ram_overlaps.LIMIT_MASK,), ram_overlaps.EVEN, True, via, copies)
+            variants = ((ram_overlaps.LIMIT_MASK,), ram_overlaps.OVERLAP_LIMIT)
+            for writes, via in product(variants, (False, True)):
+                with self.subTest(writes=writes, copies=copies, via=via):
+                    rtl = ram_overlaps.design(writes, ram_overlaps.EVEN, True, via, copies)
                     rows, net = self.run_case(rtl, "--extended-checks")
                     self.assertEqual([r["source"] for r in rows if r["rule"] == "Ac_cdc01"], ["top.mem"])
                     (_, b, flags, *path), = net["edges"]
@@ -699,7 +701,7 @@ endmodule
                     # Input address ports also count against the 4096 slots.
                     self.assertEqual(item["count"], copies * (256 if copies == 15 else 1))
                     if copies == 15:
-                        pins = ram_overlaps.labels((ram_overlaps.LIMIT_MASK,), ram_overlaps.EVEN, True)
+                        pins = ram_overlaps.labels(writes, ram_overlaps.EVEN, True)
                         self.assertEqual(set(self.mapping_pins(item)),
                                          {(s, i, role) for s, _, role in pins for i in range(copies)})
                         continue

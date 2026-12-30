@@ -296,11 +296,25 @@ There are 100 live pairs with 45,056 Q pins and 60 absent pairs.
 The route tests compare the Q pins, destinations, RTL paths and
 `Ac_cdc01` results.
 
-Six additional designs pass the read through a wire. Three disjoint
-writes and a 256-group projection have exact labels. Overlapping writes,
-512 groups, and a 257-group union in either write order allow a
-conservative map. It must retain every reachable pin and stay inside
-the read mask. Four more designs repeat the 256-group read directly
+The 32 overlapping-write designs cover partial overlap, containment,
+equality after restricting the read, three writers, multiple read
+groups and disjoint reads. Both write orders and both declaration
+directions must give one copy of each of the 19,712 reachable Q pins.
+Four pairs have no incoming edge. The other 28 require one edge each.
+These labels describe the stored Q bit. They do not identify the
+winning input data port when simultaneous writes hit the same row.
+
+Twelve additional designs pass the read through a wire. An even-address
+write and a write with address bit 1 clear reach 768 of the 1,024 rows
+in a high-half read. No row with both low bits set can reach this
+capture from the writer. Other examples include three disjoint writes
+and a 256-group projection from two overlapping writes. When a split
+would exceed the 256-group budget, the checker accepts either an exact
+map or the original read range. The tests cover overflow during mask
+subtraction as well as overflow while mapping the remaining masks to
+pins. Neither may leave a partial union.
+
+Eight designs repeat a 256-group read from one or two writers, directly
 or through distinct wires. Fifteen reads fit the 4,096-origin budget.
 Sixteen reads plus address inputs exceed it. The retry must retain
 every capture bit and its original path.

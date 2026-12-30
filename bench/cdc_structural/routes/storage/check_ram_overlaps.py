@@ -9,6 +9,7 @@ else:
 
 
 LIMIT_MASK = "xxx0xx0xx0xx0xx0"
+OVERLAP_LIMIT = ("xxxxx0xx0xxxxxx0", "xxxxx0xxxxxx0xx0")
 EVEN = "xxxxxxxxxxxxxxx0"
 
 
@@ -28,16 +29,47 @@ def cases():
     yield from product(writes, masks, (False, True))
 
 
+def overlaps():
+    # Check subtraction, containment and equality after restricting to
+    # the selected rows. The last two patterns use multiple read groups
+    # and no reachable writes, respectively.
+    high = "1xxxxxxxxxx"
+    pair = ("xxxxxxxxxx0", "xxxxxxxxx0x")
+    for writes, read in (
+        (pair, high),
+        (("xxxxxxxxx00", "xxxxxxxxxx0"), high),
+        (("1xxxxxxxxx0", "xxxxxxxxxx0"), high),
+        (("xxxxxxxx1x0", "xxxxxx0xx0x"), high),
+        ((*pair, "xxxxxxxx0xx"), high),
+        ((*pair, "xxxxxxxxxx1"), high),
+        (pair, "xxxx0xxxxxx"),
+        (("0xxxxxxxxx0", "0xxxxxxxx0x"), high),
+    ):
+        yield from product((writes, writes[::-1]), (read,), (False, True))
+
+
 def boundaries():
     # Disjoint writes, overlapping writes, and 256 vs 512 repeat groups.
     yield ("xxxxxxxx000", "xxxxxxxx011", "xxxxxxxx101"), "1xxxxxxxxxx", True
-    yield ("xxxxxxxxxx0", "xxxxxxxxx0x"), "1xxxxxxxxxx", False
+    yield ("xxxxxxxxxx0", "xxxxxxxxx0x"), "1xxxxxxxxxx", True
     yield (LIMIT_MASK,), EVEN, True
     yield ("xxx0xxx0xxx0xxx0",), EVEN, False
     # The two writes need 1 and 256 groups. Roll back either prefix.
     pair = ("0xxxxxxxxxxxxxx0", "1xxx0xxx0xxx0xx0")
     yield pair, EVEN, False
     yield pair[::-1], EVEN, False
+    # A disjoint cover of these overlapping writes needs 128 + 128
+    # or 128 + 256 groups with the same mask order in both directions.
+    for writes in (OVERLAP_LIMIT, OVERLAP_LIMIT[::-1]):
+        yield writes, EVEN, True
+    pair = ("xxxxxx0xxx0xxxx0", "xxx0xx0xxxxxxxx0")
+    for writes in (pair, pair[::-1]):
+        yield writes, EVEN, False
+    # 128 original read groups leave room for two masks in each.
+    # Subtracting the common rows would require three masks.
+    pair = ("xxxxxxxxxxxxxx00", "xxxxxxxxxxxx00xx")
+    for writes in (pair, pair[::-1]):
+        yield writes, "xxxxxxx0xxxxxxxx", False
 
 
 def design(writes, read, descending, via=False, copies=1):
@@ -117,6 +149,15 @@ if __name__ == "__main__":
         sum(counts),
         "Q pins",
     )
+    overlap_counts = [check(*case) for case in overlaps()]
+    print(
+        len(overlap_counts),
+        "overlap designs,",
+        sum(bool(n) for n in overlap_counts),
+        "live FF pairs,",
+        sum(overlap_counts),
+        "Q pins",
+    )
     for writes, read, exact in boundaries():
         print(
             writes,
@@ -125,6 +166,16 @@ if __name__ == "__main__":
             check(writes, read, True, via=True),
             "Q pins",
         )
-    for copies, via in product((15, 16), (False, True)):
-        count = check((LIMIT_MASK,), EVEN, True, via=via, copies=copies)
-        print(copies, "reads", "via wires" if via else "direct", count, "pin pairs")
+    for writes, copies, via in product(
+        ((LIMIT_MASK,), OVERLAP_LIMIT), (15, 16), (False, True)
+    ):
+        count = check(writes, EVEN, True, via=via, copies=copies)
+        print(
+            len(writes),
+            "writers",
+            copies,
+            "reads",
+            "via wires" if via else "direct",
+            count,
+            "pin pairs",
+        )

@@ -4095,6 +4095,46 @@ private:
         return *frames_;
     }
 
+    using RowMasks = slang::SmallVector<svlens::IndexMask, 2>;
+    static bool overlap(svlens::IndexMask a, svlens::IndexMask b) { return !((a.value ^ b.value) & a.fixed & b.fixed); }
+
+    // The launch FF is shared. Give a row to only one mask, or duplicate
+    // routes can look like reconvergence. Visit larger sets first so a
+    // contained write vanishes without splitting its enclosing write.
+    static bool disjointRows(RowMasks& matches, size_t budget) {
+        std::ranges::sort(matches, {}, [](auto m) { return std::tuple{std::popcount(m.fixed), m.fixed, m.value}; });
+        RowMasks taken;
+        for (auto rows : matches) {
+            RowMasks pending{rows};
+            for (auto covered : taken) {
+                for (size_t i = pending.size(); i != 0; --i) {
+                    auto part = pending[i - 1];
+                    if (!overlap(part, covered))
+                        continue;
+                    pending[i - 1] = pending.back();
+                    pending.pop_back();
+                    // Keep the branch differing at the first unmatched
+                    // bit. Only the equal branch can still overlap.
+                    for (auto bits = covered.fixed & ~part.fixed; bits; bits &= bits - 1) {
+                        if (taken.size() + pending.size() >= budget)
+                            return false;
+                        const auto bit = uint64_t{1} << std::countr_zero(bits);
+                        part.fixed |= bit;
+                        part.value |= covered.value & bit;
+                        pending.push_back({part.fixed, part.value ^ bit});
+                    }
+                }
+                if (pending.empty())
+                    break;
+            }
+            if (taken.size() + pending.size() > budget)
+                return false;
+            taken.append_range(pending);
+        }
+        matches = std::move(taken);
+        return true;
+    }
+
     // Each folded read group covers only one run of free address bits.
     // Other free bits have already been selected by the current packed row.
     // Share the existing row budget across all these groups.
@@ -4124,19 +4164,29 @@ private:
             address = row & ~group;
         }
 
-        // Only disjoint writes can be emitted independently. Overlapping
-        // masks could invent duplicate paths or false reconvergence.
-        slang::SmallVector<svlens::IndexMask, 2> matches;
+        RowMasks matches;
+        bool shared = false;
         for (const auto& write : writes) {
             if (((address ^ write.rows.value) & ~freeBits & write.rows.fixed) || column < write.columns.lo ||
                 column >= write.columns.hi)
                 continue;
             const svlens::IndexMask rows{~freeBits | write.rows.fixed, address | write.rows.value};
-            if (int64_t(matches.size()) >= budget || std::ranges::any_of(matches, [&](const auto& other) {
-                    return !((rows.value ^ other.value) & rows.fixed & other.fixed);
-                }))
+            if (int64_t(matches.size()) >= budget)
                 return false;
+            shared = shared || std::ranges::any_of(matches, [&](auto other) { return overlap(rows, other); });
             matches.push_back(rows);
+        }
+        if (shared) {
+            if (!disjointRows(matches, size_t(budget)))
+                return false;
+            // A disjoint cover of the entire read needs no extra paths.
+            if (folded) {
+                uint64_t total = 0;
+                for (auto rows : matches)
+                    total += uint64_t{1} << std::popcount(~rows.fixed);
+                if (total == (uint64_t{1} << std::popcount(freeBits)))
+                    return false;
+            }
         }
         if (matches.empty()) {
             auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, bits, bits});

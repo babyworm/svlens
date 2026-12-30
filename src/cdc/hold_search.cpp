@@ -7149,7 +7149,22 @@ private:
                 const auto& current = stop->sampling;
                 doubt_ = "Cannot replay the data-hold candidate. The clock " +
                          (current.pin.empty() ? current.edge : current.pin) + " of " + current.reg +
-                         " is generated or gated inside the design. Check its source and enable timing.";
+                         " is generated or gated inside the design.";
+                stop->folded_gates = model_.clocking(user).latches.size();
+                if (isRegister(clocks_[i]) && query_.clock_driver) {
+                    const auto& leaf = g_.leafOf(clocks_[i]);
+                    if (const auto* ff = leaf.symbol ? query_.clock_driver(*leaf.symbol, leaf.bit) : nullptr) {
+                        stop->driver_register = ff->hier_path;
+                        doubt_ += " The effective clock comes from " + ff->hier_path;
+                        if (ff->domain && !ff->clock_path.empty()) {
+                            stop->driver_clock = ff->clock_path;
+                            stop->driver_event = edgeName(ff->domain->edge);
+                            doubt_ += ", updated on " + stop->driver_event + " " + stop->driver_clock;
+                        }
+                        doubt_ += ".";
+                    }
+                }
+                doubt_ += " Check its source and enable timing.";
                 clock_replay_ = std::move(stop);
                 return;
             }

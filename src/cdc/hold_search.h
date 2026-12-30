@@ -73,8 +73,9 @@ struct HoldQuery {
     bool classify_direct = false; // only for structural findings without a claimed hold
     bool diagnose_direct = false; // explicit diagnostic on an otherwise skipped direct copy
     size_t max_depth = 4096;      // main reachability rings and startup replay
-    size_t bdd_nodes = size_t(1) << 20; // per diagram, including the terminal
+    size_t bdd_nodes = size_t(1) << 20;   // per diagram, including the terminal
     const FFEdge* witness_edge = nullptr; // explain a replay, never constrain the search
+    std::function<const FFNode*(const slang::ast::ValueSymbol&, uint32_t)> clock_driver;
 };
 
 struct HoldResult {

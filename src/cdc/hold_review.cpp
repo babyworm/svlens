@@ -994,6 +994,16 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
         return it != ff_by_path_.end() && !ambiguous_ff_paths_.contains(path) &&
                !confused.contains(it->second->variable);
     };
+    // Use the existing FF index without expanding a clock cone after a failed replay.
+    query.clock_driver = [&](const ValueSymbol& signal, uint32_t bit) -> const FFNode* {
+        const auto path = signal.getHierarchicalPath();
+        const auto selected = path + BitModel::selectOf(signal, bit);
+        const auto& key = ff_by_path_.contains(selected) ? selected : path;
+        if (!isNamed(key))
+            return nullptr;
+        const auto* ff = ff_by_path_.at(key);
+        return ff->variable == &signal ? ff : nullptr;
+    };
     // Defer committing the first diagnostic. Retrying a row that already
     // owns a hold result would incorrectly treat it as a claimed synchronizer.
     struct Pending {

@@ -587,6 +587,8 @@ struct HoldCheck {
         SamplingClock sampling;
         size_t candidate_rounds, tracked_bits;
         SamplingClock related;
+        std::string driver_register, driver_clock, driver_event;
+        size_t folded_gates = 0;
     };
     std::shared_ptr<const ClockReplay> clock_replay;
     struct FocusedRetry {

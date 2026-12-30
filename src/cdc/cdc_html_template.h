@@ -140,6 +140,11 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     };
     add(stop.register,stop.clock,stop.event,stop.edge);
     if (stop.related_register) add(stop.related_register,stop.related_clock,stop.related_event,stop.related_edge);
+    if (stop.driver_register) {
+      const name = stop.driver_register;
+      const pin = stop.driver_clock && stop.driver_event + ' ' + stop.driver_clock;
+      rows.push({name,text:['Clock driver',name,pin].filter(Boolean).join(' · ')});
+    }
     return rows;
   };
   window.holdLimits = (hold,includePins=true) => {
@@ -171,6 +176,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       result.push('Clock replay blocked after ' + stop.candidate_rounds + ' candidate rounds.' + progress(stop),
         stop.kind === 'related_clocks' ? 'These edges cannot be scheduled independently.' :
         'The timing of this internal clock is unknown.');
+      if (stop.folded_gates) result.push('Folded clock gates: ' + stop.folded_gates + '.');
       if (includePins) result.push(...window.replayClocks(stop).map(row => row.text + '.'));
     }
     if (hold?.limit_advice) result.push(hold.limit_advice);

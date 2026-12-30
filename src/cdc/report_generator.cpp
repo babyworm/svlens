@@ -545,6 +545,14 @@ static void writeHoldLimits(std::ostream& out, const auto& check, const char* pr
         describe(stop->sampling);
         if (!stop->related.reg.empty())
             describe(stop->related);
+        if (!stop->driver_register.empty()) {
+            out << " Clock driver " << stop->driver_register;
+            if (!stop->driver_clock.empty())
+                out << " uses " << stop->driver_event << " " << stop->driver_clock;
+            out << ".";
+        }
+        if (stop->folded_gates)
+            out << " Folded clock gates: " << stop->folded_gates << ".";
         out << "\n";
     }
     if (const auto& limit = check.step_limit) {
@@ -2339,6 +2347,13 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                     describe("", stop->sampling);
                     if (!stop->related.reg.empty())
                         describe("related_", stop->related);
+                    if (!stop->driver_register.empty())
+                        out << ", \"driver_register\": \"" << jsonEscape(stop->driver_register) << "\"";
+                    if (!stop->driver_clock.empty())
+                        out << ", \"driver_clock\": \"" << jsonEscape(stop->driver_clock) << "\", \"driver_event\": \""
+                            << stop->driver_event << "\"";
+                    if (stop->folded_gates)
+                        out << ", \"folded_gates\": " << stop->folded_gates;
                     out << "}";
                 }
                 if (const auto advice = holdLimitAdvice(result); !advice.empty())

@@ -1462,6 +1462,25 @@ endmodule
                 _, (row,) = self.payload(top)
                 self.assertNotIn("dependency_check", row["hold_check"])
 
+    def test_clock_replay_distinguishes_a_register_clock_from_its_parent(self):
+        _, (row,) = self.crossings("clock_driver", "--data-hold-vcd", "waves", rtl=[HOLD / "clock_driver.sv"])
+        hold = row["hold_check"]
+        self.assertEqual((row["category"], hold["status"]), ("CAUTION", "unproven"))
+        self.assertFalse(hold["trace"])
+        self.assertNotIn("vcd", hold)
+        stop = hold["clock_replay"]
+        self.assertEqual(stop["kind"], "internal_clock")
+        self.assertEqual((stop["clock"], stop["event"], stop["edge"]),
+                         ("clock_driver.leaf", "posedge", "div_q[3] rising"))
+        self.assertEqual(stop["driver_register"], "clock_driver.div_q[3]")
+        self.assertEqual((stop["driver_clock"], stop["driver_event"]), ("clock_driver.b", "negedge"))
+        self.assertEqual(stop["folded_gates"], 2)
+        self.assertIn(stop["driver_register"], hold["reason"])
+        self.assertIn("negedge clock_driver.b", hold["reason"])
+        for top in ("open_high_latch", "open_half_cycle"):
+            _, (other,) = self.payload(top)
+            self.assertNotIn("driver_register", other["hold_check"]["clock_replay"])
+
     def test_clock_replay_identifies_a_blocked_candidate_without_a_waveform(self):
         for top, kind, pin, user in (
                 ("open_high_latch", "internal_clock", "clk_g", "data_a"),

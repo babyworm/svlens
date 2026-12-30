@@ -916,6 +916,14 @@ has the path of that port: `top.bus.tx.valid`.
     appear alongside a falling edge of its source. The second FF uses
     `related_register`, `related_clock`, `related_event` and `related_edge`
     when applicable.
+    For `internal_clock`, `driver_register` identifies the unambiguous
+    FF driving the effective edge. `driver_clock` and `driver_event`
+    give that FF's own clock pin and active event when known. Follow
+    this FF in the network to inspect its enable, reset and next value.
+    `folded_gates` counts latch-based gates folded between the effective
+    edge and the sampled pin. It is omitted when none were folded.
+    This information does not establish a division ratio or a valid
+    event schedule.
     `tracked_bits` counts the register bits under analysis and
     `candidate_rounds` counts search rounds for the candidate. Neither
     measures elapsed hardware cycles. There is no verified event trace

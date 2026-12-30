@@ -1831,6 +1831,24 @@ clock -name aclk -domain D -period 10
         expect(self.page.locator("#detail-periodic")).to_contain_text("Peak rounds: 5.")
         expect(self.page.locator("#detail-hold")).not_to_contain_text("--data-hold-depth")
 
+    def test_clock_replay_follows_the_register_generating_the_clock(self):
+        path = Path(__file__).resolve().parent / "cdc/hold/clock_driver.sv"
+        report = self.open_report("cdc", "clock_driver", "--rtl-context", path=path)
+        row, = report["crossings"]
+        self.finding(row["id"], row["id"])
+        tabs = self.inspector.locator("#nx-evidence-tabs")
+        expect(tabs.get_by_role("button", name="Events", exact=False)).to_have_count(0)
+        tabs.get_by_role("button", name="Evidence").click()
+        expect(self.inspector).to_contain_text("Folded clock gates: 2")
+        driver = self.inspector.locator('[data-follow="clock_driver.div_q[3]"]')
+        expect(driver).to_contain_text("negedge clock_driver.b")
+        driver.click()
+        expect(self.page.locator("#nx-current")).to_have_text("clock_driver.div_q[3]")
+        self.page.locator("#nx-back").click()
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator("#detail-hold")).to_contain_text("Clock driver")
+        expect(self.page.locator("#detail-hold")).to_contain_text("negedge clock_driver.b")
+
     def test_blocked_clock_replay_opens_the_responsible_register_without_an_event_trace(self):
         rtl = Path(__file__).resolve().parent / "cdc/hold"
         report = self.open_report("cdc", "open_half_cycle", rtl / "hold_search.sv", rtl / "hold_rules.sv",

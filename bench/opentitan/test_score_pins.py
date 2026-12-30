@@ -48,6 +48,31 @@ class Measure(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     measure(bad, {"s": 2, "q": 16}, expected, roles=True)
 
+    def test_read_and_write_columns_repeat_independently(self):
+        for aligned in (True, False):
+            for writes in (1, 4):
+                lane = {"source": [2, 14], "dest": [1, 3 + (writes - 1) * 4],
+                        "kind": "dependency" if aligned else "control",
+                        "source_repeat": {"stride": 5, "count": 3, "aligned": aligned}}
+                if writes > 1:
+                    lane["repeat"] = {"stride": 4, "count": writes, "aligned": aligned}
+                expected = [(5 * r + 2 + i, 4 * w + 1 + j) for r in range(3) for w in range(writes)
+                            for i in range(2) for j in range(2) if not aligned or i == j]
+                decoded = decode_lane(lane, 15, 16)
+                self.assertCountEqual(decoded.pairs(), expected)
+                actual = [(i, j) for lo, hi, bits in decoded.bitsets() for i in range(lo, hi)
+                          for j in range(16) if bits >> j & 1]
+                self.assertCountEqual(actual, expected)
+                for invalid in (None, {"stride": 3}, {"count": 4}, {"aligned": 1}, {"stride": True},
+                                {"count": False}, {"aligned": not aligned} if writes > 1 else {"count": 0}):
+                    bad = copy.deepcopy(lane)
+                    if invalid is None:
+                        bad["source_repeat"] = None
+                    else:
+                        bad["source_repeat"].update(invalid)
+                    with self.assertRaises(ValueError):
+                        decode_lane(bad, 15, 16)
+
     def test_bitsets_do_not_fill_holes_between_words(self):
         for stride in (3, 5, 9):
             for count in (2, 7, 257):

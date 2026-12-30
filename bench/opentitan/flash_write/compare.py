@@ -35,16 +35,19 @@ def rectangles(width, start, span, count, stride):
 
 
 def add_lane(lane, pair, masks):
-    lo, hi, a, span, stride, count, aligned, control = decode_lane(lane, pair.size, pair.depth * pair.width)
-    role = "address" if control else "data"
-    shared = [] if aligned else list(rectangles(pair.width, a, span, count, stride))
-    for i in range(lo, hi):
-        if role == "address" and pair.address(i) is None:
-            continue
-        rects = rectangles(pair.width, a + i - lo, 1, count, stride) if aligned else shared
-        groups = masks[role].setdefault(i, {})
-        for cols, rows in rects:
-            groups[cols] = groups[cols] | rows if cols in groups else rows
+    pins = decode_lane(lane, pair.size, pair.depth * pair.width)
+    role = "address" if pins.control else "data"
+    a, span, stride, count = pins.dest
+    shared = [] if pins.aligned else list(rectangles(pair.width, a, span, count, stride))
+    for base in pins.source.bases():
+        for offset in range(pins.source.span):
+            i = base + offset
+            if role == "address" and pair.address(i) is None:
+                continue
+            rects = rectangles(pair.width, a + offset, 1, count, stride) if pins.aligned else shared
+            groups = masks[role].setdefault(i, {})
+            for cols, rows in rects:
+                groups[cols] = groups.get(cols, 0) | rows
 
 
 def decode(mapping, pair):

@@ -2603,6 +2603,46 @@ struct Feed {
     }
     size_t compacted = 0;
 
+    // Exact source slices that share an output and flags. Positions refer
+    // to the original sorted order. Never infer missing pins between them.
+    struct Selector {
+        uint16_t position, head;
+        uint16_t lo, hi;
+        LogicPaths::Id path, fork;
+    };
+    static_assert(TraceGap::maxOrigins * sizeof(Origin) / sizeof(Selector) + TraceGap::maxOrigins < UINT16_MAX);
+    std::shared_ptr<const std::vector<Selector>> parts;
+    size_t slots() const {
+        return origins.size() + (parts ? (parts->size() * sizeof(Selector) + sizeof(Origin) - 1) / sizeof(Origin) : 0);
+    }
+    std::vector<Origin> expanded() const {
+        assert(parts && !projected);
+        const auto& heads = routes();
+        std::vector<Origin> out;
+        out.reserve(heads.size() + parts->size());
+        size_t next = 0;
+        for (const auto& p : *parts) {
+            while (out.size() < p.position)
+                out.push_back(heads[next++]);
+            auto o = heads[p.head];
+            o.source = {p.lo, p.hi};
+            o.path = p.path;
+            o.fork = p.fork;
+            out.push_back(o);
+        }
+        out.insert(out.end(), heads.begin() + next, heads.end());
+        return out;
+    }
+    void unpack() {
+        if (parts) {
+            const bool ordered = compacted == origins.size();
+            origins = expanded();
+            shared = nullptr;
+            parts.reset();
+            compacted = ordered ? origins.size() : 0;
+        }
+    }
+
     // Only completed entries in the bit-tracing memo can lend their
     // storage. They are immutable and live until the walk finishes.
     const std::vector<Origin>* shared = nullptr;
@@ -2662,13 +2702,53 @@ void mergeOrigin(Origin& prior, const Origin& origin, LogicPaths* evidence) {
         prior.operation = origin.operation;
 }
 
+// Mux selectors often share every field except the source range and RTL
+// path. Charge each extra slice by size and retain its exact pin mapping.
+void packSelectors(Feed& feed) {
+    auto& paths = feed.origins;
+    auto key = [](const Origin& o) {
+        return std::tuple(o.output.lo, o.output.hi, o.guard, o.logic, o.repeated, o.operation);
+    };
+    std::map<decltype(key(paths.front())), uint16_t> heads;
+    std::vector<Feed::Selector> parts;
+    size_t kept = 0;
+    FFNode* ff = nullptr;
+    for (size_t i = 0; i < paths.size(); ++i) {
+        const auto& o = paths[i];
+        if (o.ff && !o.port && !o.inactive && o.control && !o.positional && !o.broadcast &&
+            o.loss == Origin::Loss::None && o.source.lo >= 0 && !o.source.empty() && o.source.hi <= UINT16_MAX) {
+            if (ff != o.ff) {
+                heads.clear();
+                ff = o.ff;
+            }
+            const auto [it, fresh] = heads.try_emplace(key(o), uint16_t(kept));
+            if (!fresh) {
+                parts.push_back(
+                    {uint16_t(i), it->second, uint16_t(o.source.lo), uint16_t(o.source.hi), o.path, o.fork});
+                continue;
+            }
+        }
+        paths[kept++] = o;
+    }
+    if (parts.empty())
+        return;
+    paths.resize(kept);
+    parts.shrink_to_fit();
+    feed.parts = std::make_shared<const std::vector<Feed::Selector>>(std::move(parts));
+    feed.compacted = kept;
+    // Skip marginal savings that would require repeated sorting on append.
+    if (feed.slots() > TraceGap::maxOrigins - TraceGap::maxOrigins / 16)
+        feed.unpack();
+}
+
 // Compact at net boundaries and under pressure. A projected read may have
 // thousands of identical dependencies even when its input lanes are distinct.
-void coalesce(Feed& feed, LogicPaths* evidence) {
+void coalesce(Feed& feed, LogicPaths* evidence, bool pack) {
     feed.undriven = merged(std::move(feed.undriven));
     auto& paths = feed.origins;
     if (paths.size() < 2 || paths.size() == feed.compacted)
         return;
+    feed.unpack();
     std::stable_sort(paths.begin(), paths.end(), originBefore);
     size_t count = 0;
     for (const auto& origin : paths) {
@@ -2720,6 +2800,8 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
         paths.resize(count);
     }
     feed.compacted = count;
+    if (pack && count >= TraceGap::maxOrigins)
+        packSelectors(feed);
 }
 
 // On a genuine overflow, keep witnesses from different launch points.
@@ -2791,7 +2873,7 @@ std::string_view displayOperation(const slang::ast::Expression& expr, const Proj
 }
 
 void project(Feed& into, const Feed& from, BitRange input, const Projection& via, bool soleCachedInput,
-             LogicPaths* paths, LogicPaths::Id hop, slang::SourceLocation site) {
+             LogicPaths* paths, LogicPaths::Id hop, slang::SourceLocation site, bool compact) {
     assert(!into.shared);
     // A constant mask cuts even a cyclic cone. Keep its origins below
     // so the regular graph can discard the blocked reads.
@@ -2817,10 +2899,11 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         into.shared = &routes;
         into.suffix = suffix;
         into.projected = from.projected;
+        into.parts = from.parts;
         return;
     }
-    if (soleCachedInput && into.origins.empty() && !via.positional && !via.control && !via.inactive && !via.broadcast &&
-        !via.guard && !via.logic && via.operation.empty() && input == via.output && !routes.empty() &&
+    if (!from.parts && soleCachedInput && into.origins.empty() && !via.positional && !via.control && !via.inactive &&
+        !via.broadcast && !via.guard && !via.logic && via.operation.empty() && input == via.output && !routes.empty() &&
         std::ranges::all_of(routes,
                             [&](const Origin& o) { return !o.positional && !o.broadcast && o.output == input; })) {
         into.shared = &routes;
@@ -2835,10 +2918,12 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         }
         return;
     }
+    const auto expanded = from.parts ? from.expanded() : std::vector<Origin>{};
+    const auto& rows = from.parts ? expanded : routes;
     if (into.origins.empty())
-        into.origins.reserve(routes.size());
-    for (size_t i = 0; i < routes.size(); ++i) {
-        auto origin = routes[i];
+        into.origins.reserve(std::min(rows.size(), TraceGap::maxOrigins));
+    for (size_t i = 0; i < rows.size(); ++i) {
+        auto origin = rows[i];
         const auto overlap = intersect(origin.output, input);
         if (overlap.empty()) {
             if (!via.inactive && !origin.inactive && from.incomplete)
@@ -2874,12 +2959,12 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         if (!via.operation.empty())
             origin.operation = via.operation;
         if (paths && origin.ff && !origin.inactive)
-            origin.path = paths->join(from.pathAt(i), suffix);
+            origin.path = paths->join(from.projected ? from.pathAt(i) : origin.path, suffix);
         // Charge the budget after clipping and projection. Keep the compacted
         // prefix searchable so a nearly full net tolerates repeated reads.
-        if (into.origins.size() >= TraceGap::maxOrigins && into.compacted != into.origins.size())
-            coalesce(into, paths);
-        if (into.compacted) {
+        if (into.slots() >= TraceGap::maxOrigins && into.compacted != into.origins.size())
+            coalesce(into, paths, compact);
+        if (into.compacted && !into.parts) {
             auto end = into.origins.begin() + into.compacted;
             auto it = std::lower_bound(into.origins.begin(), end, origin, originBefore);
             if (it != end && originKey(*it) == originKey(origin)) {
@@ -2887,8 +2972,10 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
                 continue;
             }
         }
-        if (into.origins.size() >= TraceGap::maxOrigins) {
+        if (into.slots() >= TraceGap::maxOrigins) {
             into.incomplete.merge({TraceGap::origins, site});
+            if (compact)
+                return;
             if (!keepExamples(into)) {
                 into.truncated = true;
                 return;
@@ -2974,7 +3061,7 @@ struct ExtendedWalk {
     std::map<std::string, TraceGap> incomplete;
     std::unordered_set<size_t> masked, unmapped;
     std::unordered_set<const FFNode*> missing_sources;
-    WalkMemo memo;
+    WalkMemo memo, selector_retry;
     OrderedValues ordered;
     DriverInventory drivers;
     std::unordered_map<const slang::ast::ValueSymbol*, Boundary> ports;
@@ -3337,6 +3424,7 @@ public:
         return resolve(frame, signal, via);
     }
 
+    bool isRetry() const { return g_extended && &memo_ == &g_extended->selector_retry; }
     static constexpr int maxSplitDepth = 6;
 
     // Resolve crowded output muxes in slices. Feed storage stays in the
@@ -3474,7 +3562,7 @@ private:
         return key;
     }
 
-    static void acceptRoutes(Feed& into, const Feed& cached, const Stack& stack) {
+    void acceptRoutes(Feed& into, const Feed& cached, const Stack& stack) {
         if (stack.empty()) {
             into.scalar = cached.scalar;
             into.incomplete = cached.incomplete;
@@ -3485,6 +3573,11 @@ private:
             into.shared = &cached.routes();
             into.suffix = cached.suffix;
             into.projected = cached.projected;
+            into.parts = cached.parts;
+            return;
+        }
+        if (isRetry() && cached.incomplete) {
+            into.incomplete.merge(cached.incomplete);
             return;
         }
         const auto& parent = stack.back();
@@ -3500,7 +3593,7 @@ private:
             hop = parent.name.empty() ? LogicPaths::missing
                                       : recordStep(*paths, parent.name, op, step.site, step.via, possible);
         }
-        project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1, paths, hop, step.site);
+        project(into, cached, step.signal.bits, step.via, parent.pending.size() == 1, paths, hop, step.site, isRetry());
     }
 
     Feed resolve(const InstanceFrame& frame, const SignalBits& signal, Projection via) {
@@ -3510,6 +3603,13 @@ private:
         visit(Pending{&frame, signal, false, via}, result, result_low, stack);
         while (!stack.empty()) {
             auto& task = stack.back();
+            // An incomplete retry cannot replace the original sample.
+            if (isRetry() && task.feed.incomplete) {
+                const auto gap = task.feed.incomplete;
+                task.feed = {};
+                task.feed.incomplete = gap;
+                task.next = task.pending.size();
+            }
             if (task.next < task.pending.size()) {
                 const auto pending = task.pending[task.next++];
                 visit(pending, task.feed, task.low, stack);
@@ -3525,7 +3625,7 @@ private:
                 if (looped)
                     done.feed.incomplete.merge({TraceGap::feedback, {}});
                 if (done.pending.size() > 1)
-                    coalesce(done.feed, g_extended->paths);
+                    coalesce(done.feed, g_extended->paths, isRetry());
                 // Projection can reserve a full cone for just one surviving lane.
                 // Completed entries never append routes again.
                 done.feed.origins.shrink_to_fit();
@@ -3565,6 +3665,14 @@ private:
                           !pending.signal.uncertainSelection() && bits.hi != kAllBits && bits.hi - bits.lo > 1;
         if (fold)
             key += '*';
+        // The retry only needs to rebuild the overflowing cone.
+        if (isRetry()) {
+            const auto base = g_extended->memo.find(key);
+            if (base != g_extended->memo.end() && base->second.done && !base->second.feed.incomplete) {
+                acceptRoutes(into, base->second.feed, stack);
+                return;
+            }
+        }
         if (const auto found = memo_.find(key); found != memo_.end()) {
             const auto& entry = found->second;
             if (!entry.done) {
@@ -3597,7 +3705,7 @@ private:
         }
     }
 
-    bool tracing() const { return g_extended && &memo_ == &g_extended->memo; }
+    bool tracing() const { return g_extended && (&memo_ == &g_extended->memo || isRetry()); }
 
     // Local lookups need no frame storage. Pending steps keep pointers across deque growth.
     std::deque<InstanceFrame>& frames() {
@@ -4030,7 +4138,7 @@ void addOtherRead(FFNode& ff, BitRange bits) {
 // The routes between two flops, source first, that the statements before found.
 using KnownRoutes = std::set<std::tuple<const FFNode*, const FFNode*, BitRoute>>;
 
-void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordered_map<FFNode*, size_t>& incoming,
+bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordered_map<FFNode*, size_t>& incoming,
                      std::vector<FFEdge>& edges, const std::unordered_map<std::string, FFNode*>& outputs,
                      const LocalValues& locals, KnownRoutes& known, HierarchyWalk& walk,
                      const std::vector<BitRange>& replaced, std::optional<BitRange> window = {}) {
@@ -4050,7 +4158,14 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     bool picked = false;
     const slang::ast::Expression* condition = nullptr;
     auto resolve = [&](const SignalBits& signal, Projection via) {
+        if (walk.isRetry() && feed.incomplete)
+            return;
         const auto from = walk.trace(*g_instance_frame, signal, via);
+        if (walk.isRetry() && from.incomplete) {
+            feed.incomplete.merge(from.incomplete);
+            return;
+        }
+
         picked |= via.control && via.operation == "index" &&
                   ((fixed && assign.in_loop) ||
                    std::ranges::any_of(from.routes(), [](const Origin& o) { return o.port || !o.ff->temporary; }));
@@ -4065,7 +4180,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             const bool possible = signal.uncertainSelection() || (target && target->uncertainSelection());
             hop = recordStep(*paths, dest->hier_path, op, site->sourceRange.start(), via, possible);
         }
-        project(feed, from, signal.bits, via, false, paths, hop, site->sourceRange.start());
+        project(feed, from, signal.bits, via, false, paths, hop, site->sourceRange.start(), walk.isRetry());
         // With more names than this one, a part of its trace that is missing can be data of the same bits.
         if (from.incomplete && dest->fanin_signals.size() > 1 && !via.control && !via.inactive)
             feed.undriven.push_back(via.output);
@@ -4090,8 +4205,8 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         // Give each group of independent destination bits the same budget
         // as literal slice writes. Retain complete slices when another
         // bit still needs sampling. The same memo and walk budget apply.
-        if (fixed && whole && taken && feed.incomplete.issues == TraceGap::origins && assign.guards.empty() &&
-            locals.empty() && written.hi - written.lo > 1 &&
+        if (!walk.isRetry() && fixed && whole && taken && feed.incomplete.issues == TraceGap::origins &&
+            assign.guards.empty() && locals.empty() && written.hi - written.lo > 1 &&
             written.hi - written.lo <= (1 << HierarchyWalk::maxSplitDepth) && taken->lo == 0 &&
             taken->hi == widthOf(*assign.value) && isWholeSignal(*assign.value)) {
             if (const auto read = signalBits(*assign.value);
@@ -4106,7 +4221,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
                 if (resolved && !stopped && parts.size() > 1) {
                     for (const auto part : parts)
                         traceAssignment(assign, dest, incoming, edges, outputs, locals, known, walk, replaced, part);
-                    return;
+                    return true;
                 }
             }
         }
@@ -4118,7 +4233,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
                 push(std::move(read), {slice, false, false, {}, true});
         }
     }
-    if (feed.scalar != ScalarPath::Unknown && !feed.incomplete && !feed.ambiguous_driver && fixed &&
+    if (!walk.isRetry() && feed.scalar != ScalarPath::Unknown && !feed.incomplete && !feed.ambiguous_driver && fixed &&
         feed.origins.size() == 1 && assign.guards.empty()) {
         const auto* owner = target->symbol ? &g_instance_frame->inst : ownerOf(*target->external);
         const auto it = incoming.find(feed.origins.front().ff);
@@ -4128,16 +4243,17 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     }
     // Inspect the sampled expression before adding the assignment guards.
     // A local FF and an unconstrained input can share one RHS wire.
-    dest->samples_input |= feed.incomplete || std::ranges::any_of(feed.origins, [](const Origin& origin) {
-                               return origin.port && !origin.inactive;
-                           });
+    if (!walk.isRetry())
+        dest->samples_input |= feed.incomplete || std::ranges::any_of(feed.origins, [](const Origin& origin) {
+                                   return origin.port && !origin.inactive;
+                               });
     // An input can also select the value, as in `s <= en ? 2'b01 : 2'b10`.
     for (const auto& origin : feed.origins)
         if (origin.port && !origin.inactive && !origin.guard)
             feed.undriven.push_back(origin.output);
-    if (g_extended->summary && width == 1 && (dest->nonblocking_copy || dest->unconditional_logic_load) &&
-        !feed.incomplete && feed.origins.size() == 2 && feed.origins[0].port != feed.origins[1].port &&
-        std::ranges::all_of(feed.origins, [dest](const Origin& o) {
+    if (!walk.isRetry() && g_extended->summary && width == 1 &&
+        (dest->nonblocking_copy || dest->unconditional_logic_load) && !feed.incomplete && feed.origins.size() == 2 &&
+        feed.origins[0].port != feed.origins[1].port && std::ranges::all_of(feed.origins, [dest](const Origin& o) {
             return (o.port || (o.ff && o.ff != dest)) && !o.control && !o.inactive && o.positional &&
                    o.source.hi == o.source.lo + 1 && (o.operation == "^" || o.operation == "&" || o.operation == "|");
         })) {
@@ -4146,8 +4262,8 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
                 dest->input_logic_sources.push_back(
                     portSlice(g_extended->ports.at(o.port), o.port->getType(), o.source));
     }
-    if (g_extended->summary && !byRow && dest->nonblocking_copy && !dest->storage_depth && assign.value &&
-        !feed.incomplete && !feed.logic && feed.origins.size() == 1) {
+    if (!walk.isRetry() && g_extended->summary && !byRow && dest->nonblocking_copy && !dest->storage_depth &&
+        assign.value && !feed.incomplete && !feed.logic && feed.origins.size() == 1) {
         const auto& origin = feed.origins.front();
         const bool copy = isWholeSignal(*assign.value);
         const bool select = assign.value->unwrapImplicitConversions().kind == slang::ast::ExpressionKind::ElementSelect;
@@ -4171,6 +4287,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     // their bounded samples separate until both have been traced.
     std::vector<Origin> word;
     if (byRow) {
+        feed.unpack();
         word.swap(feed.origins);
         feed.compacted = 0;
     }
@@ -4194,16 +4311,26 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         condition = guard;
         routeReads(*guard, {}, {slice, false, true, "if"}, push);
     }
+    if (walk.isRetry() && feed.incomplete)
+        return false;
+    // Keep the usual samples if even one route is missing on retry.
+    // A separate memo protects complete routes at other destinations.
+    if (!walk.isRetry() && feed.incomplete.issues == TraceGap::origins) {
+        HierarchyWalk retry(outputs, g_extended->selector_retry, *g_instance_facts);
+        if (traceAssignment(assign, dest, incoming, edges, outputs, locals, known, retry, replaced, window))
+            return true;
+    }
     if (feed.incomplete)
         g_extended->incomplete[dest->hier_path].merge(feed.incomplete);
     if (feed.mayOmitSources())
         g_extended->missing_sources.insert(dest);
+    feed.unpack();
     if (!word.empty()) {
         word.insert(word.end(), feed.origins.begin(), feed.origins.end());
         word.swap(feed.origins);
         feed.compacted = 0;
     }
-    coalesce(feed, g_extended->paths);
+    coalesce(feed, g_extended->paths, false);
     auto eachWrite = [&](BitRange bits, bool aligned, auto&& live) {
         auto emit = [&](BitRange row) {
             if (replaced.empty()) {
@@ -4304,6 +4431,7 @@ void traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         if (!live)
             g_extended->masked.insert(it->second);
     }
+    return true;
 }
 
 void registerPorts(const slang::ast::InstanceSymbol& inst) {

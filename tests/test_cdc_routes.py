@@ -33,6 +33,9 @@ from check_project import (
 from check_project import expected as projection_labels
 from check_readers import readers
 from check_sampled_select import cases as sampled_selects
+from check_selectors import columns as selector_columns
+from check_selectors import design as selector_design
+from check_selectors import labels as selector_pins
 from check_sign import extensions
 from check_stages import stages
 from check_wide import designs
@@ -108,12 +111,15 @@ class RouteEvidence(unittest.TestCase):
                             actual.extend((a, b, role) for a in src for b in dst)
                     self.assertCountEqual(actual, expected, name)
 
-    def path_names(self, net, ref):
+    def path_names(self, net, ref, prefix=None, replacement=None):
+        if prefix and ref == prefix:
+            return self.path_names(net, replacement)
         if ref > 0:
             return [net["steps"][ref - 1]["name"]]
         self.assertLess(ref, 0)
         i = (-ref - 1) * 2
-        return self.path_names(net, net["joins"][i]) + self.path_names(net, net["joins"][i + 1])
+        return (self.path_names(net, net["joins"][i], prefix, replacement)
+                + self.path_names(net, net["joins"][i + 1], prefix, replacement))
 
     def test_additional_mapping_steps_are_local_to_their_own_ff_pair(self):
         for args in ((), ("--extended-checks",)):
@@ -495,6 +501,44 @@ endmodule""")
         for name, offset, rtl, labels in repeated_cases():
             inputs = {f"tx.{p}": "data" if labels[offset] == p else "absent" for p in "ab"}
             self.check_projection(f"{name}[{offset}]", rtl, inputs, "top.rx.q")
+
+    def test_selector_projection_preserves_gaps_roles_and_individual_paths(self):
+        for count, layout in ((5000, "tap"), (8193, "aliases"), (17500, "repeat"), (19456, "tap")):
+            with self.subTest(count=count, layout=layout):
+                rows, net = self.run_case(selector_design(count, layout), "--extended-checks")
+                expected = set(selector_pins(count, layout))
+                actual, partial = set(), set()
+                for i, (a, b, flags, *path) in enumerate(net["edges"]):
+                    name = net["nodes"][a]["name"].removeprefix("top.")
+                    self.assertEqual(net["nodes"][b]["name"], "top.q")
+                    if flags & 64:
+                        partial.add(name)
+                    item = net["bit_maps"][net["edge_bits"][i]]
+                    actual.update((name, *p) for p in self.mapping_pins(item))
+                    lanes = [item[k] for k in ("primary", "alternate") if k in item] + item.get("more", [])
+                    refs = net.get("more_paths", {}).get(str(i), [])
+                    for j, lane in enumerate(lanes):
+                        if lane["kind"] != "control":
+                            continue
+                        src, hi = lane["source"]
+                        self.assertEqual(hi, src + 1)
+                        index = int(name[1:])
+                        position = selector_columns(min(64, count - 64 * index)).index(src)
+                        if j < 2:
+                            steps = self.path_names(net, *(path if j else path[:1]))
+                        else:
+                            ref = refs if isinstance(refs, int) else refs[j - 2] if refs else path[0]
+                            steps = self.path_names(net, ref)
+                        alias = layout == "aliases" and lane["dest"] == [1, 2]
+                        self.assertEqual(steps, [f"top.s{index}_{position}", f"top.t{index}", "top.d", "top.d1",
+                                                 *([] if alias else ["top.d2"]), "top.q"])
+                self.assertFalse(actual - expected, next(iter(actual - expected), None))
+                missing = expected - actual
+                self.assertTrue({p[0] for p in missing} <= partial)
+                self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), bool(partial))
+                if count <= 17500:
+                    self.assertEqual(len(missing), 0)
+                    self.assertFalse(partial)
 
     def test_repeated_groups_keep_both_producers_beyond_the_projection_limit(self):
         for copies in (4, 256, 257):

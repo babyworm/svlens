@@ -276,6 +276,11 @@ unresolved; a selected bit does not establish timing or mode safety.
   establish a physical combinational loop. `origin_limit` and
   `traversal_limit` add the integer `limit` for projected routes and
   expanded signals, respectively. A report can contain multiple groups.
+  The projected route limit is measured in 4,096 full origin slots per
+  projection. If this alone cuts a register assignment, a second walk
+  can store multiple control slices per slot, retaining individual ranges
+  and RTL paths. Only a complete retry replaces the original sample. This
+  budget does not limit the total memory of the analysis.
   These rows describe coverage and make no CDC safety claim.
 - `id` -- `<CATEGORY>-<n>` (for example `VIOLATION-1`, `INFO-3`; clock-mux
   records read `VIOLATION-CLKMUX-<n>`, named req/ack reviews

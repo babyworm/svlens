@@ -179,6 +179,22 @@ role combinations should remain visible. Check every payload example
 against its pins and mark any omitted mapping as partial. A capture
 can carry a trace limit notice while some of its input maps are complete.
 
+## Independent mux selectors
+
+Run `python3 -B bench/cdc_structural/routes/check_selectors.py` with Yosys
+on PATH. Six sizes from 4,094 to 19,456 selectors each drive a parity
+tree followed by a repeated capture, two different aliases or a capture
+with two direct taps. The 18 designs have 291,762 structural combinations
+of source bit, destination bit and role. The script checks clocks, D pins,
+mux arms and selectors, then every reduction input before optimization.
+
+Each full group of 64 selects skips bit 32. The tap layout also samples
+that bit of the first register as data and uses bit 0 in both roles.
+Check the recorded intermediate RTL steps for each selector separately.
+A partial map may omit examples but cannot fill a hole or switch roles.
+The parity output may cancel for some inputs. These are connectivity
+labels and do not establish a timing violation.
+
 ## Dynamic reads of sampled buses
 
 Run `python3 -B check_sampled_select.py` with Icarus and Yosys on PATH.

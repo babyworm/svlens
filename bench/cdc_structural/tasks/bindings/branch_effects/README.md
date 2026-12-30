@@ -264,3 +264,29 @@ it sampled zero into `q`. The three-bit index is 7 and the vector ends
 at 3. Icarus 14.0 (`eb2f75a2a`) and both Yosys 0.72+34 (`f91aacab1`)
 frontends retain the previous one. This version-specific observation
 is outside the label checks.
+
+### Signed addresses and declared bounds
+
+The separate `range_cases()` suite covers 12 designs and 142 FF pairs.
+Run it from this directory with the following command.
+
+```sh
+python3 -B check_dynamic_index.py --ranges --save out
+```
+
+`bare` writes the indexed bit unconditionally. `guard` writes only
+when the selector is one and has no else arm. `mixed` selects between
+a fixed and an indexed write, including on the one-bit vectors
+`[1:1]` and `[-1:-1]`. In case names `m2` denotes index −2.
+
+The address denotes an RTL index in either declaration direction.
+For `saved[5:2]`, address bits `10` select bit 2 when unsigned and
+denote −2 when signed. A signed two-bit address cannot reach any bit
+of that vector. The previous data survives even when the guard is
+true. The same reasoning applies to an unsigned address and an
+entirely negative range. A reachable fixed write remains live.
+
+The checker exercises 46,080 four-state RTL captures, including 22,400
+attempts with an unknown address. Each frontend proves 736 binary
+states, including 288 attempts outside the declared range. The same
+pin checks, binary influence checks and separate X/Z counts apply.

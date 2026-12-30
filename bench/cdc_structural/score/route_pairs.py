@@ -143,7 +143,8 @@ def cases():
                           ("branch_effects_lanes", branch_effects.lane_cases()),
                           ("branch_effects_split", split.cases()), ("branch_effects_gaps", split.gaps()),
                           ("branch_effects_overlap", overlap.cases()),
-                          ("branch_effects_indexed", dynamic_index.cases())):
+                          ("branch_effects_indexed", dynamic_index.cases()),
+                          ("branch_effects_bounds", dynamic_index.range_cases())):
         for sample in samples:
             alerts = [(s, d, rule) for _, s, d, _, _, _, rule in sample.labels]
             graph = [(s, d, role) for _, s, d, _, _, role, _ in sample.labels]

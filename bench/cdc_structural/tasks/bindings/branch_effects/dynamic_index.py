@@ -14,9 +14,37 @@ class Sample:
     observed: int
     prior: str = "u"
     domain: str = "src"
+    low: int = 0
+    ascending: bool = False
+    signed: bool = False
+    store: str = "mixed"
+
+    @property
+    def bounds(self):
+        high = self.low + self.size - 1
+        return (self.low, high) if self.ascending else (high, self.low)
+
+    @property
+    def addressed(self):
+        first = -(1 << (self.width - 1)) if self.signed else 0
+        return first <= self.observed < first + (1 << self.width)
+
+    def decode(self, bits):
+        value = int(bits, 2)
+        return value - (1 << self.width) if self.signed and bits[0] == "1" else value
+
+    def writes_index(self, sel):
+        if self.store == "guard":
+            return sel == "1"
+        return self.store == "bare" or sel != "1"
 
     @property
     def name(self):
+        if self.low or self.ascending or self.signed or self.store != "mixed":
+            left, right = self.bounds
+            sign = "s" if self.signed else "u"
+            name = f"{self.site}_{self.store}_{sign}{self.width}_{left}_{right}_r{self.observed}"
+            return name.replace("-", "m")
         return f"{self.site}_{self.domain}_w{self.width}_n{self.size}_f{self.fixed}_r{self.observed}_{self.prior}"
 
     @property
@@ -32,13 +60,14 @@ class Sample:
     def pin_roles(self):
         # The dynamic address can always miss. A narrower address may
         # never reach the selected bit, even if the fixed branch can.
-        fixed = self.fixed == self.observed
-        addressed = self.observed < 1 << self.width
+        fixed = self.store == "mixed" and self.fixed == self.observed
+        addressed = self.addressed
+        control = self.store != "bare" and (fixed or addressed)
         direct = {s: "data" if s == "u" else "absent" for s in self.sources}
         selected = {
             "p": "data" if fixed else "absent",
             "d": "data" if addressed else "absent",
-            "t": "control" if fixed or addressed else "absent",
+            "t": "control" if control else "absent",
             "u": "data" if self.prior == "u" else "absent",
         }
         selected.update({s: "control" if addressed else "absent" for s in self.sources[4:]})
@@ -65,10 +94,9 @@ class Sample:
         # Unknown indices do not update a bit. The else arm runs on X/Z.
         index = "".join(addr)
         result = "0" if self.prior == "pre" else u
-        if t == "1":
-            if self.fixed == self.observed:
-                result = p
-        elif set(index) <= set("01") and int(index, 2) == self.observed:
+        if self.store == "mixed" and t == "1" and self.fixed == self.observed:
+            result = p
+        elif self.writes_index(t) and set(index) <= set("01") and self.decode(index) == self.observed:
             result = d
         if self.prior == "post":
             result = p
@@ -84,10 +112,17 @@ class Sample:
             if writes:
                 blocks.append(f"    always_ff @(posedge {clk}) begin {writes} end")
         ff = "\n".join(blocks)
-        body = [f"logic [{self.size - 1}:0] saved;", f"saved = {{{self.size}{{prior}}}};"]
+        left, right = self.bounds
+        sign = "signed " if self.signed else ""
+        body = [f"logic [{left}:{right}] saved;", f"saved = {{{self.size}{{prior}}}};"]
         if self.prior == "pre":
             body.append(f"saved[{self.observed}] = 1'b0;")
-        body.append(f"if (sel) saved[{self.fixed}] = hi; else saved[idx] = lo;")
+        if self.store == "bare":
+            body.append("saved[idx] = lo;")
+        elif self.store == "guard":
+            body.append("if (sel) saved[idx] = lo;")
+        else:
+            body.append(f"if (sel) saved[{self.fixed}] = hi; else saved[idx] = lo;")
         if self.prior == "post":
             body.append(f"saved[{self.observed}] = hi;")
         body.append(f"choose = saved[{self.observed}];")
@@ -118,7 +153,7 @@ class Sample:
            output logic {outs}, q, snapshot);
 {ff}
 
-    function automatic logic choose(input logic hi, lo, sel, prior, input logic [{self.width - 1}:0] idx);
+    function automatic logic choose(input logic hi, lo, sel, prior, input logic {sign}[{self.width - 1}:0] idx);
         {update}
     endfunction
 
@@ -156,3 +191,25 @@ def cases():
             yield Sample(site, 2, 4, 3, 3, prior)
         yield Sample(site, 2, 4, 3, 3, "u", "dst")
     yield Sample("temporary", 2, 4, 3, 3, "u", "addr_dst")
+
+
+def range_cases():
+    # Keep the address bits identical while changing which indices they denote.
+    for site, store, width, signed, left, right, read in (
+        ("inside", "bare", 2, True, 5, 2, 2),
+        ("inside", "bare", 2, False, 5, 2, 2),
+        ("after", "guard", 2, False, -1, -4, -1),
+        ("after", "guard", 2, True, -1, -4, -1),
+        ("temporary", "guard", 2, False, 4, 7, 7),
+        ("temporary", "guard", 2, True, -2, 1, -2),
+        ("inner", "mixed", 2, True, 5, 2, 5),
+        ("inner", "mixed", 2, True, -1, -1, -1),
+        ("inner", "mixed", 2, False, 1, 1, 1),
+        ("inner", "bare", 2, False, 1, -2, -2),
+        ("inner", "bare", 2, True, 1, -2, -2),
+        ("inner", "guard", 1, True, 0, -1, -1),
+    ):
+        yield Sample(
+            site, width, abs(left - right) + 1, left, read, low=min(left, right),
+            ascending=left < right, signed=signed, store=store,
+        )

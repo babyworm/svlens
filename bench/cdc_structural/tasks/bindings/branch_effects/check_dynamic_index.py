@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING or __package__:
     from . import check_labels as oracle
-    from .dynamic_index import cases
+    from .dynamic_index import cases, range_cases
 else:
     import check_labels as oracle
-    from dynamic_index import cases
+    from dynamic_index import cases, range_cases
 
 LABELS = Path(__file__).with_name("dynamic_index_labels.csv")
 
@@ -59,7 +59,10 @@ def check_pins(cwd, case, frontend):
                 continue
             cell, lane = drivers[wire]
             kind = cell["type"]
-            if kind not in ("$mux", "$bwmux", "$demux", "$shift", "$neg", "$not", "$and", "$or", "$lt"):
+            if kind not in (
+                "$mux", "$bwmux", "$demux", "$shift", "$neg", "$not", "$and", "$or",
+                "$lt", "$ge", "$logic_and", "$sub",
+            ):
                 raise ValueError(f"{case.name}: unexpected {kind} on {dst}")
             for pin, bits in cell["connections"].items():
                 if cell["port_directions"][pin] != "input":
@@ -71,27 +74,32 @@ def check_pins(cwd, case, frontend):
                 control = pin == "S" or (kind == "$shift" and pin == "B")
                 todo.extend((bit, "control" if control else role) for bit in bits)
         expected = {(s, role) for s, role in pins.items() if role != "absent"}
-        # At proc a one-bit index may still feed a four-bit shifter or
-        # decoder. SAT and binary input flips decide which rows can change.
-        unreachable = dst == "q" and case.observed >= 1 << case.width
-        allowed = {("t", "control"), ("a0", "control"), ("d", "data")} if unreachable else set()
+        # A decoder can feed a lane outside the representable address
+        # range. Binary input flips and SAT decide which lanes can change.
+        allowed = set()
+        if dst == "q" and not case.addressed:
+            allowed.add(("d", "data"))
+            if case.store != "bare":
+                allowed.add(("t", "control"))
+            allowed.update((s, "control") for s in case.sources[4:])
         if expected - live or live - expected - allowed:
             raise ValueError(f"{case.name}: {frontend} {dst}: {live} != {expected}")
         extras.extend(f"{s}->{dst}" for s, _ in sorted(live - expected))
     return extras
 
 
-def unknown_write(bits):
-    return bits[2] != "1" and not set(bits[4:]) <= {"0", "1"}
+def unknown_write(case, bits):
+    return case.writes_index(bits[2]) and not set(bits[4:]) <= {"0", "1"}
 
 
-def verify(out):
-    suite = list(cases())
-    with LABELS.open(newline="") as stream:
+def verify(out, ranges=False):
+    suite = list(range_cases() if ranges else cases())
+    labels = LABELS.with_name("index_range_labels.csv") if ranges else LABELS
+    with labels.open(newline="") as stream:
         if list(csv.reader(stream)) != [list(oracle.FIELDS)] + [
             list(row) for case in suite for row in case.labels
         ]:
-            raise ValueError("dynamic_index_labels.csv and generated labels disagree")
+            raise ValueError(f"{labels.name} and generated labels disagree")
     counts, structural = Counter(), {}
     for case in suite:
         cwd = out / case.name
@@ -108,8 +116,11 @@ def verify(out):
             (cwd / stimulus).write_text("\n".join(rows) + "\n")
         oracle.replay_differences(cwd, case, "top.sv", case.sources, vectors, binary)
         counts.update(designs=1, rtl=len(vectors), binary=len(binary))
-        counts["out_of_range_writes"] += sum(v[2] == "0" and int(v[4:], 2) >= case.size for v in binary)
-        counts["unknown_index_writes"] += sum(unknown_write(v) for v in vectors)
+        valid = range(case.low, case.low + case.size)
+        counts["out_of_range_writes"] += sum(
+            case.writes_index(v[2]) and case.decode(v[4:]) not in valid for v in binary
+        )
+        counts["unknown_index_writes"] += sum(unknown_write(case, v) for v in vectors)
         for frontend in ("slang", "native"):
             # Save unmodified proc pins before lowering $bwmux for Icarus.
             extras = oracle.synthesize(
@@ -129,16 +140,17 @@ def verify(out):
                 diffs = oracle.replay_differences(cwd, case, name + ".sv", case.sources, vectors, binary)
                 counts[name + "_binary"] += len(binary)
                 counts[name + "_xz_diffs"] += len(diffs)
-                counts[name + "_unknown_index_diffs"] += sum(unknown_write(v) for v in diffs)
+                counts[name + "_unknown_index_diffs"] += sum(unknown_write(case, v) for v in diffs)
     return {"checked": dict(counts), "proc_only": structural}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--save", type=Path, help="Keep stimuli, netlists and proof logs")
+    parser.add_argument("--ranges", action="store_true", help="Check signed addresses and packed bounds")
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
-        report = verify(args.save or Path(tmp))
+        report = verify(args.save or Path(tmp), args.ranges)
     print(json.dumps(report, indent=2))
 
 

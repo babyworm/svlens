@@ -115,7 +115,8 @@ and complementary guards add 10 to each view. Control flow adds 192
 pairs to each view. [Conditional function writes](../tasks/bindings/branch_effects/README.md)
 add 120 scalar pairs, 288 packed-bit pairs, 168 pairs for disjoint writes
 plus 54 pairs for unchanged middle bits, 342 pairs for overlapping
-ranges and 358 pairs for indexed local writes to each view. A caller
+ranges, 358 pairs for indexed local writes and 142 pairs for signed
+addresses and declared bounds to each view. A caller
 may sample the previous or updated value depending on the index and
 statement order. Count active pairs in pressure cases as misses when
 only a coverage notice is available.

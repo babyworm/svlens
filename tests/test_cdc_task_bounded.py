@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from dataclasses import replace
 from itertools import chain
 from pathlib import Path
 from types import SimpleNamespace
@@ -448,6 +449,23 @@ class BoundedTasks(unittest.TestCase):
 
     def test_indexed_function_locals_keep_the_live_payload_address_and_prior_value(self):
         self.check_branch_effects(dynamic_index.SITES, dynamic_index.cases)
+
+    def test_indexed_function_writes_honor_declared_bounds_and_address_signedness(self):
+        self.check_branch_effects(dynamic_index.SITES, dynamic_index.range_cases)
+
+    def test_signed_singleton_vectors_preserve_the_same_bit_as_unsigned_locals(self):
+        def singletons():
+            for case in dynamic_index.range_cases():
+                if case.size == 1:
+                    for store in ("mixed", "bare", "guard"):
+                        yield replace(case, store=store)
+
+        def signed_local(case):
+            decl = f"logic [{case.low}:{case.low}] saved;"
+            self.assertIn(decl, case.rtl)
+            return case.rtl.replace(decl, f"logic signed [{case.low}:{case.low}] saved;")
+
+        self.check_branch_effects(dynamic_index.SITES, singletons, signed_local)
 
     def test_dynamic_function_slices_do_not_merge_as_a_fixed_write(self):
         case = branch_effects.Sample("direct", "inner", "src", (1, 0, 1, 1))

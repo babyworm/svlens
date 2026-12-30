@@ -2153,13 +2153,29 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
     if (!write || sub.subroutineKind != SubroutineKind::Function)
         return write;
     const auto* bit = write->left().as_if<ElementSelectExpression>();
-    if (!bit || bit->selector().getConstant())
+    if (!bit)
         return write;
     const auto* base = bit->value().as_if<NamedValueExpression>();
-    auto& index = const_cast<Expression&>(bit->selector());
     if (!base || !declaredIn(base->symbol, sub) || base->symbol.kind != SymbolKind::Variable ||
-        !base->type->isSimpleBitVector() || !base->type->hasFixedRange() || bit->type->getBitWidth() != 1 ||
-        !index.type->isIntegral() || !pureTaskExpression(index) || !pureTaskExpression(write->right()))
+        !base->type->isSimpleBitVector() || !base->type->hasFixedRange() || bit->type->getBitWidth() != 1)
+        return write;
+    // Both arms of a one-bit vector update have the declared storage
+    // type. Its bit-select alone would always be unsigned.
+    auto assign = [&](Expression& target, Expression& rhs) {
+        auto* value = &rhs;
+        if (!target.type->isMatching(*rhs.type))
+            value =
+                nodes.emplace<ConversionExpression>(*target.type, ConversionKind::Implicit, rhs, write->sourceRange);
+        return nodes.emplace<AssignmentExpression>(std::nullopt, false, *target.type, target, *value, nullptr,
+                                                   write->sourceRange);
+    };
+    auto& index = const_cast<Expression&>(bit->selector());
+    if (index.getConstant()) {
+        if (base->type->getBitWidth() == 1 && constantBitSpan(*bit))
+            return assign(const_cast<NamedValueExpression&>(*base), const_cast<Expression&>(write->right()));
+        return write;
+    }
+    if (!index.type->isIntegral() || !pureTaskExpression(index) || !pureTaskExpression(write->right()))
         return nullptr;
     const auto width = index.type->getBitWidth();
     const bool sign = index.type->isSigned();
@@ -2169,8 +2185,12 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
     const auto limit = int64_t{1} << std::min<unsigned>(32, width - unsigned(sign));
     const auto lower = std::max<int64_t>(range.lower(), sign ? -limit : 0);
     const auto upper = std::min<int64_t>(range.upper(), limit - 1);
-    if (lower > upper)
-        return nullptr;
+    if (lower > upper) {
+        // No index encoding selects a bit of this local. A self assignment
+        // marks an empty write for the branch merge below.
+        auto& name = const_cast<NamedValueExpression&>(*base);
+        return assign(name, name);
+    }
     // The binder charges the full expression cost, including substituted
     // arguments. Avoid building a tree that cannot fit even before binding.
     if (uint64_t(upper - lower + 1) > expansion.expressions / 5)
@@ -2202,7 +2222,7 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
     Expression* value = bits.front();
     if (bits.size() > 1)
         value = nodes.emplace<ConcatenationExpression>(*lhs->type, nodes.copyFrom<Expression*>(bits), span);
-    return nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs->type, *lhs, *value, nullptr, span);
+    return assign(*lhs, *value);
 }
 
 // Two overlapping writes form one continuous field. Each branch
@@ -2304,6 +2324,17 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         const auto* alt = target(no->left());
         if (!alt || &alt->symbol != &ref->symbol)
             return nullptr;
+        auto keep = [&](const AssignmentExpression& other) {
+            auto& lhs = const_cast<Expression&>(other.left());
+            return nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs.type, lhs, lhs, nullptr,
+                                                       stmt.sourceRange);
+        };
+        // An unreachable indexed arm retains only the opposite arm's
+        // selected bits. Untouched lanes must not depend on the branch.
+        if (&yes->left() == &yes->right())
+            yes = keep(*no);
+        else if (&no->left() == &no->right())
+            no = keep(*yes);
         const auto a = constantBitSpan(yes->left()), b = constantBitSpan(no->left());
         split = a != b;
         if (split) {
@@ -2321,6 +2352,12 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
     if (!test->type->isIntegral())
         return nullptr;
     const auto range = stmt.sourceRange;
+    if (&yes->left() == &yes->right() && (!no || &no->left() == &no->right())) {
+        if (!pureTaskExpression(*test))
+            return nullptr;
+        expansion.remaining = remaining;
+        return nodes.emplace<ExpressionStatement>(*const_cast<AssignmentExpression*>(yes), range);
+    }
     Expression* key;
     if (branch) {
         // A procedural if with no known one takes the false arm. A raw
@@ -2893,6 +2930,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 const bool shared = instanceSignal(lhs->symbol);
                 if (shared ? !allowWrites : !locals.contains(&lhs->symbol))
                     return false;
+                if (&write->left() == &write->right())
+                    return true;
                 const auto before = expansion.expressions;
                 auto* value = self(self, write->right(), depth + 1, false, allowWrites);
                 if (!value || !write->left().type->isEquivalent(*value->type))

@@ -554,6 +554,10 @@ static void writeHoldLimits(std::ostream& out, const auto& check, const char* pr
         if (stop->folded_gates)
             out << " Folded clock gates: " << stop->folded_gates << ".";
         out << "\n";
+        if (const auto& cycle = stop->cycle)
+            out << prefix << "  After " << cycle->reset << " (active " << cycle->reset_active << ") releases, "
+                << cycle->state_bits << " divider bits repeat from parent edge " << cycle->start << " every "
+                << cycle->period << " parent edges without the requested edge.\n";
         for (const auto& pin : stop->driver_inputs) {
             out << prefix << "  " << pin.role << " " << pin.signal;
             if (!pin.event.empty())
@@ -2437,6 +2441,10 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                     if (stop->failed_step)
                         out << ", \"failed_step\": " << stop->failed_step
                             << ", \"parent_edges\": " << stop->parent_edges;
+                    if (const auto& cycle = stop->cycle)
+                        out << ", \"cycle\": {\"start\": " << cycle->start << ", \"period\": " << cycle->period
+                            << ", \"state_bits\": " << cycle->state_bits << ", \"reset\": \""
+                            << jsonEscape(cycle->reset) << "\", \"reset_active\": " << cycle->reset_active << "}";
                     out << "}";
                 }
                 if (const auto advice = holdLimitAdvice(result); !advice.empty())

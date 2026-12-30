@@ -7440,6 +7440,24 @@ private:
         auto left = query_.max_depth;
         auto& state = divider.state;
         auto next = state;
+        // Record the entire autonomous state, never just the output bit.
+        // The two maps may visit their keys in different orders after a swap.
+        Word order;
+        for (const auto& [bit, _] : state)
+            order.push_back(bit);
+        using Key = std::bitset<MaxTracked>;
+        std::unordered_map<Key, size_t> seen;
+        auto repeat = [&]() -> std::optional<size_t> {
+            Key key;
+            for (size_t i = 0; i < order.size(); ++i)
+                key[i] = state.at(order[i]);
+            if (const auto it = seen.find(key); it != seen.end())
+                return it->second;
+            // Keep this diagnostic bounded even for a very deep search.
+            if (seen.size() < 4096)
+                seen.emplace(key, query_.max_depth - left);
+            return {};
+        };
         for (size_t step = 0; step < edge_order_.size(); ++step) {
             if (edge_order_[step] != event)
                 continue;
@@ -7452,6 +7470,8 @@ private:
                                   std::to_string(stop.parent_edges) + " parent edges, " + message;
                 return false;
             };
+            seen.clear();
+            repeat();
             for (size_t count = 1;; ++count) {
                 if (!left)
                     return block("parent_depth",
@@ -7480,6 +7500,16 @@ private:
                 if (state.at(output) != next.at(output) && state.at(output) != bool(divider.edge & 1)) {
                     divider.evidence->ticks.push_back({step + 1, count});
                     break;
+                }
+                if (const auto start = repeat()) {
+                    const auto period = query_.max_depth - left - *start;
+                    const auto& evidence = *divider.evidence;
+                    divider.blocked->cycle.emplace(*start, period, order.size(), evidence.reset, evidence.reset_active);
+                    return block("cycle_without_edge", "the divider returned to its state at parent edge " +
+                                                           std::to_string(*start) + " without the required " +
+                                                           evidence.generated_event + ". The cycle lasts " +
+                                                           std::to_string(period) + " parent edges after release of " +
+                                                           evidence.reset + ". Check reset and mode assumptions.");
                 }
             }
         }

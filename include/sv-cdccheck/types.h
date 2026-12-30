@@ -591,6 +591,12 @@ struct HoldCheck {
         size_t folded_gates = 0;
         std::string blocker;
         size_t failed_step = 0, parent_edges = 0;
+        struct Cycle {
+            size_t start, period, state_bits;
+            std::string reset;
+            int reset_active;
+        };
+        std::optional<Cycle> cycle;
         struct DriverInput {
             std::string role, signal;
             std::string reg, clock, event;

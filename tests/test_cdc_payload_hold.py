@@ -1493,6 +1493,63 @@ set_case_analysis -name enable -value 1
                     self.assertIn("divider_steps.p", hold["reason"])
                 self.assertEqual(self.divider_steps(*extra)["status"], "violated")
 
+    def divider_cycle(self, case, depth=10, *, rtl=None):
+        path = Path(circuits.__file__).parent / "cycle"
+        top = "cycle_driver"
+        with tempfile.TemporaryDirectory() as tmp:
+            wave = Path(tmp) / "waves"
+            source = path / "cycle.sv"
+            if rtl is not None:
+                source = Path(tmp) / "custom.sv"
+                source.write_text(rtl)
+            _, rows = self.crossings(top, "--sgdc", path / "mode.sgdc", "-D", case,
+                                     "--data-hold-direct", top + ".stage1", "--data-hold-vcd", wave,
+                                     "--data-hold-depth", str(depth), rtl=[source])
+            row, = [r for r in rows if r["source"] == top + ".payload" and r["dest"] == top + ".stage1"]
+            hold = row["hold_check"]
+            if hold["status"] == "unproven":
+                self.assertEqual(hold["trace"], [])
+                self.assertNotIn("vcd", hold)
+                self.assertNotIn("divider_replay", hold)
+                self.assertFalse(list(wave.glob("*.vcd")))
+            return hold
+
+    def test_divider_cycle_explains_the_missing_edge_only_after_a_complete_repeat(self):
+        for case, start, step in [("CYCLE", 0, 2), ("PREFIX", 1, 2), ("ONCE", 1, 3)]:
+            for depth in (start + 3, 10):
+                with self.subTest(case=case, depth=depth):
+                    hold = self.divider_cycle(case, depth)
+                    self.assertEqual(hold["status"], "unproven")
+                    stop = hold["clock_replay"]
+                    self.assertEqual(stop["blocker"], "cycle_without_edge")
+                    self.assertEqual((stop["failed_step"], stop["parent_edges"]), (step, start + 3))
+                    self.assertEqual(stop["cycle"], {"start": start, "period": 3, "state_bits": 4,
+                                                     "reset": "cycle_driver.rst_n", "reset_active": 0})
+                    self.assertIn("3 parent edges", hold["reason"])
+                    self.assertNotIn("--data-hold-depth", hold["reason"])
+
+    def test_divider_cycle_preserves_late_real_edges_reset_reassertion_and_short_depth(self):
+        late = self.divider_cycle("LATE")
+        self.assertEqual(late["status"], "violated")
+        self.assertEqual(late["divider_replay"]["ticks"], [{"step": 2, "parent_edges": 3}])
+        for case, depth, blocker in [("REASSERT", 10, "control_reasserted"), ("PREFIX", 3, "parent_depth")]:
+            with self.subTest(case=case):
+                hold = self.divider_cycle(case, depth)
+                self.assertEqual(hold["status"], "unproven")
+                self.assertEqual(hold["clock_replay"]["blocker"], blocker)
+                self.assertNotIn("cycle", hold["clock_replay"])
+
+    def test_divider_cycle_uses_the_requested_negative_edge(self):
+        base = (Path(circuits.__file__).parent / "cycle/cycle.sv").read_text()
+        rtl = base.replace("posedge div", "negedge div").replace("div <= 0;", "div <= 1;")
+        late = self.divider_cycle("LATE", rtl=rtl)
+        self.assertEqual(late["status"], "violated")
+        self.assertEqual(late["divider_replay"]["generated_event"], "negedge")
+        hold = self.divider_cycle("CYCLE", rtl=rtl)
+        self.assertEqual(hold["status"], "unproven")
+        self.assertEqual(hold["clock_replay"]["cycle"]["period"], 3)
+        self.assertIn("negedge", hold["reason"])
+
     def test_divider_replay_carries_state_between_requested_ticks(self):
         hold = self.divider_steps("--data-hold-depth", "5")
         self.assertEqual(hold["status"], "violated")

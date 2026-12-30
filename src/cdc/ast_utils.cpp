@@ -2165,8 +2165,10 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
     }
     auto& index = const_cast<Expression&>(bit->selector());
     const auto* base = bit->value().as_if<NamedValueExpression>();
-    if (!base || !declaredIn(base->symbol, sub) || base->symbol.kind != SymbolKind::Variable ||
-        !base->type->isSimpleBitVector() || !base->type->hasFixedRange() || bit->type->getBitWidth() != 1)
+    // Shared stores still pass the caller's ordering and alias checks.
+    if (!base || (!declaredIn(base->symbol, sub) && !instanceSignal(base->symbol)) ||
+        base->symbol.kind != SymbolKind::Variable || !base->type->isSimpleBitVector() || !base->type->hasFixedRange() ||
+        bit->type->getBitWidth() != 1)
         return index.getConstant() ? write : unresolved(index);
     // Both arms of a one-bit vector update have the declared storage
     // type. Its bit-select alone would always be unsigned.
@@ -2194,7 +2196,7 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
     const auto lower = std::max<int64_t>(range.lower(), sign ? -limit : 0);
     const auto upper = std::min<int64_t>(range.upper(), limit - 1);
     if (lower > upper) {
-        // No index encoding selects a bit of this local. A self assignment
+        // No index encoding selects a bit of this vector. A self assignment
         // marks an empty write for the branch merge below.
         auto& name = const_cast<NamedValueExpression&>(*base);
         return assign(name, name);

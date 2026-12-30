@@ -18,6 +18,7 @@ class Sample:
     ascending: bool = False
     signed: bool = False
     store: str = "mixed"
+    shared: bool = False
 
     @property
     def bounds(self):
@@ -40,19 +41,23 @@ class Sample:
 
     @property
     def name(self):
+        prefix = "shared_" if self.shared else ""
         if self.low or self.ascending or self.signed or self.store != "mixed":
             left, right = self.bounds
             sign = "s" if self.signed else "u"
             name = f"{self.site}_{self.store}_{sign}{self.width}_{left}_{right}_r{self.observed}"
-            return name.replace("-", "m")
-        return f"{self.site}_{self.domain}_w{self.width}_n{self.size}_f{self.fixed}_r{self.observed}_{self.prior}"
+            return prefix + name.replace("-", "m")
+        return (
+            f"{prefix}{self.site}_{self.domain}_w{self.width}_n{self.size}"
+            f"_f{self.fixed}_r{self.observed}_{self.prior}"
+        )
 
     @property
     def sources(self):
         return ("p", "d", "t", "u", *(f"a{i}" for i in reversed(range(self.width))))
 
     def clock(self, source):
-        local = self.domain == "dst" and source in ("p", "d", "t")
+        local = self.domain == "same" or (self.domain == "dst" and source in ("p", "d", "t"))
         local |= self.domain == "addr_dst" and source.startswith("a")
         return "dst_clk" if local else "src_clk"
 
@@ -73,6 +78,8 @@ class Sample:
         selected.update({s: "control" if addressed else "absent" for s in self.sources[4:]})
         if self.prior == "post":
             selected = {s: "data" if s == "p" else "absent" for s in self.sources}
+        if self.shared:
+            return {"q": direct, "snapshot": direct if self.site == "before" else selected}
         return {"q": selected, "snapshot": direct}
 
     @property
@@ -100,6 +107,8 @@ class Sample:
             result = d
         if self.prior == "post":
             result = p
+        if self.shared:
+            return u + (u if self.site == "before" else result)
         return result + u
 
     @property
@@ -114,8 +123,9 @@ class Sample:
         ff = "\n".join(blocks)
         left, right = self.bounds
         sign = "signed " if self.signed else ""
-        body = [f"logic [{left}:{right}] saved;", f"saved = {{{self.size}{{prior}}}};"]
-        if self.prior == "pre":
+        decl = f"logic [{left}:{right}] saved;"
+        body = [] if self.shared else [decl, f"saved = {{{self.size}{{prior}}}};"]
+        if self.prior == "pre" and not self.shared:
             body.append(f"saved[{self.observed}] = 1'b0;")
         if self.store == "bare":
             body.append("saved[idx] = lo;")
@@ -123,9 +133,10 @@ class Sample:
             body.append("if (sel) saved[idx] = lo;")
         else:
             body.append(f"if (sel) saved[{self.fixed}] = hi; else saved[idx] = lo;")
-        if self.prior == "post":
+        if self.prior == "post" and not self.shared:
             body.append(f"saved[{self.observed}] = hi;")
-        body.append(f"choose = saved[{self.observed}];")
+        formal = "bypass" if self.shared else "prior"
+        body.append("choose = bypass;" if self.shared else f"choose = saved[{self.observed}];")
         update = "\n        ".join(body)
 
         def fn(names):
@@ -145,15 +156,26 @@ class Sample:
             if self.site == "temporary":
                 capture = f"logic tmp;\n        tmp = {fn(names)};\n        q <= tmp;"
         task = f"receive({call});"
+        snap = f"snapshot <= saved[{self.observed}];" if self.shared else "snapshot <= u;"
+        if self.shared and self.prior == "post":
+            snap = f"saved[{self.observed}] = p;\n        " + snap
         if self.site == "inside":
-            capture += "\n        snapshot <= u;"
+            capture += "\n        " + snap
+        elif self.site == "before":
+            task = snap + "\n        " + task
         else:
-            task += "\n        snapshot <= u;"
+            task += "\n        " + snap
+        if self.shared:
+            ff = f"    {decl}\n{ff}"
+            init = f"saved = {{{self.size}{{u}}}};\n        "
+            if self.prior == "pre":
+                init += f"saved[{self.observed}] = 1'b0;\n        "
+            task = init + task
         return f"""module top(input logic src_clk, dst_clk, {ins},
            output logic {outs}, q, snapshot);
 {ff}
 
-    function automatic logic choose(input logic hi, lo, sel, prior, input logic {sign}[{self.width - 1}:0] idx);
+    function automatic logic choose(input logic hi, lo, sel, {formal}, input logic {sign}[{self.width - 1}:0] idx);
         {update}
     endfunction
 
@@ -191,6 +213,23 @@ def cases():
             yield Sample(site, 2, 4, 3, 3, prior)
         yield Sample(site, 2, 4, 3, 3, "u", "dst")
     yield Sample("temporary", 2, 4, 3, 3, "u", "addr_dst")
+
+
+def shared_cases():
+    """The result bypasses the update. The caller samples its effect separately."""
+    for site in SITES:
+        yield Sample(site, 2, 4, 3, 3, shared=True)
+        yield Sample(site, 1, 2, 1, 0, domain="dst", shared=True)
+    yield Sample("before", 2, 4, 3, 3, shared=True)
+    yield Sample("inner", 1, 4, 3, 2, shared=True)
+    yield Sample("temporary", 1, 4, 3, 3, shared=True)
+    yield Sample("after", 2, 4, 3, 3, prior="post", shared=True)
+    yield Sample("inner", 2, 4, 3, 3, prior="pre", shared=True)
+    yield Sample("inside", 2, 4, 3, 3, domain="addr_dst", shared=True)
+    yield Sample("after", 2, 4, 3, 3, domain="same", shared=True)
+    yield Sample("temporary", 2, 4, 3, 3, store="bare", shared=True)
+    yield Sample("inner", 2, 4, -2, -2, low=-2, ascending=True, signed=True, store="guard", shared=True)
+    yield Sample("inside", 2, 4, 5, 2, low=2, signed=True, store="bare", shared=True)
 
 
 def range_cases():

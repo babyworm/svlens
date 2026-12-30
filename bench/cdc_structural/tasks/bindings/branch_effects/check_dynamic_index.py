@@ -11,10 +11,10 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING or __package__:
     from . import check_labels as oracle
-    from .dynamic_index import cases, range_cases
+    from .dynamic_index import cases, range_cases, shared_cases
 else:
     import check_labels as oracle
-    from dynamic_index import cases, range_cases
+    from dynamic_index import cases, range_cases, shared_cases
 
 LABELS = Path(__file__).with_name("dynamic_index_labels.csv")
 
@@ -77,7 +77,7 @@ def check_pins(cwd, case, frontend):
         # A decoder can feed a lane outside the representable address
         # range. Binary input flips and SAT decide which lanes can change.
         allowed = set()
-        if dst == "q" and not case.addressed:
+        if dst == ("snapshot" if case.shared else "q") and not case.addressed:
             allowed.add(("d", "data"))
             if case.store != "bare":
                 allowed.add(("t", "control"))
@@ -92,9 +92,13 @@ def unknown_write(case, bits):
     return case.writes_index(bits[2]) and not set(bits[4:]) <= {"0", "1"}
 
 
-def verify(out, ranges=False):
-    suite = list(range_cases() if ranges else cases())
-    labels = LABELS.with_name("index_range_labels.csv") if ranges else LABELS
+def verify(out, ranges=False, shared=False):
+    if shared:
+        suite, labels = list(shared_cases()), LABELS.with_name("shared_index_labels.csv")
+    elif ranges:
+        suite, labels = list(range_cases()), LABELS.with_name("index_range_labels.csv")
+    else:
+        suite, labels = list(cases()), LABELS
     with labels.open(newline="") as stream:
         if list(csv.reader(stream)) != [list(oracle.FIELDS)] + [
             list(row) for case in suite for row in case.labels
@@ -147,10 +151,12 @@ def verify(out, ranges=False):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--save", type=Path, help="Keep stimuli, netlists and proof logs")
-    parser.add_argument("--ranges", action="store_true", help="Check signed addresses and packed bounds")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--ranges", action="store_true", help="Check signed addresses and packed bounds")
+    group.add_argument("--shared", action="store_true", help="Check writes to a module variable")
     args = parser.parse_args()
     with TemporaryDirectory() as tmp:
-        report = verify(args.save or Path(tmp), args.ranges)
+        report = verify(args.save or Path(tmp), args.ranges, args.shared)
     print(json.dumps(report, indent=2))
 
 

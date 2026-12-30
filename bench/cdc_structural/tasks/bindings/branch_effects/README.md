@@ -306,3 +306,35 @@ The checker exercises 46,080 four-state RTL captures, including 22,400
 attempts with an unknown address. Each frontend proves 736 binary
 states, including 288 attempts outside the declared range. The same
 pin checks, binary influence checks and separate X/Z counts apply.
+
+### Indexed writes to shared storage
+
+Run the 18 shared designs and their 204 launch and capture pairs with
+
+```sh
+python3 -B check_dynamic_index.py --shared --save out
+```
+
+Each destination edge initializes the module variable `saved` from `u`.
+The function returns `u` through `bypass`, so only `u` reaches `q`.
+The second FF, `snapshot`, reads one bit of `saved`. The two payloads
+`p` and `d`, branch selector `t`, prior value `u`, and address bits
+`a1` and `a0` are independent launch FFs in the two-bit cases.
+
+In `inside`, the function argument completes before the task samples
+`saved`. In `after`, `inner` and `temporary`, the caller samples it
+after the task. A `before` sample sees only the old value. The `pre`
+control clears the observed lane before the call. The `post` control
+overwrites it with `p` after the call. No case needs a previous cycle's
+value of `saved`.
+
+The `dst` cases launch `p`, `d` and `t` on the destination clock.
+In `addr_dst` only the address launches on that clock, and `same` puts
+all launch FFs there. The graph has 56 data and 35 control pairs.
+Seventeen are same-clock, leaving 74 raw CDC alerts and 130 quiet pairs.
+
+The checker replays 55,296 four-state RTL captures and proves 960 binary
+launch states per frontend. These include 64 out-of-range attempts in
+the signed-address case with `saved[5:2]`. Before optimization, a decoder
+can still reach a bit whose address cannot be represented. The checker
+records those extra pins separately and tests actual binary influence.

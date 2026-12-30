@@ -493,6 +493,9 @@ class BoundedTasks(unittest.TestCase):
 
         self.check_branch_effects(branch_effects.SITES, overlap.cases, as_case)
 
+    def test_shared_indexed_writes_reach_the_snapshot_and_leave_the_bypass_alone(self):
+        self.check_branch_effects(branch_effects.SITES, dynamic_index.shared_cases)
+
     def test_indexed_function_locals_keep_the_live_payload_address_and_prior_value(self):
         self.check_branch_effects(dynamic_index.SITES, dynamic_index.cases)
 
@@ -513,15 +516,40 @@ class BoundedTasks(unittest.TestCase):
 
         self.check_branch_effects(dynamic_index.SITES, singletons, signed_local)
 
-    def test_dynamic_function_slices_do_not_merge_as_a_fixed_write(self):
-        case = branch_effects.Sample("direct", "inner", "src", (1, 0, 1, 1))
-        rtl = case.rtl.replace("else saved[1]", "else saved[data_in]")
-        for options in ((), ("--extended-checks",)):
-            with self.subTest(options=options):
-                rows, net = analyze(BIN, rtl, (*options, "--network-json"), graph=True)
-                self.assertFalse([pair for pair in observe(net) if pair[1] == "top.q"])
-                self.assertEqual([row["task_limit"] for row in rows if row["rule"] == "Setup_task"],
-                                 [{"kind": "write_value", "signal": "top.q"}])
+    def test_shared_write_can_use_the_same_bit_as_payload_and_address(self):
+        expected = {
+            ("top.u", "top.q"): "data",
+            ("top.p", "top.snapshot"): "both",
+            ("top.t", "top.snapshot"): "control",
+            ("top.u", "top.snapshot"): "data",
+        }
+        for site in dynamic_index.SITES:
+            case = branch_effects.Sample("direct", site, "src", (1, 0, 1, 1))
+            rtl = case.rtl.replace("else saved[1]", "else saved[data_in]")
+            self.assertNotEqual(rtl, case.rtl)
+            self.check_routes(SimpleNamespace(name=case.name, rtl=rtl), expected)
+
+    def test_shared_indexed_store_without_a_default_preserves_state_and_rejects_ambiguous_calls(self):
+        case = dynamic_index.Sample("inner", 2, 4, 3, 3, shared=True)
+        rtl = case.rtl.replace("saved = {4{u}};", "")
+        self.assertNotEqual(rtl, case.rtl)
+        expected = {
+            ("top." + src, "top." + dst): "data" if src in ("p", "d") else "control"
+            for src in ("p", "d", "a0", "a1", "t") for dst in ("saved", "snapshot")
+        }
+        expected["top.u", "top.q"] = "data"
+        prior = ("top.saved", "top.snapshot")
+        self.check_routes(SimpleNamespace(name=case.name, rtl=rtl), {**expected, prior: "data"},
+                          alert_pairs=expected)
+
+        for blocked, cause in ((rtl.replace("q <= choose", "q <= a && choose"), "function_body"),
+                               (rtl.replace("1:0] idx", "65:0] idx"), "indexed_write")):
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(cause=cause, args=args):
+                    rows, net = analyze(BIN, blocked, (*args, "--network-json"), graph=True)
+                    self.assertFalse(observe(net))
+                    row, = rows
+                    self.assertEqual((row["rule"], row["task_context"]["cause"]), ("Setup_task", cause))
 
     def test_scratch_values_do_not_hide_state_seen_by_a_later_clock(self):
         for name, rtl, scratch, retained in temporary_cases():

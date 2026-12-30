@@ -342,6 +342,34 @@ class RouteEvidence(unittest.TestCase):
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
 
+    def test_deep_ram_joins_follow_written_columns_through_later_reads(self):
+        for depth in ram_joins.DEPTHS:
+            for row, join, rtl in ram_joins.crossings(depth):
+                for args in ((), ("--extended-checks",)):
+                    with self.subTest(depth=depth, row=row, join=join, args=args):
+                        rows, _ = self.run_case(rtl, *args)
+                        selected = [r for r in rows if r["source"] in ("top.s1", "top.s2")]
+                        self.assertCountEqual([r["source"] for r in selected], ["top.s1", "top.s2"])
+                        for r in selected:
+                            self.assertEqual(r["rule"], "Ac_cdc03" if join else "Ac_cdc01")
+                            self.assertEqual(r["category"], "CAUTION" if join else "INFO")
+                            self.assertNotIn("Incomplete reconvergence", r["rationale"])
+                            if join:
+                                site = "top.mem[0]" if row is None else "top.y[0]"
+                                self.assertIn("join=" + site, r["rationale"])
+
+    def test_deep_ram_joins_respect_the_static_writer_row_in_either_order(self):
+        for depth in ram_joins.DEPTHS:
+            for first, join, rtl in ram_joins.mixed(depth):
+                with self.subTest(depth=depth, fixed_first=first, join=join):
+                    rows, _ = self.run_case(rtl)
+                    selected = [r for r in rows if r["source"] in ("top.s1", "top.s2")]
+                    self.assertCountEqual([r["source"] for r in selected], ["top.s1", "top.s2"])
+                    for r in selected:
+                        self.assertEqual(r["rule"], "Ac_cdc03" if join else "Ac_cdc01")
+                        if join:
+                            self.assertIn(f"join=top.mem[{2 * (depth - 1 - depth // 2)}]", r["rationale"])
+
     def test_deep_ram_reset_ranges_show_only_the_written_bits(self):
         for depth in ram_joins.DEPTHS:
             for width in (1, 2):

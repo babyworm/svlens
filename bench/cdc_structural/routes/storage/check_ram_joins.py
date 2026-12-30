@@ -33,6 +33,18 @@ endmodule
             yield row, join, rtl
 
 
+def mixed(depth):
+    """A static write can exercise only its own word, regardless of branch order."""
+    rtl = next(crossings(depth))[2].replace("a, b, d, e,", "a, b, d, e, sel,")
+    for fixed_first in (False, True):
+        for join in (False, True):
+            i, j = (str(depth // 2), "idx") if fixed_first else ("idx", str(depth // 2))
+            second = "{1'b0, b2}" if join else "{b2, 1'b0}"
+            write = f"""if (sel) mem[{i}] <= {{1'b0, a2}};
+        else mem[{j}] <= {second};"""
+            yield fixed_first, join, rtl.replace("mem[idx] <= {b2, a2};", write)
+
+
 def reset(depth, width, bit=None):
     target = "d" if bit is None else f"d[{bit}]"
     high = "2'b00" if width == 1 else "1'b0"
@@ -48,23 +60,30 @@ endmodule
 """
 
 
-def pins(rtl, depth):
+def pins(rtl, depth, *, two_writers=False):
     with TemporaryDirectory() as tmp:
         Path(tmp, "top.sv").write_text(rtl)
-        script = "read_slang --top top top.sv; proc; opt_clean; check -assert; write_json net.json"
+        opt = "opt" if two_writers else "opt_clean"
+        script = f"read_slang --top top top.sv; proc; {opt}; check -assert; write_json net.json"
         subprocess.run(["yosys", "-q", "-m", "slang", "-p", script], cwd=tmp, check=True, timeout=30)
         mod = json.loads(Path(tmp, "net.json").read_bytes())["modules"]["top"]
     wires = {name: v["bits"] for name, v in mod["netnames"].items()}
     cells = mod["cells"].values()
-    wr, = [c["connections"] for c in cells if c["type"] == "$memwr_v2"]
-    rd, = [c["connections"] for c in cells if c["type"] == "$memrd_v2"]
+    writes = [c["connections"] for c in cells if c["type"] == "$memwr_v2"]
     assert mod["memories"]["mem"]["size"] == depth
+    rd, = [c["connections"] for c in cells if c["type"] == "$memrd_v2"]
+    return wires, cells, writes, rd
+
+
+def single_writer(rtl, depth):
+    wires, cells, writes, rd = pins(rtl, depth)
+    wr, = writes
     assert wr["ADDR"] == wires["idx"] and wr["EN"] == ["1"] * len(wr["DATA"])
     return wires, cells, wr, rd
 
 
 def check_join(rtl, depth, row):
-    wires, cells, wr, rd = pins(rtl, depth)
+    wires, cells, wr, rd = single_writer(rtl, depth)
     ff = {tuple(c["connections"]["Q"]): c["connections"] for c in cells if c["type"] == "$dff"}
     for src, dst, clk in (("d", "s1", "a"), ("e", "s2", "a"), ("s1", "a1", "b"),
                           ("a1", "a2", "b"), ("s2", "b1", "b"), ("b1", "b2", "b")):
@@ -88,14 +107,46 @@ def check_join(rtl, depth, row):
     return data[rd["DATA"].index(pin)] == a
 
 
+def check_mixed(rtl, depth, fixed_first):
+    wires, cells, writes, _ = pins(rtl, depth, two_writers=True)
+    assert len(writes) == 2
+    mux = {p["Y"][0]: p for c in cells if c["type"] == "$mux" for p in [c["connections"]]}
+
+    def enabled(pin, select):
+        if pin == wires["sel"][0]:
+            return select
+        if isinstance(pin, str):
+            return int(pin)
+        op = mux[pin]
+        branch = "B" if enabled(op["S"][0], select) else "A"
+        return enabled(op[branch][0], select)
+
+    columns = []
+    for select, name in ((1, "a2"), (0, "b2")):
+        wr, = [w for w in writes if all(enabled(pin, select) for pin in w["EN"])]
+        assert wr["CLK"] == wires["b"]
+        assert not any(enabled(pin, 1-select) for pin in wr["EN"])
+        if bool(select) == fixed_first:
+            assert int("".join(reversed(wr["ADDR"])), 2) == depth // 2
+        else:
+            assert wr["ADDR"] == wires["idx"]
+        columns.append(wr["DATA"].index(wires[name][0]))
+        assert wr["DATA"][1-columns[-1]] == "0"
+    return columns[0] == columns[1]
+
+
 def check_reset(rtl, depth, bit=None):
-    wires, cells, wr, rd = pins(rtl, depth)
+    wires, cells, wr, rd = single_writer(rtl, depth)
     reg, = [c["connections"] for c in cells if c["type"] in ("$aldff", "$adff")]
     assert reg.get("ALOAD", reg.get("ARST")) == wires["rst_n"]
     assert wr["CLK"] == reg["CLK"] == wires["clk"] and rd["DATA"] == wires["seen"]
     selected = range(len(wires["d"])) if bit is None else [bit]
     assert reg["Q"] == [wires["d"][i] for i in selected]
     assert reg["D"] == [wires["val"][i] for i in selected]
+    if bit is not None:
+        other, = [c["connections"] for c in cells if c["type"] == "$dffe"]
+        assert other["CLK"] == reg["CLK"] and other["EN"] == wires["rst_n"]
+        assert other["Q"] == [wires["d"][1 - bit]] and other["D"] == [wires["val"][1 - bit]]
     return [(i, j) for i in selected for j, target in enumerate(wr["DATA"]) if wires["d"][i] == target]
 
 
@@ -103,9 +154,11 @@ if __name__ == "__main__":
     for depth in DEPTHS:
         for row, join, rtl in crossings(depth):
             assert check_join(rtl, depth, row) == join
+        for fixed, join, rtl in mixed(depth):
+            assert check_mixed(rtl, depth, fixed) == join
         for width in (1, 2):
             assert check_reset(reset(depth, width), depth) == [(i, i + 1) for i in range(width)]
-        print(depth, "4 joins, 4 disjoint pairs, 2 reset routes")
+        print(depth, "6 joins, 6 disjoint pairs, 2 reset routes")
     for bit in (0, 1):
         assert check_reset(reset(257, 2, bit), 257, bit) == [(bit, bit + 1)]
     print("257 rows, 2 partially reset sources")

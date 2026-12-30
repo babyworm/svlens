@@ -108,5 +108,14 @@ or cannot reach the upper half must never receive that representation.
 Run `python3 -B check_ram_joins.py` to independently check the two
 synchronizers and downstream FF pins, including reads from the first,
 middle and final rows. A join needs a shared input bit at a receiver.
+A mixed pair writes one static address and one dynamic address in
+opposite branches. The write enables select one branch at a time.
+The two paths share a receiver bit only when their columns match in
+the static row. The first and second synchronizers exchange which
+one feeds the fixed row. Both orders must name the same destination.
+
 The reset controls write one or two source bits into the middle of
-each four-bit word. Both checks use Yosys with the Slang plugin.
+each four-bit word. When only one source bit resets asynchronously,
+only that bit and its copied column should appear in the warning.
+Yosys with Slang warns that the other bit lacks an asynchronous load.
+The independent check confirms the split into two FFs.

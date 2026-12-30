@@ -1,4 +1,5 @@
 #include "bit_model.h"
+#include "row_range.h"
 #include "sv-cdccheck/sync_verifier.h"
 #include "slang/ast/Scope.h"
 #include "slang/ast/symbols/ValueSymbol.h"
@@ -20,6 +21,7 @@ namespace {
 struct Bits {
     int lo;
     int hi;
+    int stride = 0, count = 1;
 
     std::string label() const {
         return "[" + (hi == lo + 1 ? "" : std::to_string(hi - 1) + ":") + std::to_string(lo) + "]";
@@ -45,12 +47,14 @@ struct Capture {
     Capture through(Bits input, const BitRoute& route) const {
         if (!positional)
             return *this;
-        if (route.positional)
+        if (route.positional || route.word_aligned)
             return {offset + (route.src_lo - route.dst_lo), true};
         const int lo = std::max(input.lo, route.src_lo);
         const int hi = std::min(input.hi, route.src_hi);
         return {hi == lo + 1 ? offset + lo : -1, false};
     }
+
+    Capture shifted(int delta) const { return positional ? Capture{offset + delta, true} : *this; }
 
     bool sameLanes(Capture other, Bits overlap) const {
         if (positional == other.positional)
@@ -68,6 +72,13 @@ struct Arrival {
     Capture capture;
     const FFNode* from = nullptr;
     Capture previous{};
+
+    Arrival shifted(int delta) const {
+        auto copy = *this;
+        copy.capture = capture.shifted(delta);
+        copy.previous = previous.shifted(delta);
+        return copy;
+    }
 };
 
 // Each path from either register to this D input must pass through a
@@ -328,6 +339,57 @@ void visitBits(Arrivals& seen, Bits bits, Arrival arrival, auto&& fresh, auto&& 
         }
     }
 }
+
+// A repeated write usually reaches every word. Keep one column map for
+// contiguous words with identical histories. A fixed write splits only
+// the affected bands, so it cannot meet a path in a different row.
+struct MemoryArrivals {
+    std::map<int, Arrivals> rows;
+
+    auto split(int row) {
+        auto it = rows.lower_bound(row);
+        if (it != rows.end() && it->first == row)
+            return it;
+        if (it == rows.begin())
+            return rows.try_emplace(it, row);
+        return rows.emplace_hint(it, row, std::prev(it)->second);
+    }
+
+    void visit(int width, int depth, RowRange reached, Arrival arrival, auto&& fresh, auto&& join) {
+        auto band = [&](int start, int count, Bits columns, Arrival input) {
+            const auto stop = split(start + count);
+            for (auto it = split(start); it != stop; ++it) {
+                const int base = it->first * width;
+                const int copies = std::next(it)->first - it->first;
+                visitBits(
+                    it->second, columns, input,
+                    [&](Bits bits) {
+                        fresh(Bits{bits.lo + base, bits.hi + base, width, copies}, input.capture.shifted(-base));
+                    },
+                    [&](Arrival a, Arrival b, Bits bits) {
+                        join(a.shifted(-base), b.shifted(-base), Bits{bits.lo + base, bits.hi + base});
+                    });
+            }
+        };
+        if (reached.count > 1) {
+            band(0, depth, {reached.lo, reached.hi}, arrival);
+            return;
+        }
+        RowRange{0, width, width, depth}.clip(reached.lo, reached.hi, [&](RowRange hit, int column) {
+            const Bits columns{column, column + (hit.hi - hit.lo)};
+            // A flat positional copy can name distinct launch bits in
+            // each word. A single guard or reduction can share the map.
+            if (arrival.previous.positional || arrival.capture.positional) {
+                for (int i = 0; i < hit.count; ++i) {
+                    const int row = hit.lo / width + i;
+                    band(row, 1, columns, arrival.shifted(row * width));
+                }
+            } else {
+                band(hit.lo / width, hit.count, columns, arrival);
+            }
+        });
+    }
+};
 
 } // namespace
 
@@ -681,16 +743,16 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
     };
 
     std::unordered_map<const FFNode*, Arrivals> arrivals;
+    std::unordered_map<const FFNode*, MemoryArrivals> memories;
     std::map<std::pair<Pair, std::string>, Arrivals> ports;
     std::vector<bool> controls(crossings_.size());
     while (!stages.empty()) {
-        const auto [ff, bits, index, depth, capture] = stages.front();
+        const auto [ff, source, index, depth, origin] = stages.front();
         stages.pop_front();
-        auto follow = [&](Arrivals& prior, const BitRoute& route, const std::string& sink, std::string_view op,
-                          const FFNode* next) {
-            const auto reached = project(bits, route);
-            if (reached.lo >= reached.hi)
-                return;
+        auto advance = [&](Arrivals& prior, const BitRoute& route, const std::string& sink, std::string_view op,
+                           const FFNode* next, Bits bits, Capture capture) {
+            const auto target = RowRange::destination(route, bits.lo, bits.hi);
+            const Bits reached{target.lo, target.hi};
             if (route.control && !controls[index]) {
                 crossings_[index].rationale += " Downstream control-use=" + sink + reached.label() + ".";
                 controls[index] = true;
@@ -698,7 +760,7 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
             // A reduction can join two lanes in a single route. Keep
             // the exact first-stage offsets before projection loses them.
             const auto& row = crossings_[index];
-            if (extended_checks_ && capture.positional && !route.positional && !route.control &&
+            if (extended_checks_ && capture.positional && !route.positional && !route.word_aligned && !route.control &&
                 reached.hi == reached.lo + 1 &&
                 (op == "^" || op == "|" || op == "&" || op == "~^" || op == "~|" || op == "~&") &&
                 row.rule == "Ac_cdc04" && row.dest_domain && row.dest_domain->source &&
@@ -710,14 +772,33 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
                                sink, reached);
                 }
             }
-            const auto lanes = capture.through(bits, route);
-            visitBits(
-                prior, reached, {index, depth, op, route.control, lanes, ff, Capture{}.through(bits, route)},
-                [&](Bits fresh) {
-                    if (next)
-                        enter(*next, fresh, index, depth + 1, lanes);
-                },
-                [&](Arrival a, Arrival b, Bits overlap) { reportJoin(a, b, sink, overlap, next); });
+            const Arrival incoming{
+                index, depth, op, route.control, capture.through(bits, route), ff, Capture{}.through(bits, route)};
+            auto enterNext = [&](Bits fresh, Capture lanes) {
+                if (next)
+                    enter(*next, fresh, index, depth + 1, lanes);
+            };
+            auto join = [&](Arrival a, Arrival b, Bits overlap) { reportJoin(a, b, sink, overlap, next); };
+            if (next && next->storage_depth > 1 && next->parts.empty() && next->bitSpan() >= next->storage_depth &&
+                next->bitSpan() % next->storage_depth == 0) {
+                memories[next].visit(next->bitSpan() / next->storage_depth, next->storage_depth, target, incoming,
+                                     enterNext, join);
+            } else {
+                visitBits(prior, reached, incoming, [&](Bits fresh) { enterNext(fresh, incoming.capture); }, join);
+            }
+        };
+        auto follow = [&](Arrivals& prior, const BitRoute& route, const std::string& sink, std::string_view op,
+                          const FFNode* next) {
+            const RowRange range{source.lo, source.hi, source.stride, source.count};
+            range.clip(route.src_lo, route.src_hi, [&](RowRange part, int offset) {
+                // A reduction reads the same columns from every matching
+                // word. Positional copies keep their individual offsets.
+                const int copies = route.positional || route.word_aligned ? part.count : 1;
+                for (int i = 0; i < copies; ++i) {
+                    const Bits bits{part.lo + i * part.stride, part.hi + i * part.stride};
+                    advance(prior, route, sink, op, next, bits, origin.shifted(source.lo + offset - bits.lo));
+                }
+            });
         };
         if (auto port = outputs_.find(ff); port != outputs_.end()) {
             for (const auto* route : port->second) {

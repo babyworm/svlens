@@ -100,7 +100,7 @@ def verify(out, ranges=False, shared=False):
     return verify_cases(out, cases(), LABELS)
 
 
-def verify_cases(out, samples, labels):
+def verify_cases(out, samples, labels, *, raw_address=True):
     suite = list(samples)
     with labels.open(newline="") as stream:
         if list(csv.reader(stream)) != [list(oracle.FIELDS)] + [
@@ -123,11 +123,14 @@ def verify_cases(out, samples, labels):
             (cwd / stimulus).write_text("\n".join(rows) + "\n")
         oracle.replay_differences(cwd, case, "top.sv", case.sources, vectors, binary)
         counts.update(designs=1, rtl=len(vectors), binary=len(binary))
-        valid = range(case.low, case.low + case.size)
-        counts["out_of_range_writes"] += sum(
-            case.writes_index(v[2]) and case.decode(v[-case.width:]) not in valid for v in binary
-        )
-        counts["unknown_index_writes"] += sum(unknown_write(case, v) for v in vectors)
+        # Forwarded addresses can use payload and guard pins. Their
+        # final input bits alone do not identify an unknown index.
+        if raw_address:
+            valid = range(case.low, case.low + case.size)
+            counts["out_of_range_writes"] += sum(
+                case.writes_index(v[2]) and case.decode(v[-case.width:]) not in valid for v in binary
+            )
+            counts["unknown_index_writes"] += sum(unknown_write(case, v) for v in vectors)
         for frontend in ("slang", "native"):
             # Save unmodified proc pins before lowering $bwmux for Icarus.
             extras = oracle.synthesize(
@@ -147,7 +150,8 @@ def verify_cases(out, samples, labels):
                 diffs = oracle.replay_differences(cwd, case, name + ".sv", case.sources, vectors, binary)
                 counts[name + "_binary"] += len(binary)
                 counts[name + "_xz_diffs"] += len(diffs)
-                counts[name + "_unknown_index_diffs"] += sum(unknown_write(case, v) for v in diffs)
+                if raw_address:
+                    counts[name + "_unknown_index_diffs"] += sum(unknown_write(case, v) for v in diffs)
     return {"checked": dict(counts), "proc_only": structural}
 
 

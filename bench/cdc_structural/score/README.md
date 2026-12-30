@@ -120,7 +120,9 @@ addresses and declared bounds, and 204 pairs for indexed updates to
 shared state to each view. The [word reassembly controls](../tasks/bindings/branch_effects/overlay.md)
 add 576 pairs using only blocking writes and a subsequent read.
 [Combining fixed and addressed writes](../tasks/bindings/branch_effects/address_overlay.md)
-adds 384 pairs with known bounds and different statement orders. A caller
+adds 384 pairs with known bounds and different statement orders.
+[Local address copies](../tasks/bindings/branch_effects/local_index.md)
+add 336 pairs before and after a selector changes. A caller
 may sample the previous or updated value depending on the index and
 statement order. Count active pairs in pressure cases as misses when
 only a coverage notice is available.

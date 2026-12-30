@@ -26,6 +26,7 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import undriven
 from bench.cdc_structural.tasks.bindings.branch_effects import (
     address_overlay,
     dynamic_index,
+    local_index,
     overlap,
     overlay,
     split,
@@ -385,9 +386,9 @@ class BoundedTasks(unittest.TestCase):
                         self.assertEqual(route["role"], "data", pair)
                         self.assertTrue(route["path"], pair)
 
-    def check_branch_effects(self, sites, samples=branch_effects.cases, rewrite=None):
+    def check_branch_effects(self, sites=None, samples=branch_effects.cases, rewrite=None):
         for case in samples():
-            if case.site not in sites:
+            if sites is not None and case.site not in sites:
                 continue
             expected = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels
                         if role != "absent"}
@@ -477,10 +478,7 @@ class BoundedTasks(unittest.TestCase):
                                      [{"kind": kind, "signal": signal}])
 
     def test_packed_reassembly_tracks_every_source_and_role_after_a_partial_write(self):
-        for case in overlay.cases():
-            expected = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels
-                        if role != "absent"}
-            self.check_routes(case, expected)
+        self.check_branch_effects(samples=overlay.cases)
 
     def test_conditional_function_write_replaces_only_its_selected_lane(self):
         self.check_branch_effects(branch_effects.SITES, branch_effects.lane_cases)
@@ -493,6 +491,9 @@ class BoundedTasks(unittest.TestCase):
 
     def test_overlapping_function_writes_preserve_each_selected_bit_and_control(self):
         self.check_branch_effects(branch_effects.SITES, overlap.cases)
+
+    def test_indexed_store_observes_the_address_at_the_time_of_the_write(self):
+        self.check_branch_effects(samples=local_index.cases)
 
     def test_one_label_and_default_preserve_the_overlap(self):
         def as_case(case):
@@ -508,10 +509,7 @@ class BoundedTasks(unittest.TestCase):
         self.check_branch_effects(dynamic_index.SITES, dynamic_index.cases)
 
     def test_reassembled_word_excludes_shadowed_addresses_and_unrelated_guards(self):
-        for case in address_overlay.cases():
-            expected = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels
-                        if role != "absent"}
-            self.check_routes(case, expected)
+        self.check_branch_effects(samples=address_overlay.cases)
 
     def test_indexed_function_writes_honor_declared_bounds_and_address_signedness(self):
         self.check_branch_effects(dynamic_index.SITES, dynamic_index.range_cases)

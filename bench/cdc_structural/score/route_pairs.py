@@ -22,6 +22,7 @@ from tasks.bindings.boundaries.check_labels import cases as binding_boundaries
 from tasks.bindings.branch_effects import (
     address_overlay,
     dynamic_index,
+    local_index,
     overlap,
     overlay,
     split,
@@ -153,7 +154,8 @@ def cases():
                           ("branch_effects_bounds", dynamic_index.range_cases()),
                           ("branch_effects_shared", dynamic_index.shared_cases()),
                           ("branch_effects_overlay", overlay.cases()),
-                          ("branch_effects_address_overlay", address_overlay.cases())):
+                          ("branch_effects_address_overlay", address_overlay.cases()),
+                          ("branch_effects_local_index", local_index.cases())):
         for sample in samples:
             alerts = [(s, d, rule) for _, s, d, _, _, _, rule in sample.labels]
             graph = [(s, d, role) for _, s, d, _, _, role, _ in sample.labels]

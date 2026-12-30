@@ -2260,6 +2260,36 @@ TEST_CASE("BitModel: an ordered function updates the state seen by the next read
     }
 }
 
+TEST_CASE("BitModel: conditional function effects preserve the caller default on an untaken arm", "[cdc][bit_model]") {
+    for (const auto* prior : {"1'b0", "d[1]"}) {
+        const Design design(std::string(R"(
+            module top(input logic [1:0] d, input logic en);
+                logic hidden, from_g, called_hidden;
+                function automatic logic g(logic x); if (en) hidden = x; return x; endfunction
+                function automatic logic f3(logic x); return hidden ^ x; endfunction
+                always_comb begin called_hidden = f3(d[0]); end
+                always_comb begin hidden = )") +
+                            prior + R"(; from_g = g(d[0]); end
+            endmodule)");
+        BitModel model(*design.result.compilation);
+        const auto hidden = model.value(design["hidden"])[0];
+        const auto returned = model.value(design["from_g"])[0];
+        const auto observed = model.value(design["called_hidden"])[0];
+        const auto* d = &design["d"];
+        const auto* en = &design["en"];
+        for (unsigned i = 0; i < 8; ++i) {
+            CAPTURE(prior, i);
+            const bool x = i & 1, y = i & 2, take = i & 4;
+            const auto values = valuesOf(model.graph, {{{d, 0}, x}, {{d, 1}, y}, {{en, 0}, take}});
+            auto read = [&](Bit bit) { return int(values[bit >> 1]) ^ int(bit & 1); };
+            const bool saved = take ? x : prior == "d[1]"sv && y;
+            CHECK(read(hidden) == saved);
+            CHECK(read(returned) == x);
+            CHECK(read(observed) == (saved ^ x));
+        }
+    }
+}
+
 TEST_CASE("BitModel: whole-variable task references update the caller register", "[cdc][bit_model][task_ref]") {
     std::ifstream rtl(SOURCE_DIR "/bench/cdc_structural/tasks/bindings/references/counter.sv");
     REQUIRE(rtl.good());
@@ -2360,8 +2390,11 @@ TEST_CASE("BitModel: what is not modelled can take any value", "[cdc][bit_model]
             always @(d[0] iff en) gated = d[0];
             task set(input logic x); tasked <= x; endtask
             always_ff @(posedge clk) set(d[0]);
-            // A conditional effect needs a path-sensitive caller state.
-            function automatic logic g(logic x); if (en) hidden = x; return x; endfunction
+            // Multiple writes in one arm cannot be collapsed to a single choice.
+            function automatic logic g(logic x);
+                if (en) begin hidden = x; hidden = hidden ^ d[1]; end
+                return x;
+            endfunction
             logic from_g; always_comb begin hidden = 1'b0; from_g = g(d[0]); end
             logic [3:0] count; always_ff @(posedge clk) stepped <= count++ == 4'd3;
             always_ff @(posedge clk) begin mixed = d[0]; if (en) mixed <= d[1]; end

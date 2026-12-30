@@ -2088,12 +2088,12 @@ const slang::ast::Statement* singleArm(const slang::ast::Statement* arm, TaskExp
     return nullptr;
 }
 
-// A local blocking update changes the substitution at this point. Both
-// alternatives must use the old binding, including an implicit else.
+// Both alternatives use the binding before this blocking update, including
+// an implicit else. A sequenced function call can update a shared binding.
 const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const slang::ast::Statement& stmt,
                                          const slang::ast::SubroutineSymbol& sub, TaskExpansion& expansion,
                                          const auto& initialLocal, const slang::ast::Expression* prior = nullptr,
-                                         bool terminal = false) {
+                                         bool terminal = false, bool allowShared = false) {
     using namespace slang::ast;
     const auto* branch = stmt.as_if<ConditionalStatement>();
     const auto* match = stmt.as_if<CaseStatement>();
@@ -2146,7 +2146,8 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         return ref ? ref : packedTaskBase(e);
     };
     const auto* ref = target(yes->left());
-    if (!ref || !declaredIn(ref->symbol, sub) || !ref->type->isSimpleBitVector())
+    if (!ref || !ref->type->isSimpleBitVector() ||
+        (!declaredIn(ref->symbol, sub) && !(allowShared && instanceSignal(ref->symbol))))
         return nullptr;
     if (no) {
         const auto* alt = target(no->left());
@@ -2615,11 +2616,12 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     frame.push_back(&local);
                     return locals.try_emplace(&local).second;
                 }
-                // Reuse the task's four-state if semantics. The synthesized
-                // choice binds each arm without allowing conditional effects.
+                // Merge writes to one target. The selector and either
+                // alternative still have to be free of nested writes.
                 const bool choice = stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case;
                 const auto* update =
-                    choice ? localChoice(nodes, stmt, *callee, expansion, initialLocal, nullptr, last) : &stmt;
+                    choice ? localChoice(nodes, stmt, *callee, expansion, initialLocal, nullptr, last, allowWrites)
+                           : &stmt;
                 const auto* write = update ? blockingWrite(*update) : nullptr;
                 if (!write)
                     return false;

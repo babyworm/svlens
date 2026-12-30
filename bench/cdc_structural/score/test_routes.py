@@ -79,7 +79,7 @@ class RouteScores(unittest.TestCase):
             cases.add(key)
             counts[case.family] += len(case.alerts)
             kinds.update(role for _, _, role in case.graph)
-        self.assertEqual(kinds, {"data": 583, "control": 223, "both": 38, "absent": 461})
+        self.assertEqual(kinds, {"data": 623, "control": 239, "both": 38, "absent": 525})
         self.assertEqual(
             counts,
             {
@@ -108,6 +108,7 @@ class RouteScores(unittest.TestCase):
                 "tasks/bindings/functions": 28,
                 "tasks/bindings/function_branches": 16,
                 "tasks/bindings/control_flow": 192,
+                "tasks/bindings/branch_effects": 120,
                 "tasks/bindings/loop": 6,
                 "tasks/bindings/two_state": 36,
                 "tasks/bindings/complementary_branches": 10,
@@ -129,6 +130,14 @@ class RouteScores(unittest.TestCase):
                 "tasks/priority/pressure": 8,
             },
         )
+
+    def test_a_same_clock_function_write_changes_the_graph_without_a_cdc_alert(self):
+        case = next(c for c in routes.cases() if c.family == "tasks/bindings/branch_effects"
+                    and c.name == "direct_after_dst")
+        self.assertIn(("p", "snapshot", "data"), case.graph)
+        self.assertIn(("t", "snapshot", "control"), case.graph)
+        self.assertIn(("u", "snapshot", "absent"), case.graph)
+        self.assertEqual([(s, d) for s, d, role in case.alerts if role == "raw"], [("u", "q")])
 
     def test_repeated_selector_pin_paths_survive_settled_independence(self):
         for name in ("repeat_true", "repeat_false", "repeat_control"):

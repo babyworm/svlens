@@ -19,6 +19,7 @@ from pages.check_pages import writes
 from repeat.compare import Network
 from tasks.bindings.actuals.check_labels import cases as binding_actuals
 from tasks.bindings.boundaries.check_labels import cases as binding_boundaries
+from tasks.bindings.branch_effects import designs as branch_effects
 from tasks.bindings.branches.check_labels import cases as binding_branches
 from tasks.bindings.check_labels import cases as bindings
 from tasks.bindings.effects.check_labels import cases as binding_effects
@@ -112,6 +113,11 @@ def cases():
             graph = [(src, "q", role) for src, role in sample.roles.items()]
             alerts = [(s, d, "absent" if sample.local or r == "absent" else "raw") for s, d, r in graph]
             yield Case("tasks/bindings/" + family, sample.name, sample.rtl, alerts, graph)
+
+    for sample in branch_effects.cases():
+        alerts = [(s, d, rule) for _, s, d, _, _, _, rule in sample.labels]
+        graph = [(s, d, role) for _, s, d, _, _, role, _ in sample.labels]
+        yield Case("tasks/bindings/branch_effects", sample.name, sample.rtl, alerts, graph)
 
     for call in chain(
         bindings(), binding_boundaries(), binding_branches(), binding_actuals(), binding_effects(), predecessors(),

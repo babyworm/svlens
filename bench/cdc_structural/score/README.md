@@ -82,7 +82,9 @@ and 388 graph labels. Long calls in the original task suite add eight
 labels to each. Bounded tasks add 66 alert and 73 graph labels. Ordered
 task writes add 52 labels to each view. Function branches add 16 pairs
 and complementary guards add 10 to each view. Control flow adds 192
-pairs to each view. Count active pairs in pressure cases as misses when
+pairs to each view. [Conditional function writes](../tasks/bindings/branch_effects/README.md)
+add 120 pairs to each view. A caller may sample the previous or updated
+value depending on statement order. Count active pairs in pressure cases as misses when
 only a coverage notice is available.
 
 * `alerts` follows the same policy as `datasets`. `observed` is a row
@@ -130,6 +132,7 @@ python3 -B "$d/tasks/bindings/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/branches/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/flow/check_flow.py" --native
+python3 -B "$d/tasks/bindings/branch_effects/check_labels.py"
 python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/effects/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/predecessors/check_labels.py" --sat

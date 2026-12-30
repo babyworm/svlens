@@ -112,6 +112,11 @@ The [branch controls](branches/README.md) add 12 designs where a conditional
 write can change the sampled result and four controls with a missing
 automatic local value. The latter exercise coverage diagnostics separately.
 
+The [ordered function cases](branch_effects/README.md) check a return
+value and a separate shared variable in the same function call. Moving
+a nonblocking sample before the call must change which FF supplies it.
+The independent pin checks count both data and control edges.
+
 ## Which values require a register?
 
 The [two-edge examples](temporaries/README.md) vary the starting state

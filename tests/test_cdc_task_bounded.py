@@ -4,6 +4,7 @@ import sys
 import unittest
 from itertools import chain
 from pathlib import Path
+from types import SimpleNamespace
 
 BIN = Path(sys.argv.pop(1)).resolve()
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -18,6 +19,7 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
     cases as boundary,
 )
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import undriven
+from bench.cdc_structural.tasks.bindings.branch_effects import designs as branch_effects
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -39,8 +41,10 @@ from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
 
 class BoundedTasks(unittest.TestCase):
-    def check_routes(self, case, expected, local=False):
-        alerts = [] if local else [(*key, "Ac_cdc01", "VIOLATION") for key in expected]
+    def check_routes(self, case, expected, local=False, *, alert_pairs=None):
+        if alert_pairs is None:
+            alert_pairs = () if local else expected
+        alerts = [(*key, "Ac_cdc01", "VIOLATION") for key in alert_pairs]
         for args in ((), ("--extended-checks",)):
             with self.subTest(name=case.name, args=args):
                 rows, net = analyze(BIN, case.rtl, (*args, "--network-json"), graph=True)
@@ -166,6 +170,57 @@ class BoundedTasks(unittest.TestCase):
                         route, = paths
                         self.assertEqual(route["role"], "data", pair)
                         self.assertTrue(route["path"], pair)
+
+    def check_branch_effects(self, sites):
+        for case in branch_effects.cases():
+            if case.site not in sites:
+                continue
+            expected = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels
+                        if role != "absent"}
+            alerts = {("top." + s, "top." + d) for _, s, d, _, _, _, rule in case.labels if rule == "raw"}
+            self.check_routes(case, expected, alert_pairs=alerts)
+
+    def test_function_branch_updates_the_caller_after_input_evaluation(self):
+        self.check_branch_effects(("before", "inside", "after"))
+
+    def test_conditional_shared_writes_retain_the_prior_value_only_on_uncovered_paths(self):
+        case = branch_effects.Sample("direct", "after", "src")
+        both = "if (sel) saved = data_in; else saved = ~data_in;"
+        for body, prior in (
+            ("if (sel) saved = data_in;", True),
+            ("case (sel) 1'b1: saved = data_in; endcase", True),
+            ("case (sel) 1'b1: saved = data_in; default: saved = ~data_in; endcase", False),
+        ):
+            expected = {("top.u", "top.q"): "data", ("top.p", "top.snapshot"): "data",
+                        ("top.t", "top.snapshot"): "control"}
+            if prior:
+                expected["top.u", "top.snapshot"] = "data"
+            self.check_routes(SimpleNamespace(name=body, rtl=case.rtl.replace(both, body)), expected)
+
+    def test_incomplete_shared_branch_preserves_state_when_the_caller_supplies_no_default(self):
+        case = branch_effects.Sample("direct", "after", "src")
+        rtl = case.rtl.replace("saved = u;", "").replace(" else saved = ~data_in;", "")
+        for options in ((), ("--extended-checks",)):
+            _, net = analyze(BIN, rtl, (*options, "--network-json"), graph=True)
+            graph = observe(net)
+            self.assertIn(("top.saved", "top.snapshot"), graph)
+            self.assertEqual(graph["top.saved", "top.snapshot"][0]["role"], "data")
+            self.assertEqual(graph["top.p", "top.saved"][0]["role"], "data")
+            self.assertEqual(graph["top.t", "top.saved"][0]["role"], "control")
+
+    def test_nested_arguments_conflicting_with_a_conditional_write_stay_unordered(self):
+        case = branch_effects.Sample("direct", "inside", "src")
+        helper = "function automatic logic pick(input logic x, y); pick = x; endfunction"
+        call = "choose(p, t, u)"
+        for args in (call + ", saved", "saved, " + call, call + ", " + call):
+            rtl = case.rtl.replace("task automatic", helper + "\n    task automatic")
+            rtl = rtl.replace("receive(" + call + ")", "receive(pick(" + args + "))")
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(args=args, options=options):
+                    rows, net = analyze(BIN, rtl, (*options, "--network-json"), graph=True)
+                    self.assertFalse([pair for pair in observe(net) if pair[1] in ("top.q", "top.snapshot")])
+                    self.assertEqual([row["task_limit"] for row in rows if row["rule"] == "Setup_task"],
+                                     [{"kind": "argument_order", "signal": "top.saved"}])
 
     def test_scratch_values_do_not_hide_state_seen_by_a_later_clock(self):
         for name, rtl, scratch, retained in temporary_cases():

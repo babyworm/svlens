@@ -178,7 +178,10 @@ python3 -B "$d/tasks/bindings/references/check_labels.py" --sat
 * [Automatic control flow](../tasks/bindings/flow/README.md) checks
   64 calls in asynchronous and local-clock configurations. The 64
   alert positives and 128 negatives include a permanently unused
-  argument. The graph has 128 active and 64 absent pairs.
+  argument. The graph has 128 active and 64 absent pairs. The two
+  additional loop variants add six labels to each view. A missing
+  positive pair still counts as a miss when `Setup_task` identifies
+  the unresolved write.
 * [Ordered function effects](../tasks/bindings/effects/README.md) add
   34 active and 30 absent pairs across 16 circuits. Score only the two
   launch FFs against the two receivers. Seven contrasts and two calls

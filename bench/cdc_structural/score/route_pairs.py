@@ -22,7 +22,7 @@ from tasks.bindings.boundaries.check_labels import cases as binding_boundaries
 from tasks.bindings.branches.check_labels import cases as binding_branches
 from tasks.bindings.check_labels import cases as bindings
 from tasks.bindings.effects.check_labels import cases as binding_effects
-from tasks.bindings.flow.check_flow import cases as flow
+from tasks.bindings.flow import check_flow
 from tasks.bindings.predecessors.check_labels import cases as predecessors
 from tasks.bindings.references import check_labels as references
 from tasks.bounded.check_labels import cases as bounded
@@ -106,10 +106,11 @@ def cases():
         case.notice = task, kind, None
         yield case
 
-    for sample in flow():
+    for sample in chain(check_flow.cases(), check_flow.loop_cases()):
         graph = [(src, "q", role) for src, role in sample.roles.items()]
         alerts = [(s, d, "absent" if sample.local or r == "absent" else "raw") for s, d, r in graph]
-        yield Case("tasks/bindings/control_flow", sample.name, sample.rtl, alerts, graph)
+        family = "loop" if sample.name.startswith("loop_") else "control_flow"
+        yield Case("tasks/bindings/" + family, sample.name, sample.rtl, alerts, graph)
 
     for call in chain(
         bindings(), binding_boundaries(), binding_branches(), binding_actuals(), binding_effects(), predecessors(),

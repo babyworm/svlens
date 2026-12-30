@@ -23,6 +23,7 @@ from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
 from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
 from bench.cdc_structural.tasks.bindings.flow.check_flow import cases as flow
+from bench.cdc_structural.tasks.bindings.flow.check_flow import loop_cases
 from bench.cdc_structural.tasks.bindings.predecessors import (
     check_labels as predecessors,
 )
@@ -95,6 +96,21 @@ class BoundedTasks(unittest.TestCase):
                 row, = rows
                 self.assertEqual((row["rule"], row["source"]), ("Setup_task", "top.receive"))
                 self.assertEqual(row["task_limit"]["kind"], "local_value")
+
+    def test_unresolved_task_write_names_the_receiver_and_rhs(self):
+        for sample in loop_cases():
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(sample=sample.name, options=options):
+                    rows, net = analyze(BIN, sample.rtl, options, graph=True)
+                    self.assertFalse(net.edges)
+                    notice, = rows
+                    self.assertEqual((notice["rule"], notice["category"], notice["source"], notice["dest"]),
+                                     ("Setup_task", "INFO", "top.receive", "top.q"))
+                    self.assertEqual(notice["task_limit"], {"kind": "write_value", "signal": "top.q"})
+                    self.assertIn("receive(p, t, u)", sample.rtl.splitlines()[notice["source_line"] - 1])
+                    self.assertIn("choose(r, l, z)", sample.rtl.splitlines()[notice["dest_line"] - 1])
+                    self.assertIn("top.q", notice["rationale"])
+                    self.assertNotIn("limit of", notice["rationale"])
 
     def test_unwrapping_one_write_does_not_bypass_the_statement_limit(self):
         sample = next(c for c in flow() if c.name == "block_inner_src")

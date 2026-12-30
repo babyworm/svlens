@@ -1045,6 +1045,14 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                                  "bit on all paths before reading it. Use explicit state if the value must persist.";
             continue;
         }
+        if (stop.kind == "write_value") {
+            row.dest_signal = stop.signal;
+            row.rationale = "Could not resolve the value sampled by " + stop.signal +
+                            " in this task. Register writes and crossings through this call may be missing.";
+            row.recommendation = "[Setup_task] Trace the right-hand side of this assignment through the called "
+                                 "functions. Check which inputs reach the final value on each branch.";
+            continue;
+        }
         if (stop.kind == "argument_order") {
             row.dest_signal = stop.signal;
             row.rationale = "Task arguments share " + stop.signal +

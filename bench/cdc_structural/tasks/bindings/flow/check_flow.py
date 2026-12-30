@@ -5,7 +5,7 @@ import json
 import subprocess
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from itertools import product
+from itertools import chain, product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -68,6 +68,21 @@ def cases():
 endmodule
 """
                 yield Sample(f"{name}_{site}_{domain}", rtl, domain == "dst", name)
+
+
+def loop_cases():
+    # The first iteration reads u, but only the second reaches q.
+    for case in cases():
+        if case.name.startswith("ternary_inner_"):
+            yield Sample(
+                case.name.replace("ternary", "loop"),
+                case.rtl.replace(
+                    "choose = l ? r : ~r;",
+                    "for (int i = 0; i < 2; i++) choose = (i == 0) ? z : (l ? r : ~r);",
+                ),
+                case.local,
+                case.style,
+            )
 
 
 def run(cwd, *args):
@@ -204,7 +219,7 @@ def main():
     if args.save:
         args.save.mkdir(parents=True, exist_ok=True)
     verified = Counter()
-    for case in cases():
+    for case in chain(cases(), loop_cases()):
         with TemporaryDirectory() as tmp:
             cwd = Path(tmp)
             (cwd / "top.sv").write_text(case.rtl)

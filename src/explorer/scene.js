@@ -166,6 +166,7 @@ function drawGraph(state) {
       panel.replaceChildren();
       const signal = taskSignal(f);
       const title = f.task_limit.kind==='local_value' ? 'Local value unknown' :
+        f.task_limit.kind==='write_value' ? 'Register write unresolved' :
         signal ? 'Argument order conflict' : 'Task expansion stopped';
       badge(panel,title,'var(--amber)');
       add(panel,'h3',signal || f.source);

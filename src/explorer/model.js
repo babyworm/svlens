@@ -28,6 +28,7 @@ const level = f => f.category || f.severity;
 const rule = f => f.rule || f.type || 'Review';
 const taskSignal = f => f?.task_limit?.signal || '';
 const taskStopLabel = f => f?.task_limit?.kind === 'local_value' ? 'Local value' :
+  f?.task_limit?.kind === 'write_value' ? 'Sampled value' :
   taskSignal(f) ? 'Shared write' : 'Expansion stopped';
 const warning = f => f.category === 'INFO' && (!!f.task_limit || ['violated', 'conditional'].includes(f.hold_check?.status)
   || (f.declaration && f.hold_check?.status === 'unproven'));

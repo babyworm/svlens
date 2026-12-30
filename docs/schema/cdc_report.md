@@ -254,8 +254,11 @@ unresolved; a selected bit does not establish timing or mode safety.
   For `kind: "local_value"`, `signal` and `dest` identify the local whose
   required bits do not all have a known prior assignment. The destination
   location points to the read or to an update that implicitly keeps the
-  previous value on its untaken branch. Both signal-based notices omit
-  `limit`. Budget failures include a numeric `limit` and one
+  previous value on its untaken branch.
+  For `kind: "write_value"`, `signal` and `dest` name the register
+  written by a nonblocking assignment whose value could not be resolved.
+  The destination location points to the expression being sampled.
+  These signal-based notices omit `limit`. Budget failures include a numeric `limit` and one
   of these kinds, `call_depth` (8 nested calls),
   `forwarding` (128 pure forwarding calls per expansion), `statements` (128
   including blocks), `expression_depth` (8 levels) and `expressions`

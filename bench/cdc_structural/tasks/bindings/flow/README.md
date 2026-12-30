@@ -33,3 +33,11 @@ from `bench.cdc_structural.tasks.bindings.flow.check_flow`.
   automatic four-state value uninitialized on X/Z. The ternary merges
   opposite arms on an unknown selector. Report X/Z differences in
   synthesized netlists separately from binary influence.
+
+The additional `loop_cases()` pair replaces the ternary function body
+with a two-iteration loop. The first iteration writes `u` to the result
+and the second overwrites it with the selected data. Both netlist checks
+and the RTL replay cover these designs too. The separate
+`tasks/bindings/loop` score keeps two expected asynchronous alerts, four
+negative controls and six graph labels, even when the tool reports an
+unresolved write.

@@ -2927,8 +2927,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         auto* value = bind(bind, write->right(), 0);
-        if (!lhs || !instanceSignal(lhs->symbol) || !value || (singleUse && uses != 1))
+        if (!lhs || !instanceSignal(lhs->symbol))
             return nullptr;
+        if (!value || (singleUse && uses != 1))
+            return expansion.stop("write_value", 0, write->right().sourceRange.start(), &lhs->symbol);
         auto* copy = nodes.emplace<AssignmentExpression>(std::nullopt, true, *write->type,
                                                          const_cast<Expression&>(write->left()), *value, nullptr,
                                                          expr.sourceRange);

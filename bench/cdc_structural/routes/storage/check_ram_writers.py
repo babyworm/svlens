@@ -142,6 +142,95 @@ endmodule
     assert samples(folder, rtl, bench) == [i >> (2 * int(odd) + int(high)) & 1 for i in range(16)]
 
 
+def paired_cases():
+    # The third port in each block makes the classifier group its targets
+    # under one FF. Its row class is disjoint from both partial writes.
+    for style in ("fixed", "mixed", "masked"):
+        for descending, grouped, fixed, reverse in product((False, True), repeat=4):
+            shape = "2047:0" if descending else "0:2047"
+
+            def address(bus, row, fixed=fixed, style=style):
+                if bus == "idx":
+                    literal = fixed
+                else:
+                    literal = row < 2 and (style == "fixed" or (style == "mixed" and not row))
+                return str(row) if literal else f"{{{bus}[10:2], 2'd{row}}}"
+
+            clocks = "abbaab" if grouped else "abba"
+            captures = []
+            writes = {"a": [], "b": []}
+            for i, clk in enumerate(clocks):
+                row = i // 2 if i < 4 else i - 2
+                bit = 1 + 2 * (i % 2)
+                field = f"[{bit}:{bit - 1}]" if i < 4 else ""
+                data = f"{{d[{i}], 1'b0}}" if field else f"{{4{{d[{i}]}}}}"
+                writes[clk].append(f"mem[{address('w' + clk, row)}]{field} <= {data};")
+                captures.append(f"always @(posedge b) q{i} <= mem[{address('idx', row)}][{bit}];")
+            outputs = ", ".join(f"q{i}" for i in range(len(clocks)))
+            if reverse:
+                captures.reverse()
+            rtl = f"""module top(input logic a,b, input logic [5:0] d,
+           input logic [10:0] wa,wb,idx, output logic {outputs});
+    logic [3:0] mem [{shape}];
+    always @(posedge a) begin {' '.join(writes['a'])} end
+    always @(posedge b) begin {' '.join(writes['b'])} end
+    {' '.join(captures)}
+endmodule
+"""
+            yield style, descending, grouped, fixed, reverse, clocks, rtl
+
+
+def verify_pairs(folder, clocks, rtl):
+    m = netlist(rtl)
+    n = wires(m)
+    rd, wr, ffs = (pins(m, kind) for kind in ("$memrd_v2", "$memwr_v2", "$dff"))
+    assert len(wr) == len(ffs) == len(clocks)
+
+    # The three address buses are independent. Every variable bit on a
+    # port is distinct, so matching the fixed address bits proves overlap.
+    def addr(port, name):
+        bits = port["ADDR"][:11]
+        assert len(bits) == 11
+        for j, bit in enumerate(bits):
+            assert bit in ("0", "1", n[name][j])
+        return bits
+
+    assert len(set(n["wa"] + n["wb"] + n["idx"])) == 33
+    for i, clk in enumerate(clocks):
+        ff, = [f for f in ffs if f["Q"] == n[f"q{i}"]]
+        assert ff["CLK"] == n["b"]
+        read, = [r for r in rd if ff["D"][0] in r["DATA"]]
+        bit = read["DATA"].index(ff["D"][0])
+        sources = []
+        for w in wr:
+            c, = [name for name in ("a", "b") if w["CLK"] == n[name]]
+            assert w["EN"][bit] in ("0", "1")
+            same = all(x == y or type(x) is int or type(y) is int
+                       for x, y in zip(addr(w, "w" + c), addr(read, "idx"), strict=True))
+            if same and w["EN"][bit] == "1":
+                sources.append((c, w["DATA"][bit]))
+        assert sources == [(clk, n["d"][i])]
+
+    count = len(clocks)
+    outputs = ",".join(f"q[{i}]" for i in range(count))
+    bench = f"""module tb;
+    logic a = 0, b = 0;
+    logic [5:0] d;
+    wire [{count - 1}:0] q;
+    top dut(a,b,d,11'd0,11'd0,11'd0,{outputs});
+    initial begin
+        for (int i=0; i<{1 << count}; i++) begin
+            d = i[5:0];
+            #1 a=1; #1 a=0;
+            repeat (2) begin #1 b=1; #1 b=0; end
+            $display("%b", q);
+        end
+    end
+endmodule
+"""
+    assert samples(folder, rtl, bench) == list(range(1 << count))
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         count = 0
@@ -155,3 +244,10 @@ if __name__ == "__main__":
             verify_columns(Path(tmp), known, parity, upper, text)
             count += 1
         print(f"Checked {count} split-column designs with Yosys and {count * 16} Icarus samples")
+
+        count = total = 0
+        for *_, clocks, text in paired_cases():
+            verify_pairs(Path(tmp), clocks, text)
+            total += 1 << len(clocks)
+            count += 1
+        print(f"Checked {count} paired writer designs with Yosys and {total} Icarus samples")

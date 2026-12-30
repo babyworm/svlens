@@ -566,6 +566,58 @@ endmodule
                 expected = {((i if descending else 1023 - i) * 4 + (3 if high else 1), 0, "data") for i in selected}
                 self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), expected)
 
+    def test_ram_row_and_column_must_match_the_same_write(self):
+        for style, descending, grouped, fixed, reverse, clocks, rtl in ram_writers.paired_cases():
+            with self.subTest(style=style, descending=descending, grouped=grouped, fixed=fixed, reverse=reverse):
+                rows, net = self.run_case(rtl)
+                nodes = net["nodes"]
+                expected = [(f"top.q{i}", "top." + clk) for i, clk in enumerate(clocks)]
+                alarms = [r["dest"] for r in rows if r["rule"] == "Ac_cdc01"]
+                self.assertCountEqual(alarms, [q for q, clk in expected if clk == "top.a"])
+                incoming = [(nodes[b]["name"], nodes[a]["clock"]) for a, b, *_ in net["edges"]]
+                self.assertCountEqual(incoming, expected)
+
+    def test_a_full_word_read_keeps_each_writers_live_columns(self):
+        rtl = """module top(input logic a,b, input logic [10:0] wa,wb, input logic [3:0] d, output logic [3:0] q);
+    logic [3:0] mem [2047:0];
+    always @(posedge a) begin
+        mem[0][1:0] <= d[1:0];
+        mem[1][3:2] <= d[3:2];
+        mem[{wa[10:2],2'b10}] <= d;
+    end
+    always @(posedge b) begin
+        mem[0][3:2] <= d[3:2];
+        mem[1][1:0] <= d[1:0];
+        mem[{wb[10:2],2'b11}] <= d;
+    end
+    always @(posedge b) q <= mem[0];
+endmodule
+"""
+        _, net = self.run_case(rtl)
+        actual = [(net["nodes"][a]["clock"], *p)
+                  for (a, _, *_), ref in zip(net["edges"], net["edge_bits"], strict=True)
+                  for p in self.mapping_pins(net["bit_maps"][ref])]
+        self.assertCountEqual(actual, [("top.a" if j < 2 else "top.b", j, j, "data") for j in range(4)])
+
+    def test_an_unrestricted_ram_row_or_column_preserves_a_live_writer(self):
+        for target in ("mem[wa][3]", "mem[{wa[10:2],2'b00}][col]", "mem[wa]"):
+            rtl = f"""module top(input logic a,b, input logic [10:0] wa, input logic [1:0] col,
+           input logic [3:0] d, output logic q);
+    logic [3:0] mem [2047:0];
+    always @(posedge a) begin
+        mem[0][1:0] <= d[1:0];
+        mem[1][3:2] <= d[3:2];
+        mem[{{wa[10:2],2'b10}}] <= d;
+        {target} <= {"d" if target == "mem[wa]" else "d[3]"};
+    end
+    always @(posedge b) q <= mem[0][3];
+endmodule
+"""
+            with self.subTest(target=target):
+                rows, net = self.run_case(rtl)
+                self.assertEqual([r["dest"] for r in rows if r["rule"] == "Ac_cdc01"], ["top.q"])
+                self.assertEqual([net["nodes"][a]["clock"] for a, *_ in net["edges"]], ["top.a"])
+
     def test_deep_ram_folding_excludes_fixed_address_register_updates(self):
         for n in (2, 4, 16):
             for shared in (False, True):

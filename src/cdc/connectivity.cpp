@@ -135,6 +135,8 @@ struct SignalBits {
     WordRead word_read;
     // A widened read can still exclude a writer by declared row address.
     uint32_t row_mask = 0, row_value = 0;
+    // A widened array read may still select a fixed set of packed columns.
+    uint32_t column_lo = 0, column_hi = 0;
     std::vector<int64_t> offsets; // only for non-contiguous dimensions such as a[i].rows[j]
     bool operator==(const SignalBits&) const = default;
 
@@ -152,6 +154,7 @@ struct SignalBits {
         all.exact = true;
         all.word_read = {};
         all.row_mask = all.row_value = 0;
+        all.column_lo = all.column_hi = 0;
         all.stride = 0;
         all.count = 1;
         all.offsets.clear();
@@ -275,7 +278,7 @@ struct SignalBits {
     void emitRows(auto&& push) && {
         for (int64_t i = 1; i < count; ++i)
             push(SignalBits{symbol, external, shifted(bits, rowOffset(i)), exact, name, stride, 1, below, row_limit,
-                            word_read, row_mask, row_value});
+                            word_read, row_mask, row_value, column_lo, column_hi});
         count = 1;
         offsets.clear();
         push(std::move(*this));
@@ -310,6 +313,44 @@ bool isSelect(const slang::ast::Expression& expr) {
 
 std::optional<BitRange> constantPart(const slang::ast::Expression& expr) {
     return isSelect(expr) ? selectedBits(expr, selectedBase(expr)) : std::nullopt;
+}
+
+// Each access has its own address and packed field. An unknown field
+// can cover the whole word, but only at an address of this access.
+struct MemoryAccess {
+    svlens::IndexMask rows;
+    BitRange columns;
+};
+
+std::optional<MemoryAccess> memoryAccess(const slang::ast::Expression& expr, const slang::ast::ValueSymbol& symbol) {
+    using namespace slang::ast;
+    const auto& type = symbol.getType();
+    if (!type.isUnpackedArray() || !type.hasFixedRange() || !type.getArrayElementType()->isIntegral())
+        return std::nullopt;
+    const auto stride = widthOf(type.getArrayElementType());
+    BitRange columns{0, widthOf(expr)};
+    const auto* field = &expr;
+    while (isSelect(*field) && selectedBase(*field).type->isIntegral()) {
+        if (const auto part = constantPart(*field); part && columns.hi != kAllBits)
+            columns = shifted(columns, part->lo);
+        else
+            columns = {};
+        field = &selectedBase(*field);
+    }
+    const auto* row = field->as_if<ElementSelectExpression>();
+    if (!row || row->value().kind != ExpressionKind::NamedValue ||
+        &row->value().as<NamedValueExpression>().symbol != &symbol)
+        return std::nullopt;
+    const auto range = type.getFixedRange();
+    svlens::IndexMask mask;
+    if (range.lower() >= 0) {
+        mask = svlens::indexMask(row->selector(), range);
+        if (const auto index = selectedIndices(*row, row->value()))
+            mask = {UINT64_MAX, uint64_t(index->left)};
+    }
+    if (columns.lo < 0 || columns.hi > stride || columns.empty())
+        columns = {0, stride};
+    return MemoryAccess{mask, columns};
 }
 
 // Read projections can fold only arrays whose writers all cover the
@@ -1990,6 +2031,12 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         signal->name = referenceName(expr);
         if (signal->exact)
             signal->bits = intersect(shifted(want, signal->bits.lo), signal->bits);
+        else if (signal->symbol && isSelect(expr) && selectedBase(expr).type->isIntegral()) {
+            if (const auto part = memoryAccess(expr, *signal->symbol); part && part->columns.hi <= UINT32_MAX) {
+                signal->column_lo = uint32_t(part->columns.lo);
+                signal->column_hi = uint32_t(part->columns.hi);
+            }
+        }
         if (signal->uncertainSelection()) {
             std::vector<SignalBits> indices;
             collectIndexReads(expr, indices);
@@ -3242,8 +3289,7 @@ struct ExtendedWalk {
     DriverInventory drivers;
     std::unordered_map<const slang::ast::ValueSymbol*, Boundary> ports;
     std::unordered_map<const slang::ast::ValueSymbol*, int> storage_depths;
-    std::unordered_map<const FFNode*, std::vector<BitRange>> written_columns;
-    std::unordered_map<const FFNode*, std::vector<svlens::IndexMask>> written_rows;
+    std::unordered_map<const FFNode*, std::vector<MemoryAccess>> writes;
 };
 
 thread_local ExtendedWalk* g_extended = nullptr;
@@ -3869,6 +3915,12 @@ private:
             key += ':';
             key += std::to_string(signal.row_value);
         }
+        if (signal.column_hi) {
+            key += '/';
+            key += std::to_string(signal.column_lo);
+            key += ':';
+            key += std::to_string(signal.column_hi);
+        }
         if (pending.prior_value)
             key += '~';
         return key;
@@ -4039,37 +4091,44 @@ private:
             origin.word_read = read.word_read;
             origin.inactive = inactive;
         };
-        // Keep the inactive origin until all uses of this FF have been seen.
-        if (read.row_mask && read.signal() == ff->variable) {
-            const auto it = g_extended->written_rows.find(ff);
-            if (it != g_extended->written_rows.end() && std::ranges::all_of(it->second, [&](auto write) {
-                    return ((read.row_value ^ write.value) & read.row_mask & write.fixed) != 0;
-                })) {
-                add(bits, true);
+        const auto found = g_extended->writes.find(ff);
+        if (found == g_extended->writes.end() || read.signal() != ff->variable || bits.empty()) {
+            add(bits);
+            return;
+        }
+        // A widened read still has to overlap both coordinates of one
+        // write. A narrower projection can also discard just the dead
+        // columns while preserving active uses of this FF elsewhere.
+        const auto stride = widthOf(ff->variable->getType().getArrayElementType());
+        const bool single = bits.lo / stride == (bits.hi - 1) / stride;
+        const auto row = bits.lo / stride * stride;
+        const BitRange wanted = read.column_hi ? BitRange{read.column_lo, read.column_hi} : BitRange{0, stride};
+        std::vector<BitRange> live;
+        for (const auto& write : found->second) {
+            if ((read.row_value ^ write.rows.value) & read.row_mask & write.rows.fixed)
+                continue;
+            const auto columns = intersect(wanted, write.columns);
+            if (columns.empty())
+                continue;
+            if (!single) {
+                add(bits);
                 return;
             }
-        }
-        // A slice read may arrive through a wider alias. Retain the missing
-        // columns as inactive so projecting that alias can drop a dead CDC.
-        if (ff->storage_depth > kMaxIndexedRows && !base && !bits.empty()) {
-            const auto it = g_extended->written_columns.find(ff);
-            const auto stride = ff->bitSpan() / ff->storage_depth;
-            if (it != g_extended->written_columns.end() && bits.lo / stride == (bits.hi - 1) / stride) {
-                const auto row = bits.lo / stride * stride;
-                auto cursor = bits.lo;
-                for (const auto& columns : it->second) {
-                    const auto hit = intersect(bits, shifted(columns, row));
-                    if (hit.empty())
-                        continue;
-                    add({cursor, hit.lo}, true);
-                    add(hit);
-                    cursor = hit.hi;
-                }
-                add({cursor, bits.hi}, true);
+            const auto hit = intersect(bits, shifted(columns, row));
+            if (hit == bits) {
+                add(bits);
                 return;
             }
+            if (!hit.empty())
+                live.push_back(hit);
         }
-        add(bits);
+        auto cursor = bits.lo;
+        for (const auto& hit : merged(std::move(live))) {
+            add({cursor, hit.lo}, true);
+            add(hit);
+            cursor = hit.hi;
+        }
+        add({cursor, bits.hi}, true);
     }
 
     // A held address can have been selected before the write. Trace it
@@ -5558,45 +5617,6 @@ void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, 
     }
 }
 
-// Keep the union of all possible write addresses. Even one unrestricted
-// target, including a whole-array reset, defeats a proof of disjoint rows.
-static std::vector<svlens::IndexMask> writtenRows(const FFNode& ff, slang::ConstantRange range) {
-    using namespace slang::ast;
-    if (range.lower() < 0)
-        return {};
-    std::vector<svlens::IndexMask> writes;
-    for (const auto* target : ff.targets) {
-        while (isSelect(*target) && selectedBase(*target).type->isIntegral())
-            target = &selectedBase(*target);
-        const auto* row = target->as_if<ElementSelectExpression>();
-        if (!row || row->value().kind != ExpressionKind::NamedValue ||
-            &row->value().as<NamedValueExpression>().symbol != ff.variable)
-            return {};
-        auto mask = svlens::indexMask(row->selector(), range);
-        if (const auto index = selectedIndices(*row, row->value()))
-            mask = {UINT64_MAX, uint64_t(index->left)};
-        if (!mask.fixed)
-            return {};
-        writes.push_back(mask);
-    }
-    return writes;
-}
-
-// A row mask can exceed the write projection budget while every packed
-// suffix above the row address still names the same columns in each word.
-static BitRange fixedColumns(const slang::ast::Expression& target) {
-    BitRange columns{0, widthOf(target)};
-    const auto* field = &target;
-    while (isSelect(*field) && selectedBase(*field).type->isIntegral()) {
-        const auto part = constantPart(*field);
-        if (!part)
-            return {};
-        columns = shifted(columns, part->lo);
-        field = &selectedBase(*field);
-    }
-    return columns;
-}
-
 // A control dependency covers every Q/D pair in its rectangle. If the
 // retained rectangles cover the entire pair of FFs, dropped control
 // occurrences cannot add a pin. A data occurrence could add another role.
@@ -5662,32 +5682,22 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
         const auto depth = type.getFixedRange().fullWidth();
         if (depth <= 1)
             continue;
-        if (auto writes = writtenRows(*ff, type.getFixedRange()); !writes.empty())
-            context.written_rows.emplace(ff.get(), std::move(writes));
+        std::vector<MemoryAccess> writes;
+        const auto stride = widthOf(type.getArrayElementType());
+        for (const auto* target : ff->targets) {
+            const auto write = memoryAccess(*target, *ff->variable);
+            if (!write || (!write->rows.fixed && write->columns == BitRange{0, stride})) {
+                // A whole-array reset or a fully unconstrained writer can reach every cell.
+                writes.clear();
+                break;
+            }
+            writes.push_back(*write);
+        }
+        if (stride > 0 && !writes.empty())
+            context.writes.emplace(ff.get(), std::move(writes));
         auto [it, _] = context.storage_depths.try_emplace(&canonicalSignal(*ff->variable), int(depth));
         if (!ff->parts.empty() || ff->bitSpan() <= 0 || uint64_t(ff->bitSpan()) != type.getSelectableWidth())
             it->second = 0;
-    }
-    for (const auto& ff : ff_nodes_) {
-        if (ff->storage_depth <= kMaxIndexedRows || ff->storage_depth != uniformReadDepth(ff->variable))
-            continue;
-        const int stride = ff->bitSpan() / ff->storage_depth;
-        std::vector<BitRange> columns;
-        for (const auto* target : ff->targets) {
-            const auto write = signalBits(*target, false, nullptr, ff->storage_depth);
-            BitRange part;
-            if (write && write->exact && write->stride == stride && write->count == ff->storage_depth)
-                part = write->bits;
-            else if (context.written_rows.contains(ff.get()))
-                part = fixedColumns(*target);
-            if (part.lo < 0 || part.hi > stride || part.empty() || (part.lo == 0 && part.hi == stride)) {
-                columns.clear();
-                break;
-            }
-            columns.push_back(part);
-        }
-        if (!columns.empty())
-            context.written_columns.emplace(ff.get(), merged(std::move(columns)));
     }
     findFFtoFFEdges(drivers, boundaries ? boundaries : &unused, &outputs);
     if (ports && drivers.size() != ff_nodes_.size()) {

@@ -240,3 +240,18 @@ directly and through a word wire. Yosys checks which two column enables
 each port drives. The 512 Icarus samples cover every input combination
 at the first row of each group. The graph must retain one writer and
 the matching Q pin in every reachable row.
+
+The 48 paired-write designs combine two partial writes to opposite
+columns of different row groups. Clock B writes the complementary
+columns. Each address can be fixed or vary over 512 reachable rows.
+An extra full-word write to a separate row group puts all targets of
+one clocked block on a shared FF node. The test also reverses the read
+order and the unpacked array bounds.
+
+Yosys checks every capture D pin against the memory read data, the
+enabled write columns and independent address pins. Icarus checks
+1,920 input combinations at the first row of each group. Of 240
+captures, 120 take data from clock A and require Ac_cdc01. The other
+120 take data only from clock B. The checker compares all incoming FF
+clocks and alarms. These are structural reachability labels. A variable
+read can also select an unwritten row, whose value is unspecified.

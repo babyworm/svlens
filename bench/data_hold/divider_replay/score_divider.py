@@ -74,6 +74,27 @@ def driver(name, stop, required):
     return "verified"
 
 
+def replayed(name, meta, capture):
+    c = CASES[name]
+    expected = {
+        "side": "destination",
+        "generated_clock": name + ".div",
+        "generated_event": c.event,
+        "parent_clock": name + ".p",
+        "parent_event": "posedge",
+        "reset": name + "." + c.div_reset,
+        "reset_active": 0,
+        "folded_gates": int(bool(c.gate)),
+    }
+    if name in ("direct_toggle", "one_shot_fall"):
+        expected["state_bits"] = 1 if name == "direct_toggle" else 2
+        expected["ticks"] = [{"step": capture, "parent_edges": 1}]
+    ticks = meta.get("ticks")
+    if not ticks or ticks[-1]["step"] != capture or any(meta.get(k) != v for k, v in expected.items()):
+        raise ValueError(f"Wrong divider replay for {name}")
+    return "replayed"
+
+
 def run(binary, case, cut, required):
     name = case.name
     work = case / ("cut" if cut else "full")
@@ -122,6 +143,10 @@ def run(binary, case, cut, required):
         raise ValueError(f"Unexpected evidence in {work}")
     if status == "violated" and (not hold.get("trace") or not (work / hold.get("vcd", "")).is_file()):
         raise ValueError(f"Missing replay evidence in {work}")
+    if hold.get("divider_replay") and (status != "violated" or cut or stop):
+        raise ValueError(f"Unexpected parent evidence in {work}")
+    if not cut and status == "violated" and (required or "divider_replay" in hold):
+        return status, "", replayed(name, hold.get("divider_replay", {}), hold["vcd_capture_step"])
     return status, stop.get("kind", ""), "n/a" if cut else driver(name, stop, required)
 
 

@@ -38,7 +38,32 @@ class Witness:
     states: list[dict]
 
 
-def read_steps(work, hold):
+def check_parent(hold, frames, order, gates):
+    """Derive each count from reset RTL. Do not use the reported counts as an oracle."""
+    ticks = []
+    previous = 0
+    require(frames[0].get("parent_edges") == "0", "Missing parent count at reset")
+    for i, edge in enumerate(order, 1):
+        count = 0
+        if edge == "D":
+            total = parent_edges(len(ticks) + 1)
+            count = total - previous
+            previous = total
+            ticks.append({"step": i, "parent_edges": count})
+        bits = frames[10*i].get("parent_edges", "")
+        require(bits and set(bits) <= {"0", "1"} and int(bits, 2) == count,
+                f"Incorrect VCD parent count at step {i}")
+    expected = {
+        "side": "destination", "generated_clock": "usb_divider.clk_int", "generated_event": "posedge",
+        "parent_clock": "usb_divider.sys_clk", "parent_event": "posedge", "reset": "usb_divider.sys_reset_n",
+        "reset_active": 0, "state_bits": 3, "folded_gates": gates, "ticks": ticks,
+    }
+    meta = hold.get("divider_replay", {})
+    for key, value in expected.items():
+        require(meta.get(key) == value, f"Incorrect divider replay field {key}")
+
+
+def read_steps(work, hold, gates=None):
     """Read the pre-edge inputs and post-edge states from svlens logical VCD pulses."""
     path = work / hold["vcd"]
     header, _, body = path.read_text().partition("$enddefinitions $end")
@@ -95,6 +120,8 @@ def read_steps(work, hold):
     require(order[change-1] == "S" and order[-1] == "D", "Markers on incorrect edges")
     require(len(pins) == 9 and all(set(p) <= {"0", "1"} for p in pins), "Wrong startup window")
     require(hold.get("edges", order) == order, "JSON and VCD disagree on the clock order")
+    if gates is not None:
+        check_parent(hold, frames, order, gates)
     window = hold["capture_window"]
     require(window["source_bit"].endswith("link_state_q[0]") and window["receiver_bit"].endswith("stage1[0]")
             and window["role"] == "copy", "Unexpected capture lane")
@@ -235,7 +262,7 @@ def run(out, binary, require_generated=False):
         require(periodic.order == labels["continuous"]["observed"], "Unexpected periodic order")
         full = analyze(binary, divided, gates, False)
         if full["status"] == "violated":
-            free = read_steps(divided, full)
+            free = read_steps(divided, full, gates)
             require(free.order == labels["expanded"]["observed"], "Different generated-clock order")
             require(free.pins == periodic.pins, "The divider uses different USB stimuli")
         else:

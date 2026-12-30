@@ -87,7 +87,11 @@ sites. On an internal-clock stop it checks the sampling FF, clock pin,
 event, effective divider edge, driver register, parent pin and event,
 and folded gate count. Omit `--require-driver` when comparing builds
 that predate driver metadata. The scorer keeps missing rows, skipped
-checks, conditional results and unresolved checks separate.
+checks, conditional results and unresolved checks separate. A
+`replayed` result also checks the driver, reset and polarity in the
+witness. The two autonomous positive controls must reach the capture
+on their first parent event. See the [phase controls](phase/README.md)
+for the paired SGDC runs with and without a shared clock domain.
 
 In `results.csv`, `grade` evaluates the original circuit. The
 `if_reused` column records what would go wrong if the verdict for

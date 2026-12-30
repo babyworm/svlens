@@ -58,6 +58,33 @@ class DividerLabels(unittest.TestCase):
         with self.assertRaises(ValueError):
             score_divider.driver(name, stop, True)
 
+    def test_replay_requires_correct_reset_phase_and_parent_count(self):
+        name = "one_shot_fall"
+        meta = {
+            "side": "destination",
+            "generated_clock": name + ".div",
+            "generated_event": "negedge",
+            "parent_clock": name + ".p",
+            "parent_event": "posedge",
+            "reset": name + ".rst_n",
+            "reset_active": 0,
+            "folded_gates": 0,
+            "state_bits": 2,
+            "ticks": [{"step": 2, "parent_edges": 1}],
+        }
+        self.assertEqual(score_divider.replayed(name, meta, 2), "replayed")
+        for change in (
+            {"ticks": [{"step": 2, "parent_edges": 2}]},
+            {"ticks": [{"step": 1, "parent_edges": 1}]},
+            {"ticks": []},
+            {"generated_event": "posedge"},
+            {"parent_clock": name + ".ext"},
+            {"reset_active": 1},
+            {"state_bits": 1},
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                score_divider.replayed(name, {**meta, **change}, 2)
+
     def test_independent_clock_mutation_is_rejected(self):
         labels = circuits.labels()
         for name, row in labels.items():

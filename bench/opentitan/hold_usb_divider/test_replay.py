@@ -26,7 +26,7 @@ class DividerTests(unittest.TestCase):
     def test_icarus_and_logical_inputs(self):
         with tempfile.TemporaryDirectory() as name:
             out = Path(name)
-            rows = replay.run(out, Path(os.environ["SVLENS"]))
+            rows = replay.run(out, Path(os.environ["SVLENS"]), require_generated=True)
             for gates in range(3):
                 modes = {r["mode"]: r for r in rows if r["gates"] == gates}
                 self.assertEqual(modes["expanded"]["observed"], "S" * 9 + "D")
@@ -40,6 +40,25 @@ class DividerTests(unittest.TestCase):
                     self.assertEqual(modes["closed"]["observed"], "S" * 9)
                 for mode in modes:
                     self.assertGreater((out / f"gates{gates}" / mode / "rtl.vcd").stat().st_size, 0)
+
+            divided = out / "gates2" / "divided"
+            hold = replay.find_hold(divided)
+            meta = hold["divider_replay"]
+            for change in ({"ticks": [{"step": 9, "parent_edges": 2}]},
+                           {"ticks": [{"step": 10, "parent_edges": 1}]},
+                           {"generated_event": "negedge"}, {"parent_clock": "usb_divider.usb_clk"},
+                           {"folded_gates": 1}, {"reset_active": 1}, {"side": "source"}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    replay.read_steps(divided, dict(hold, divider_replay={**meta, **change}), gates=2)
+            path = divided / hold["vcd"]
+            wave = path.read_text()
+            for before, after in (("b0 c\n", "b1 c\n"), (f"b{2:032b} c\n", "b1 c\n"),
+                                  (f"b{0:032b} c\n", "bx c\n"), ("parent_edges $end", "parents $end")):
+                self.assertIn(before, wave)
+                path.write_text(wave.replace(before, after, 1))
+                with self.subTest(before=before), self.assertRaises(ValueError):
+                    replay.read_steps(divided, hold, gates=2)
+            path.write_text(wave)
 
             cut = out / "gates0" / "effective"
             hold = replay.find_hold(cut)

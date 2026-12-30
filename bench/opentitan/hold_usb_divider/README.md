@@ -19,7 +19,11 @@ python3 -B -m unittest discover -s "$bench" -v
 ```
 
 Add `--require-generated` to require a verified logical VCD from each
-divided-clock run. Without it, the checker also accepts `unproven` with
+divided-clock run. The integration test always enables this option.
+The checker derives the parent count from the RTL reset phase, checks
+the side, clock names, polarities, reset, state width and folded gates
+in JSON, then compares each step with the VCD `parent_edges` field.
+A corrupted count in either file fails the check. Without the option, the checker also accepts `unproven` with
 an `internal_clock` stop, no trace and no waveform. It then explicitly
 labels the input VCD as `effective` in `results.csv`. A successful replay
 of that cut leaves the divided-clock tool result unproven.

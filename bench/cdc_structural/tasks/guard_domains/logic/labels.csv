@@ -1,0 +1,11 @@
+kind,sel_clock,sel_edge,extra,pass1,pass2,reset,stages
+on,-,-,-,1,1,-,2
+off,-,-,-,0,0,-,0
+external,-,-,sel_i,01,1000,-,2
+local_inv,dst_clk,posedge,-,10,0001,-,2
+remote_inv,ctrl_clk,posedge,-,10,0001,-,2
+opposite_inv,dst_clk,negedge,-,10,0001,-,2
+mixed,dst_clk,posedge,other,0001,1111101011001000,-,2
+mixed_input,dst_clk,posedge,sel_i,0001,1111101011001000,-,2
+async_reset,dst_clk,posedge,-,01,1000,async,2
+sync_reset,dst_clk,posedge,-,01,1000,sync,2

@@ -1,0 +1,17 @@
+case,group,pre,settled,reason
+direct_toggle,clock,changed,changed,A source edge may precede the first divider rise.
+pinned_enable,clock,no_edge,no_edge,A reset-low enable has no set transition.
+case_enable,mode,no_edge,no_edge,The SGDC mode fixes the divider enable low.
+case_reset,mode,no_edge,no_edge,The generator stays in reset while data and receiver resets release.
+one_shot_hi,polarity,no_edge,no_edge,The only transition after high reset is falling.
+one_shot_fall,polarity,changed,changed,A falling-edge receiver sees that transition.
+halt_then_send,ordering,ordered,ordered,The source can change only after the divider stops.
+same_parent,ordering,ordered,ordered,The payload and divider share one parent and never advance together.
+q_sample_stable,fanout,no_load,no_load,The opposite-edge valid FF reads a low divider Q before a rise.
+q_sample_stable_open,fanout,changed,changed,The inverted valid condition lets the receiver sample.
+div4_select,phase,no_load,no_load,The opposite-edge selector is low on a rising divide-by-four edge.
+div4_select_open,phase,changed,changed,The complementary selector passes a divide-by-four edge.
+enable_gate,gate,no_edge,no_edge,A toggle requires valid but the low-phase gate requires its inverse.
+enable_gate_open,gate,changed,changed,A matching gate passes toggles when valid is high.
+q_sample,order_sensitive,changed,no_load,The valid FF reads the previous divider Q on the same parent edge.
+q_sample_open,order_sensitive,no_load,changed,The valid FF reads the inverted previous Q on the same parent edge.

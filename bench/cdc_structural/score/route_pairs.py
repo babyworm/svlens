@@ -29,6 +29,7 @@ from tasks.bindings.branch_effects import (
     split,
 )
 from tasks.bindings.branch_effects import designs as branch_effects
+from tasks.bindings.branch_effects.correlated import designs as correlated
 from tasks.bindings.branch_effects.shared_updates import designs as shared_updates
 from tasks.bindings.branches.check_labels import cases as binding_branches
 from tasks.bindings.check_labels import cases as bindings
@@ -159,7 +160,8 @@ def cases():
                           ("branch_effects_address_overlay", address_overlay.cases()),
                           ("branch_effects_local_index", local_index.cases()),
                           ("branch_effects_constant_index", constant_index.cases()),
-                          ("branch_effects_shared_updates", shared_updates.cases())):
+                          ("branch_effects_shared_updates", shared_updates.cases()),
+                          ("branch_effects_correlated", correlated.cases())):
         for sample in samples:
             alerts = [(s, d, rule) for _, s, d, _, _, _, rule in sample.labels]
             graph = [(s, d, role) for _, s, d, _, _, role, _ in sample.labels]

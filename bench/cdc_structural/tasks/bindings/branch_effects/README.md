@@ -346,3 +346,12 @@ check when the caller observes a partial assignment to the packed index.
 The 360 labels include earlier and later copies and overwrites, including
 a return to the same word. Where the function returns zero to a separate
 bit, an alert to that bit is an unexpected endpoint outside the matrix.
+
+## Opposite branches writing one selector
+
+[19 correlated selector designs](correlated/README.md) cover 228 FF
+pairs. One branch updates the high address bit and the other updates the
+low bit. The labels measure the sampled RTL value after the blocking
+writes. An asynchronous guard that reaches two decoder inputs may
+still arrive at different times. Check the reported arrival evidence
+separately before dismissing a warning.

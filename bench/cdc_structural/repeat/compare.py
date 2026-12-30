@@ -177,6 +177,24 @@ class Network:
         return (self.nodes[a], self.nodes[b]), flags, mapping, primary, other
 
 
+def coverage(path, examples=3):
+    """Check retained primary paths even if two repeated runs omit the same ones."""
+    net = Network(path)
+    counts = {"full": 0, "partial": 0, "missing": 0, "untraced": 0}
+    lost = []
+    for (src, dst), _, i in net.pairs(0):
+        _, flags, _, route, _ = net.evidence(i)
+        if route:
+            counts["partial" if flags & 64 else "full"] += 1
+            continue
+        status = "untraced" if flags & 64 else "missing"
+        counts[status] += 1
+        if len(lost) < examples:
+            lost.append({"source": src, "dest": dst, "status": status})
+    return {"edges": sum(counts.values()), "routes": counts, "path_limited": net.limited, "examples": lost,
+            "passed": net.limited is False and not (counts["missing"] or counts["untraced"])}
+
+
 def compare(left, right, examples=3):
     a, b = graphs = Network(left), Network(right)
     result = {
@@ -228,12 +246,17 @@ def compare(left, right, examples=3):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("left", type=Path)
-    parser.add_argument("right", type=Path)
+    parser.add_argument("right", type=Path, nargs="?")
+    parser.add_argument("--check-routes", action="store_true",
+                        help="Check one export for missing primary paths or exhausted path storage")
     parser.add_argument("--examples", type=int, default=3)
     args = parser.parse_args()
+    if args.check_routes != (args.right is None):
+        parser.error("supply one network with --check-routes or two networks for a comparison")
     try:
-        report = compare(args.left, args.right, args.examples)
+        report = (coverage(args.left, args.examples) if args.check_routes else
+                  compare(args.left, args.right, args.examples))
     except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError) as error:
         parser.error(str(error))
     print(json.dumps(report, indent=2))
-    raise SystemExit(int(not report["same"]))
+    raise SystemExit(int(not report["passed" if args.check_routes else "same"]))

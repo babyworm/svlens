@@ -28,6 +28,30 @@ evidence, 1 for differences and 2 for an input error. Use `--examples 10`
 to print up to ten changed pairs in the JSON summary. An example identifies
 the source, destination and differing fields.
 
+## Check one report for lost paths
+
+Two identical runs may omit the same evidence. For a large design,
+check whether every exported FF edge has a primary path.
+
+```sh
+python3 bench/cdc_structural/repeat/compare.py --check-routes cdc_network.json
+```
+
+The single-report check also accepts HTML. It returns 1 if any primary
+path is missing, if path storage reached its limit or if the export
+does not include the path limit flag. Malformed path references return
+2. The four counts separate the presence of a primary path from the
+partial bit mapping flag.
+
+| Bit mapping flag | Primary path present | No primary path |
+| --- | --- | --- |
+| Clear | `full` | `missing` |
+| Partial | `partial` | `untraced` |
+
+A partial edge with a path can pass this check. The test does not
+establish pin accuracy, count omitted FF pairs or certify CDC safety.
+Use independent pairs and pin labels for those comparisons.
+
 ## What counts as a difference
 
 * Each directed source/destination name pair has a multiset of edges.

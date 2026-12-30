@@ -97,6 +97,43 @@ class Repeat(unittest.TestCase):
         self.assertEqual(result["left"]["with_route"], 1)
         self.assertEqual(result["left"]["without_route"], 1)
 
+    def test_route_coverage_checks_primary_paths_independently_of_pin_completeness(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "cdc_network.json")
+            data = graph()
+
+            def assess():
+                path.write_text(json.dumps(data))
+                return compare.coverage(path)
+
+            data["edges"].append([1, 0, 0])
+            data["edge_bits"].append(None)
+            score = assess()
+            self.assertEqual(score["routes"], {"full": 1, "partial": 0, "missing": 1, "untraced": 1})
+            self.assertFalse(score["passed"])
+            self.assertEqual(len(score["examples"]), 2)
+            self.assertEqual(score["examples"][0], {"source": "rx", "dest": "tx", "status": "untraced"})
+
+            data["edges"][1].append(1)
+            data["edges"][2].append(1)
+            score = assess()
+            self.assertTrue(score["passed"])
+            self.assertEqual(score["routes"], {"full": 2, "partial": 1, "missing": 0, "untraced": 0})
+            data["path_limited"] = True
+            self.assertFalse(assess()["passed"])
+            del data["path_limited"]
+            self.assertFalse(assess()["passed"])
+
+    def test_route_coverage_rejects_broken_references(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "cdc_network.json")
+            for bad in (5, -3):
+                net = graph()
+                net["edges"][1].append(bad)
+                path.write_text(json.dumps(net))
+                with self.assertRaises(ValueError):
+                    compare.coverage(path)
+
     def test_limited_and_missing_paths_remain_visible(self):
         left, right = graph(), graph()
         right["edges"][0] = [0, 1, 32]

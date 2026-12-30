@@ -1549,6 +1549,52 @@ endmodule""")
             actual[source].update(self.mapping_pins(net["bit_maps"][ref]))
         self.assertEqual(actual, expected)
 
+    def test_blocking_snapshot_masks_only_lanes_definitely_replaced_before_a_permutation(self):
+        rtl = """module top(input logic a,b,input logic [3:0] src,input logic g_i,d_i,
+           output logic [3:0] q);
+  logic [3:0] p, x; logic g, d;
+  always_ff @(posedge a) begin p<=src; g<=g_i; d<=d_i; end
+  always_ff @(posedge b) begin
+    x=p;
+    WRITES
+    x={x[1:0],x[3:2]};
+    q<=x;
+  end
+endmodule"""
+        for writes, prior, data, select in (
+            ("x[3]=1'b0;", {0, 1, 2}, set(), set()),
+            ("x[3]=d;", {0, 1, 2}, {3}, set()),
+            ("x[3:2]='0; x[1]='1;", {0}, set(), set()),
+            ("x[2:1]={d,d}; x[1]='1;", {0, 3}, {2}, set()),
+            ("if (g) x[2]=d;", {0, 1, 2, 3}, {2}, {2}),
+            ("if (g) x[2:1]='1; x[1]=d;", {0, 2, 3}, {1}, {2}),
+            ("if (g) x[1]=d; x[1]=1'b0;", {0, 2, 3}, set(), set()),
+            ("x[1]^=d;", {0, 1, 2, 3}, {1}, set()),
+            ("x[{g,g}]=d; x[3:1]='1;", {0}, {0}, {0}),
+        ):
+            expected = {"p": {(i, i ^ 2, "data") for i in prior},
+                        "d": {(0, i ^ 2, "data") for i in data},
+                        "g": {(0, i ^ 2, "control") for i in select}}
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(writes=writes, args=args):
+                    _, net = self.run_case(rtl.replace("WRITES", writes), *args)
+                    self.check_q_pins(net, expected)
+
+    def test_blocking_snapshot_disjoint_writes_keep_their_pin_budget(self):
+        width = 3072
+        writes = "".join(f"x[{i}]=p[{i}];" for lane in range(2) for i in range(lane, width, 2))
+        rtl = f"""module top(input logic a,b, input logic [{width - 1}:0] src,
+                            output logic [{width - 1}:0] q);
+          logic [{width - 1}:0] p, x;
+          always_ff @(posedge a) p<=src;
+          always_ff @(posedge b) begin x='0; {writes} q<=x; end
+        endmodule"""
+        _, net = self.run_case(rtl)
+        mapping, = net["edge_bits"]
+        bits = net["bit_maps"][mapping]
+        self.assertEqual(bits["count"], width)
+        self.check_q_pins(net, {"p": {(i, i, "data") for i in range(width)}})
+
     def test_word_lookup_keeps_matching_columns(self):
         for name, rtl, pins in selected_words():
             if not name.startswith("lookup_"):

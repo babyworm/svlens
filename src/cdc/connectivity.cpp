@@ -2631,8 +2631,11 @@ public:
         std::optional<BitRange> taken;
         if (target && target->exact && !target->stride)
             taken = copies ? BitRange{} : storedBits(write, bits);
-        Store store{
-            &write, captureLocal(*value, taken.value_or(BitRange{}), values, {bits, taken.has_value()}), {}, bits};
+        Store store{&write,
+                    captureLocal(*value, taken.value_or(BitRange{}), values, {bits, taken.has_value()}),
+                    {},
+                    bits,
+                    target && !target->uncertainSelection() && !write.in_loop && !write.assignment->timingControl};
         // The loops around the write settle what their counters pick.
         std::erase_if(store.value.routes, [&](const auto& route) {
             return route.second.control && std::ranges::find(counters, route.first.signal()) != counters.end();
@@ -2665,6 +2668,7 @@ private:
         const AssignInfo* write;
         LocalValue value, condition;
         BitRange bits;
+        bool fixed;
     };
     struct Found {
         const slang::ast::ValueSymbol* symbol;
@@ -2700,19 +2704,56 @@ private:
                    assigned.add(write, at.path);
         };
         const auto& stores = stores_[read.signal()];
+        // A read can assemble several fields. Even when no one write
+        // replaces the whole value, a later slice can hide older pins.
+        // Disjoint intervals by upper bound. A bus assembled one bit
+        // at a time should only pay for overlapping slices.
+        std::map<int64_t, int64_t> replaced;
+        auto replace = [&](BitRange bits) {
+            auto it = replaced.lower_bound(bits.lo);
+            while (it != replaced.end() && it->second <= bits.hi) {
+                bits.lo = std::min(bits.lo, it->second);
+                bits.hi = std::max(bits.hi, it->first);
+                it = replaced.erase(it);
+            }
+            replaced.emplace_hint(it, bits.hi, bits.lo);
+        };
+        auto keep = [&](const SignalBits& source, const Projection& via) {
+            auto it = replaced.upper_bound(via.output.lo);
+            if (it == replaced.end() || it->second >= via.output.hi) {
+                adder.add(source, via);
+                return;
+            }
+            std::vector<BitRange> hidden;
+            for (; it != replaced.end() && it->second < via.output.hi; ++it) {
+                ++work_;
+                if (full())
+                    return;
+                hidden.push_back({it->second, it->first});
+            }
+            for (auto span : without(via.output, std::move(hidden))) {
+                auto pin = source;
+                if (via.positional)
+                    pin.bits = shifted(span, source.bits.lo - via.output.lo);
+                auto part = via;
+                part.output = span;
+                adder.add(std::move(pin), part);
+            }
+        };
         auto take = [&](const LocalValue& part) {
             work_ += 1 + part.routes.size();
-            adder.add(part);
+            for (const auto& [source, via] : part.routes)
+                keep(source, via);
         };
         for (auto store = stores.rbegin(); store != stores.rend() && !last && !full(); ++store) {
             // The conditions of a jump are read somewhere before the statement.
             const auto reach = at.statement ? reaches(*store->write, at) : Reach::Some;
             if (reach == Reach::None)
                 continue;
-            const bool part =
-                at.statement && fillsPart(*store->write, at) && std::ranges::none_of(sources, [&](const Store* later) {
-                    return !intersect(store->bits, later->bits).empty();
-                });
+            const bool fillsSlice = at.statement && fillsPart(*store->write, at);
+            const bool part = fillsSlice && std::ranges::none_of(sources, [&](const Store* later) {
+                                  return !intersect(store->bits, later->bits).empty();
+                              });
             stored = true;
             // A constant only sets or clears the bits, as it does in a flop.
             if (!store->value.routes.empty()) {
@@ -2724,6 +2765,8 @@ private:
                 take(store->condition);
             if (reach == Reach::All || fills(*store->write))
                 last = store->write;
+            else if (fillsSlice && store->fixed)
+                replace(store->bits);
         }
         const auto held = read.whole();
         // An earlier pass of a loop can have stored it, and what it stored can be from the pass before.
@@ -2762,7 +2805,7 @@ private:
             }
         }
         if (!last)
-            adder.add(held, {held.bits, true});
+            keep(held, {held.bits, true});
         if (sources.empty() || !(parts || (sources.size() == 1 && last)) || !passed.empty())
             for (auto& [_, via] : value.routes)
                 via.mux = true;

@@ -134,8 +134,12 @@ unequal arrivals counts as an extra alert against that reference.
 The [split arrival experiment](../tasks/bindings/branch_effects/correlated/arrivals/README.md)
 scores pulse evidence separately. [Branches writing two words](../tasks/bindings/branch_effects/words/README.md)
 add 96 pairs. Compare each destination independently, including the 29
-absent pairs that detect spurious cross-word dependencies. Count active
-pairs in pressure cases as misses when only a coverage notice is available.
+absent pairs that detect spurious cross-word dependencies. [Copying back
+task results](../tasks/bindings/branch_effects/words/copyout/README.md)
+adds 54 pairs for output and inout arguments. Four additional controls
+cover initialization history and repeated arguments outside this count.
+Count active pairs in pressure cases as misses when only a coverage
+notice is available.
 
 * `alerts` follows the same policy as `datasets`. `observed` is a row
   histogram by rule, category and severity. Duplicate rows still score

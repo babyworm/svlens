@@ -402,7 +402,28 @@ def _hold_advice(row: dict) -> str:
     return " ".join(detail)
 
 
+def _blocking_read(row: dict) -> dict | None:
+    if "blocking_read" not in row:
+        return None
+    read = row["blocking_read"]
+    if not isinstance(read, dict) or not isinstance(read.get("signal"), str) or not read["signal"].strip():
+        raise ValueError("invalid CDC blocking_read")
+    return read
+
+
+def _with_blocking_read(row: dict, advice: str) -> str:
+    read = _blocking_read(row)
+    if not read:
+        return advice
+    return (f"The blocking write to {read['signal']} reaches the read on the same edge. "
+            "If a second stage was intended, verify that it samples the previous value. " + advice)
+
+
 def _crossing_detail(crossing: dict) -> str:
+    return _with_blocking_read(crossing, _crossing_guidance(crossing))
+
+
+def _crossing_guidance(crossing: dict) -> str:
     """Actionable text for a crossing, never 'synchronization is required'
     for a crossing svlens already recognized as synchronized."""
     if _task_warning(crossing):
@@ -484,9 +505,9 @@ def _cdc_findings(report: dict, paths: PathMapper, include_info: bool) -> list[d
         }
         if _review_warning(crossing):
             result.update(level="warning", properties={"category": crossing["category"]})
+        related = []
         if task:
             result["properties"].update(_task_fields(crossing))
-            related = []
             if endpoint == "dest":
                 call = _physical_location(_endpoint_site(crossing, "source"), paths)
                 if call and not physical:
@@ -497,9 +518,15 @@ def _cdc_findings(report: dict, paths: PathMapper, include_info: bool) -> list[d
             cause = _physical_location(context, paths) if isinstance(context, dict) else None
             if cause:
                 related.append(("Expansion cause", cause))
-            if related:
-                result["relatedLocations"] = [{"id": i, "message": {"text": label}, "physicalLocation": site}
-                                              for i, (label, site) in enumerate(related, 1)]
+        read = _blocking_read(crossing)
+        if read:
+            for role, label in (("write", "Blocking write"), ("read", "Same-edge read")):
+                site = _physical_location(_endpoint_site(read, role), paths)
+                if site:
+                    related.append((label, site))
+        if related:
+            result["relatedLocations"] = [{"id": i, "message": {"text": label}, "physicalLocation": site}
+                                          for i, (label, site) in enumerate(related, 1)]
         findings.append(result)
     return findings
 
@@ -855,6 +882,16 @@ def _review_evidence(row: dict, limit: int, paths: PathMapper | None = None) -> 
         if key in ("file", "line", "column", "source_file", "source_line", "source_column",
                    "dest_file", "dest_line", "dest_column", "id", "category", "rule"):
             continue
+        if paths is not None and key == "blocking_read":
+            read = _blocking_read(row)
+            if read:
+                mapped_read = {"signal": read["signal"]}
+                for role in ("write", "read"):
+                    site = _review_location(_endpoint_site(read, role), paths)
+                    if site:
+                        mapped_read[role] = site
+                result[key] = mapped_read
+            continue
         if paths is not None and key in ("source_writes", "dest_writes"):
             if not isinstance(value, list) or not all(isinstance(site, dict) for site in value):
                 raise ValueError(f"invalid CDC {key}")
@@ -906,8 +943,10 @@ def _review_detail(paths: PathMapper, item: tuple, limit: int) -> dict:
               "rule": row["rule"] if kind == "cdc" else _conn_rule(row),
               "locations": locations, "evidence": _review_evidence(row, limit, paths if kind == "cdc" else None),
               "review": _review_advice(kind, row)}
-    if kind == "cdc" and _review_warning(row):
-        detail["review_level"] = "warning"
+    if kind == "cdc":
+        detail["review"] = _with_blocking_read(row, detail["review"])
+        if _review_warning(row):
+            detail["review_level"] = "warning"
     if kind == "conn":
         port = _recheck_port(row)
         if port:

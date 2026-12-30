@@ -443,6 +443,14 @@ void CrossingDetector::analyze() {
             }
         }
 
+        if (const auto& read = edge.dest->blocking_read) {
+            report.blocking_read = read;
+            report.rationale +=
+                " " + report.dest_signal + " reads " + read->signal +
+                " after a blocking update on the same edge. This read adds no separate sampling stage before " +
+                report.dest_signal + ".";
+        }
+
         // Ac_cdc08 review hint: a direct fast-to-slow transfer between
         // related clocks can change more than once per destination cycle.
         // The periods justify a stability question, never a safe verdict:

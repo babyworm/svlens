@@ -2084,6 +2084,14 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
         out << ", \"sync_type\": \"" << syncTypeToString(c.sync_type) << "\"";
         if (c.sync_stages)
             out << ", \"sync_stages\": " << *c.sync_stages;
+        if (const auto& read = c.blocking_read) {
+            out << ", \"blocking_read\": {\"signal\": \"" << jsonEscape(read->signal) << "\"";
+            if (read->write.valid())
+                writeSourceLocation("write", read->signal, false, read->write);
+            if (read->read.valid())
+                writeSourceLocation("read", read->signal, false, read->read);
+            out << '}';
+        }
         if (const auto& read = c.stage_read) {
             out << ", \"stage_read\": {\"reader\": \"" << jsonEscape(read->reader)
                 << "\", \"first_offset\": " << read->first_offset << ", \"reader_offset\": " << read->reader_offset

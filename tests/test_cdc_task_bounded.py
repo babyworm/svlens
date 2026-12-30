@@ -1,5 +1,6 @@
 """Check automatic task expansion against independently simulated FF-pair labels."""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -100,6 +101,42 @@ class BoundedTasks(unittest.TestCase):
     def test_task_writes_distinct_words_before_the_two_captures(self):
         self.check_word_sites("shared", "full", "case", "binary", "old_guard", "old_rhs",
                               "input", "local", "inline", "same", "nba")
+
+    def test_blocking_read_shows_why_the_first_name_is_not_a_registered_stage(self):
+        for case in order.cases():
+            with self.subTest(site=case.name):
+                rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+                row, = rows
+                writes = [s for s in map(json.loads, net.steps) if s["op"] == "blocking"]
+                if case.stages == 2:
+                    self.assertNotIn("blocking_read", row)
+                    self.assertEqual(writes, [])
+                    continue
+                lines = case.rtl.splitlines()
+                detail = row["blocking_read"]
+                self.assertEqual(detail["signal"], "top.stage1")
+                self.assertEqual((detail["write_file"], detail["read_file"]), ("top.sv", "top.sv"))
+                self.assertLess(detail["write_line"], detail["read_line"])
+                for site in ("write", "read"):
+                    line = lines[detail[site + "_line"] - 1]
+                    self.assertTrue(line[detail[site + "_column"] - 1:].startswith("stage1"), line)
+                self.assertIn("same edge", row["rationale"])
+                self.assertIn("top.stage1", row["rationale"])
+                self.assertTrue(writes)
+                for step in writes:
+                    self.assertEqual((step["name"], step["file"], step["line"]),
+                                     ("top.stage1", "top.sv", detail["write_line"]))
+
+    def test_conditional_or_ambiguous_writes_do_not_claim_a_blocking_bypass(self):
+        rtl = order.Sample("blocking", "write_first").rtl
+        for text in ("if (src_i) stage1 = src;", "if (src_i) stage1 = src; else stage1 = ~src;",
+                     "stage1 = src; if (src_i) stage1 = ~src;",
+                     "stage1 = src; stage2 <= ~src;"):
+            with self.subTest(text=text):
+                rows, net = analyze(BIN, rtl.replace("stage1 = src;", text), ("--network-json",), graph=True)
+                self.assertTrue(rows)
+                self.assertTrue(all("blocking_read" not in row for row in rows))
+                self.assertNotIn("blocking", {json.loads(s)["op"] for s in net.steps})
 
     def test_stage_count_depends_on_the_value_seen_at_the_read(self):
         for case in order.cases():

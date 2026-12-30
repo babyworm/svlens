@@ -66,6 +66,14 @@ including sites outside the repository. `source_writes_outside` counts
 that subset. The same counts apply to destination writes. Zero counts
 are omitted. The original CDC JSON retains the full lists.
 
+When `evidence.blocking_read` is present, trace its `signal` from
+`write` to `read`. A blocking assignment or task return has already
+changed the value before the destination samples it on that edge. For
+an intended second stage, check whether the read should see the previous
+value. Each available site has a repository-relative file, line and
+optional column. SARIF links the same sites in `relatedLocations`.
+A missing site can be outside the repository.
+
 Read the structural CDC category and `evidence.hold_check.status`
 separately. A `violated` data-hold check gives a counterexample under free
 clocks. Replay a `conditional` counterexample with the reported power-up

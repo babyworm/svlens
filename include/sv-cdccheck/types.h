@@ -183,6 +183,12 @@ struct BitsRead {
     bool operator==(const BitsRead&) const = default;
 };
 
+// A blocking write supplies the value read later in the same clock event.
+struct BlockingRead {
+    std::string signal;
+    slang::SourceLocation write, read;
+};
+
 struct FFNode {
     std::string hier_path;       // e.g., "top.u_a.q_data"
     ClockDomain* domain;
@@ -330,6 +336,7 @@ struct FFNode {
     size_t own_inputs = 0; // how many of fanin_signals name the flop itself
     // The signals behind the variables of fanin_signals that the block writes first.
     std::vector<std::string> stored_inputs;
+    std::shared_ptr<const BlockingRead> blocking_read;
     bool overlaps = false; // another flop of its block is a part of it, or it is a part of that one
     // The bits [first, second) of its variable that this flop is, if it is not all of it. Bit 0 is the first of them.
     std::vector<std::pair<int64_t, int64_t>> parts;
@@ -834,6 +841,7 @@ struct CrossingReport {
         std::optional<int> other_first_offset, other_reader_offset;
     };
     std::shared_ptr<const StageRead> stage_read;
+    std::shared_ptr<const BlockingRead> blocking_read;
     std::shared_ptr<const TaskLimit> task_limit;
     uint8_t trace_issues = 0;            // Setup_trace only, grouped by cause
     bool direct_capture = false;         // all readers copy the source on passing edges outside reset

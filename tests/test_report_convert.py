@@ -221,6 +221,43 @@ class AgentReviewTests(unittest.TestCase):
         self.write([row], [])
         self.assertEqual(self.compare()["counts"]["unchanged"], 1)
 
+    def test_blocking_read_links_the_write_and_its_same_edge_use(self):
+        cwd = self.root / "build"
+        read = {"signal": "top.tmp", "write_file": str(self.root / "rtl/d.sv"), "write_line": 18, "write_column": 6,
+                "read_file": "gen.sv", "read_line": 19, "read_column": 15}
+        row = dict(self.row, blocking_read=read)
+        original = json.dumps(row)
+        detail = report_convert._review_detail(PathMapper(self.root, cwd), ("cdc", 0, row["id"], "key", row), 12)
+        self.assertEqual(detail["evidence"]["blocking_read"], {
+            "signal": "top.tmp", "write": {"file": "rtl/d.sv", "line": 18, "column": 6},
+            "read": {"file": "build/gen.sv", "line": 19, "column": 15}})
+        finding, = to_sarif(None, {"crossings": [row]}, PathMapper(self.root, cwd))["runs"][0]["results"]
+        for text in (detail["review"], finding["message"]["text"]):
+            self.assertIn("top.tmp", text)
+            self.assertIn("same edge", text)
+            self.assertIn("data-hold", text.lower())
+        write, use = finding["relatedLocations"]
+        for link, uri, line, col in ((write, "rtl/d.sv", 18, 6), (use, "build/gen.sv", 19, 15)):
+            site = link["physicalLocation"]
+            self.assertEqual(site["artifactLocation"]["uri"], uri)
+            self.assertEqual(site["region"], {"startLine": line, "startColumn": col})
+        self.assertEqual(json.dumps(row), original)
+
+    def test_blocking_read_omits_external_or_malformed_sites(self):
+        bad = str(self.root.parent / "vendor.sv")
+        row = dict(self.row, blocking_read={"signal": "top.tmp", "write_file": bad, "write_line": 18,
+                                            "read_file": "here.sv", "read_line": 21, "extra": bad})
+        self.write([row], [])
+        detail, = self.run_agent("--finding", row["id"])["findings"]
+        self.assertNotIn("vendor.sv", json.dumps(detail))
+        self.assertEqual(detail["evidence"]["blocking_read"],
+                         {"signal": "top.tmp", "read": {"file": "here.sv", "line": 21}})
+        sarif, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+        self.assertEqual(len(sarif["relatedLocations"]), 1)
+        for invalid in (bad, {}, {"signal": None, "read_file": bad}):
+            self.write([dict(row, blocking_read=invalid)], [])
+            self.run_agent("--finding", row["id"], error=True)
+
     def test_agent_filters_external_writes_before_clipping_each_endpoint(self):
         outside = dict(file=str(self.root.parent / "vendor.sv"), line=7)
         sites = [dict(file="a.sv", line=n) for n in range(1, 15)]

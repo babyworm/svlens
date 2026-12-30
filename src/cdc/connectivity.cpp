@@ -2378,10 +2378,12 @@ struct BlockValue {
 struct LocalValue {
     std::vector<std::pair<SignalBits, Projection>> routes;
     svlens::IndexMask known;
+    const AssignInfo* blocking_source = nullptr;
 
     // More than one statement can have stored it.
     void setLogic() {
         known = {};
+        blocking_source = nullptr;
         for (auto& [_, via] : routes)
             via.logic = true;
     }
@@ -2893,6 +2895,14 @@ private:
         if (sources.empty() || !(parts || (sources.size() == 1 && last)) || !passed.empty())
             for (auto& [_, via] : value.routes)
                 via.mux = true;
+        // Only name the producer when every path overwrites the previous Q.
+        // Constant opposite arms are allowed but two data sites are ambiguous.
+        if (last && sources.size() == 1 && passed.empty() && !full()) {
+            const auto& write = *sources.front()->write;
+            if (!write.in_loop && write.jumps.empty() && !write.assignment->isCompound() &&
+                !write.assignment->timingControl && namedSignal(*write.target) == read.signal())
+                value.blocking_source = &write;
+        }
         return {read.signal(), std::move(value), stored || !passed.empty()};
     }
 
@@ -5119,6 +5129,8 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             // A fixed bit and an indexed read can share this assignment and the same FF pair.
             const bool possible = signal.uncertainSelection() || (target && target->uncertainSelection());
             hop = recordStep(*paths, dest->hier_path, op, site->sourceRange.start(), via, possible);
+            if (const auto& read = dest->blocking_read; read && !condition)
+                hop = paths->join(paths->step(read->signal, "blocking", read->write, via.control, possible), hop);
         }
         project(feed, from, signal.bits, via, false, paths, hop, site->sourceRange.start(), walk.isRetry());
         // With more names than this one, a part of its trace that is missing can be data of the same bits.
@@ -5819,8 +5831,23 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         }
         auto value = connectionReads(assign, localValues);
         const auto dataCount = value.data.size();
-        if (!localValues.empty())
+        if (!localValues.empty()) {
             dest->stored_inputs.insert(dest->stored_inputs.end(), value.data.begin(), value.data.end());
+            if (dest->targets.size() == 1 && !dest->overlaps && assign.value && !assign.in_loop && assign.assignment &&
+                assign.assignment->isNonBlocking() && !assign.assignment->timingControl &&
+                !assign.assignment->isCompound() && assign.guards.empty() && assign.jumps.empty() &&
+                namedSignal(*assign.target) == dest->variable) {
+                const auto& rhs = assign.value->unwrapImplicitConversions();
+                const auto* symbol = namedSignal(rhs);
+                const auto it = localValues.find(symbol);
+                if (symbol && symbol != dest->variable && it != localValues.end() && it->second.blocking_source &&
+                    widthOf(rhs) == dest->width) {
+                    const auto* target = it->second.blocking_source->target;
+                    dest->blocking_read = std::make_shared<BlockingRead>(
+                        symbol->getHierarchicalPath(), target->sourceRange.start(), rhs.sourceRange.start());
+                }
+            }
+        }
         appendReadNames(value.reads, value.data);
         std::unordered_set<FFNode*> excluded;
         std::optional<WriteConditions> projection;

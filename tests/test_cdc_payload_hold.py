@@ -1572,6 +1572,43 @@ set_case_analysis -name enable -value 1
         self.assertEqual(replay["generated_clock"], "clock_driver.div_q[3]")
         self.assertEqual(replay["folded_gates"], 2)
 
+    def test_clock_replay_traces_the_actual_parent_async_control_and_extra_clocks(self):
+        for defs, blocker in (((), "additional_clocks"), (("-D", "TWO"), "internal_control"),
+                              (("-D", "WIDE"), "additional_clocks")):
+            with self.subTest(defs=defs):
+                _, rows = self.crossings("clock_controls", *defs, "--data-hold-direct", "clock_controls.stage1",
+                                         "--data-hold-vcd", "waves", rtl=[HOLD / "clock_controls.sv"])
+                hold, = [r["hold_check"] for r in rows if r["rule"] == "Ac_cdc04"]
+                self.assertEqual(hold["status"], "unproven")
+                self.assertFalse(hold["trace"])
+                self.assertNotIn("vcd", hold)
+                stop = hold["clock_replay"]
+                self.assertEqual(stop["blocker"], blocker)
+                pins = stop["driver_inputs"]
+                self.assertEqual(len({pin["signal"] for pin in pins}), len(pins))
+                by_name = {pin["signal"]: pin for pin in pins}
+                self.assertEqual(by_name["clock_controls.p"]["role"], "parent_clock")
+                self.assertEqual(by_name["clock_controls.p"]["event"], "posedge")
+                reset = by_name["clock_controls.sync2"]
+                self.assertEqual((reset["role"], reset["register"], reset["clock"], reset["event"]),
+                                 ("async_control", "clock_controls.sync2", "clock_controls.p", "posedge"))
+                self.assertNotIn("clock_controls.div", by_name)
+                if "TWO" in defs:
+                    self.assertNotIn("clock_controls.aux", by_name)
+                else:
+                    aux = by_name["clock_controls.aux"]
+                    self.assertEqual((aux["role"], aux["event"]), ("other_clock", "negedge"))
+                    self.assertIn("clock_controls.aux", hold["reason"])
+                if "WIDE" in defs:
+                    self.assertTrue(stop["driver_inputs_incomplete"])
+                    self.assertEqual(len(pins), 16)
+                else:
+                    self.assertNotIn("driver_inputs_incomplete", stop)
+                    mode = [p for p in pins if p["role"] == "next_state"]
+                    self.assertEqual({p["signal"] for p in mode},
+                                     {"clock_controls.config_q[0]", "clock_controls.config_q[1]"})
+                    self.assertEqual({p["register"] for p in mode}, {"clock_controls.config_q"})
+
     def test_clock_replay_distinguishes_a_register_clock_from_its_parent(self):
         _, (row,) = self.crossings("clock_driver", "--data-hold-vcd", "waves", rtl=[HOLD / "clock_driver.sv"])
         hold = row["hold_check"]
@@ -1583,6 +1620,8 @@ set_case_analysis -name enable -value 1
         self.assertEqual((stop["clock"], stop["event"], stop["edge"]),
                          ("clock_driver.leaf", "posedge", "div_q[3] rising"))
         self.assertEqual(stop["driver_register"], "clock_driver.div_q[3]")
+        self.assertEqual(stop["blocker"], "driver_input")
+        self.assertIn({"signal": "clock_driver.run", "role": "next_state"}, stop["driver_inputs"])
         self.assertEqual((stop["driver_clock"], stop["driver_event"]), ("clock_driver.b", "negedge"))
         self.assertEqual(stop["folded_gates"], 2)
         self.assertIn(stop["driver_register"], hold["reason"])

@@ -591,6 +591,12 @@ struct HoldCheck {
         size_t folded_gates = 0;
         std::string blocker;
         size_t failed_step = 0, parent_edges = 0;
+        struct DriverInput {
+            std::string role, signal;
+            std::string reg, clock, event;
+        };
+        std::vector<DriverInput> driver_inputs;
+        bool driver_inputs_incomplete = false;
     };
     std::shared_ptr<const ClockReplay> clock_replay;
     // Parent advances needed to realise the effective events in a logical trace.

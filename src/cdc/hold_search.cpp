@@ -7199,6 +7199,90 @@ private:
         return true;
     }
 
+    std::string clockPath(Bit bit) const {
+        const auto& leaf = g_.leafOf(bit);
+        return leaf.symbol ? leaf.symbol->getHierarchicalPath() + BitModel::selectOf(*leaf.symbol, leaf.bit)
+                           : bitName(bit);
+    }
+
+    const FFNode* registerOf(Bit bit) const {
+        if (!isRegister(bit) || !query_.clock_driver)
+            return nullptr;
+        const auto& leaf = g_.leafOf(bit);
+        return leaf.symbol ? query_.clock_driver(*leaf.symbol, leaf.bit) : nullptr;
+    }
+
+    // Collect direct controls only after the candidate is blocked. Limit
+    // diagnostic work independently so it cannot turn into a search stop.
+    void explainDriver(Bit edge, HoldCheck::ClockReplay& stop) {
+        if (!isRegister(edge))
+            return;
+        const auto output = edge & ~Bit(1);
+        std::unordered_set<Bit> seen{output};
+        auto note = [&](Bit pin, const char* role, bool clock = false) {
+            if (!isInput(pin) && !isRegister(pin)) {
+                stop.driver_inputs_incomplete = true;
+                return;
+            }
+            if (!seen.insert(pin & ~Bit(1)).second)
+                return;
+            if (stop.driver_inputs.size() >= 16) {
+                stop.driver_inputs_incomplete = true;
+                return;
+            }
+            auto& entry = stop.driver_inputs.emplace_back();
+            entry.role = role;
+            entry.signal = clockPath(pin);
+            if (clock)
+                entry.event = pin & 1 ? "negedge" : "posedge";
+            if (const auto* ff = registerOf(pin)) {
+                entry.reg = ff->hier_path;
+                if (!clock && ff->domain && !ff->clock_path.empty()) {
+                    entry.clock = ff->clock_path;
+                    entry.event = edgeName(ff->domain->edge);
+                }
+            }
+        };
+        try {
+            for (const auto clk : clocks_) {
+                if (clk == NoClock || clk == from_ || clk == to_)
+                    continue;
+                note(clk, "other_clock", true);
+                if (stop.blocker.empty()) {
+                    stop.blocker = "additional_clocks";
+                    const auto signal = isInput(clk) || isRegister(clk) ? clockPath(clk) : clockName(clk);
+                    doubt_ += " Replay also needs " + signal + " edges.";
+                }
+            }
+            if (!canTrack(output)) {
+                stop.driver_inputs_incomplete = true;
+                return;
+            }
+            const auto& driver = model_.clocking(output);
+            note(driver.edge, "parent_clock", true);
+            Effort work{MaxDelayCone, false};
+            auto inputs = [&](Bit root, const char* role) {
+                for (const auto id : coneOf({&root, 1}, work))
+                    if (BitGraph::isLeaf(g_.node(id << 1)))
+                        note(id << 1, role);
+            };
+            for (const auto control : driver.controls) {
+                inputs(control, "async_control");
+                if (stop.blocker.empty() && !isInput(control)) {
+                    stop.blocker = "internal_control";
+                    doubt_ += " Establish the divider's internal asynchronous control before replay.";
+                }
+            }
+            inputs(driver.gate, "gate");
+            inputs(driver.runs, "gate");
+            inputs(model_.ungated(output), "next_state");
+        } catch (const GiveUp&) {
+            stop.driver_inputs_incomplete = true;
+        } catch (const BitGraph::TooLarge&) {
+            stop.driver_inputs_incomplete = true;
+        }
+    }
+
     std::optional<Divider> dividerOf(Bit edge, Bit user, HoldCheck::ClockReplay& stop) {
         if (query_.schedule || open_gate_ || !isRegister(edge) || clocks_.size() != 2 || (edge != from_ && edge != to_))
             return {};
@@ -7211,14 +7295,9 @@ private:
         if (!isInput(parent) || isFixed(parent & ~Bit(1)) || driver.controls.size() != 1 ||
             running_nodes_.contains(parent >> 1))
             return {};
-        auto path = [&](Bit pin) {
-            const auto& leaf = g_.leafOf(pin);
-            return leaf.symbol ? leaf.symbol->getHierarchicalPath() + BitModel::selectOf(*leaf.symbol, leaf.bit)
-                               : bitName(pin);
-        };
         if ((parent >> 1) == (other >> 1) || timedClocks(output, userOf(other))) {
             stop.blocker = "related_parent";
-            doubt_ += " Parent " + path(parent) + " cannot tick independently of " + path(other) + ".";
+            doubt_ += " Parent " + clockPath(parent) + " cannot tick independently of " + clockPath(other) + ".";
             return {};
         }
         if (isClock(parent))
@@ -7247,8 +7326,13 @@ private:
             for (const auto pin : leavesOf(d)) {
                 if (pin == (reset & ~Bit(1)))
                     continue;
-                if (!isRegister(pin))
+                if (!isRegister(pin)) {
+                    if (isInput(pin)) {
+                        stop.blocker = "driver_input";
+                        doubt_ += " The divider needs the value of " + clockPath(pin) + " at parent edges.";
+                    }
                     return {};
+                }
                 if (!contains(bits, pin)) {
                     if (bits.size() == MaxTracked)
                         return {};
@@ -7260,11 +7344,11 @@ private:
             return {};
         auto& result = *divider.evidence;
         result.side = edge == from_ ? "source" : "destination";
-        result.generated_clock = path(edge);
+        result.generated_clock = clockPath(edge);
         result.generated_event = edge & 1 ? "negedge" : "posedge";
-        result.parent_clock = path(parent);
+        result.parent_clock = clockPath(parent);
         result.parent_event = parent & 1 ? "negedge" : "posedge";
-        result.reset = path(reset);
+        result.reset = clockPath(reset);
         result.reset_active = !off;
         result.state_bits = bits.size();
         result.folded_gates = model_.clocking(user).latches.size();
@@ -7339,22 +7423,20 @@ private:
                          (current.pin.empty() ? current.edge : current.pin) + " of " + current.reg +
                          " is generated or gated inside the design.";
                 stop->folded_gates = model_.clocking(user).latches.size();
-                if (isRegister(clocks_[i]) && query_.clock_driver) {
-                    const auto& leaf = g_.leafOf(clocks_[i]);
-                    if (const auto* ff = leaf.symbol ? query_.clock_driver(*leaf.symbol, leaf.bit) : nullptr) {
-                        stop->driver_register = ff->hier_path;
-                        doubt_ += " The effective clock comes from " + ff->hier_path;
-                        if (ff->domain && !ff->clock_path.empty()) {
-                            stop->driver_clock = ff->clock_path;
-                            stop->driver_event = edgeName(ff->domain->edge);
-                            doubt_ += ", updated on " + stop->driver_event + " " + stop->driver_clock;
-                        }
-                        doubt_ += ".";
+                if (const auto* ff = registerOf(clocks_[i])) {
+                    stop->driver_register = ff->hier_path;
+                    doubt_ += " The effective clock comes from " + ff->hier_path;
+                    if (ff->domain && !ff->clock_path.empty()) {
+                        stop->driver_clock = ff->clock_path;
+                        stop->driver_event = edgeName(ff->domain->edge);
+                        doubt_ += ", updated on " + stop->driver_event + " " + stop->driver_clock;
                     }
+                    doubt_ += ".";
                 }
                 doubt_ += " Check its source and enable timing.";
                 divider_ = dividerOf(clocks_[i], user, *stop);
                 if (!divider_) {
+                    explainDriver(clocks_[i], *stop);
                     clock_replay_ = std::move(stop);
                     return;
                 }

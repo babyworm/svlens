@@ -935,6 +935,21 @@ has the path of that port: `top.bus.tx.valid`.
     (`stationary_driver`). The latter two include `failed_step` in the
     candidate order and cumulative `parent_edges` tried from reset.
     Increasing `--data-hold-depth` can help with `parent_depth`.
+    Other blockers include additional participating clocks
+    (`additional_clocks`), an internal asynchronous control of the divider
+    (`internal_control`) and a primary input affecting its next value
+    (`driver_input`). The blocker describes one obstacle. Removing it
+    can expose others.
+    `driver_inputs` lists up to 16 distinct bits found while inspecting
+    the immediate driver. `signal` identifies the bit. For `parent_clock`
+    and `other_clock`, `event` is the effective active edge. For
+    `async_control`, `gate` and `next_state`, optional `register`,
+    `clock` and `event` identify the driving FF and its sampling event.
+    An asynchronous control may be a set or load as well as a reset.
+    Repeated bits appear once, with the first applicable role. Self
+    feedback is omitted. `driver_inputs_incomplete` flags a truncated
+    list or a dependency the diagnostic could not resolve. The list
+    excludes transitive fan-in. Use the register links to trace upstream.
   * `divider_replay` accompanies a free-clock violation when the checker
     reproduces each required edge using a separate reset-driven divider.
     `side` is `source` or `destination`. `generated_clock` and `generated_event`

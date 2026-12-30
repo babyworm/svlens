@@ -554,6 +554,14 @@ static void writeHoldLimits(std::ostream& out, const auto& check, const char* pr
         if (stop->folded_gates)
             out << " Folded clock gates: " << stop->folded_gates << ".";
         out << "\n";
+        for (const auto& pin : stop->driver_inputs) {
+            out << prefix << "  " << pin.role << " " << pin.signal;
+            if (!pin.event.empty())
+                out << " (" << pin.event << (pin.clock.empty() ? "" : " " + pin.clock) << ")";
+            out << "\n";
+        }
+        if (stop->driver_inputs_incomplete)
+            out << prefix << "  Only part of the clock driver inputs could be listed.\n";
     }
     if (const auto& limit = check.step_limit) {
         out << prefix << "Stopped during " << limit->phase << " after " << limit->spent << " of " << limit->budget
@@ -2384,6 +2392,25 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                         out << ", \"folded_gates\": " << stop->folded_gates;
                     if (!stop->blocker.empty())
                         out << ", \"blocker\": \"" << stop->blocker << "\"";
+                    if (!stop->driver_inputs.empty()) {
+                        out << ", \"driver_inputs\": [";
+                        bool first = true;
+                        for (const auto& pin : stop->driver_inputs) {
+                            out << (first ? "" : ", ") << "{\"role\": \"" << pin.role << "\", \"signal\": \""
+                                << jsonEscape(pin.signal) << "\"";
+                            first = false;
+                            if (!pin.reg.empty())
+                                out << ", \"register\": \"" << jsonEscape(pin.reg) << "\"";
+                            if (!pin.clock.empty())
+                                out << ", \"clock\": \"" << jsonEscape(pin.clock) << "\"";
+                            if (!pin.event.empty())
+                                out << ", \"event\": \"" << pin.event << "\"";
+                            out << "}";
+                        }
+                        out << "]";
+                    }
+                    if (stop->driver_inputs_incomplete)
+                        out << ", \"driver_inputs_incomplete\": true";
                     if (stop->failed_step)
                         out << ", \"failed_step\": " << stop->failed_step
                             << ", \"parent_edges\": " << stop->parent_edges;

@@ -20,6 +20,7 @@ from repeat.compare import Network
 from tasks.bindings.actuals.check_labels import cases as binding_actuals
 from tasks.bindings.boundaries.check_labels import cases as binding_boundaries
 from tasks.bindings.branch_effects import designs as branch_effects
+from tasks.bindings.branch_effects import split
 from tasks.bindings.branches.check_labels import cases as binding_branches
 from tasks.bindings.check_labels import cases as bindings
 from tasks.bindings.effects.check_labels import cases as binding_effects
@@ -139,7 +140,8 @@ def cases():
             yield Case("tasks/bindings/" + family, sample.name, sample.rtl, alerts, graph)
 
     for name, samples in (("branch_effects", branch_effects.cases()),
-                          ("branch_effects_lanes", branch_effects.lane_cases())):
+                          ("branch_effects_lanes", branch_effects.lane_cases()),
+                          ("branch_effects_split", split.cases()), ("branch_effects_gaps", split.gaps())):
         for sample in samples:
             alerts = [(s, d, rule) for _, s, d, _, _, _, rule in sample.labels]
             graph = [(s, d, role) for _, s, d, _, _, role, _ in sample.labels]

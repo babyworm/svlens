@@ -23,6 +23,7 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
 )
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import undriven
 from bench.cdc_structural.tasks.bindings.branch_effects import designs as branch_effects
+from bench.cdc_structural.tasks.bindings.branch_effects import split
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -423,16 +424,21 @@ class BoundedTasks(unittest.TestCase):
     def test_conditional_function_write_replaces_only_its_selected_lane(self):
         self.check_branch_effects(branch_effects.SITES, branch_effects.lane_cases)
 
-    def test_mismatched_or_dynamic_function_slices_do_not_merge_as_a_fixed_write(self):
+    def test_conditional_function_writes_to_different_bits_preserve_the_untouched_lane(self):
+        self.check_branch_effects(branch_effects.SITES, split.cases)
+
+    def test_unwritten_bits_remain_independent_of_the_choice(self):
+        self.check_branch_effects(branch_effects.SITES, split.gaps)
+
+    def test_dynamic_function_slices_do_not_merge_as_a_fixed_write(self):
         case = branch_effects.Sample("direct", "inner", "src", (1, 0, 1, 1))
-        for index in ("0", "data_in"):
-            rtl = case.rtl.replace("else saved[1]", f"else saved[{index}]")
-            for options in ((), ("--extended-checks",)):
-                with self.subTest(index=index, options=options):
-                    rows, net = analyze(BIN, rtl, (*options, "--network-json"), graph=True)
-                    self.assertFalse([pair for pair in observe(net) if pair[1] == "top.q"])
-                    self.assertEqual([row["task_limit"] for row in rows if row["rule"] == "Setup_task"],
-                                     [{"kind": "write_value", "signal": "top.q"}])
+        rtl = case.rtl.replace("else saved[1]", "else saved[data_in]")
+        for options in ((), ("--extended-checks",)):
+            with self.subTest(options=options):
+                rows, net = analyze(BIN, rtl, (*options, "--network-json"), graph=True)
+                self.assertFalse([pair for pair in observe(net) if pair[1] == "top.q"])
+                self.assertEqual([row["task_limit"] for row in rows if row["rule"] == "Setup_task"],
+                                 [{"kind": "write_value", "signal": "top.q"}])
 
     def test_scratch_values_do_not_hide_state_seen_by_a_later_clock(self):
         for name, rtl, scratch, retained in temporary_cases():

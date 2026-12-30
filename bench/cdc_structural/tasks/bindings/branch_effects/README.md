@@ -109,3 +109,45 @@ The scratch variable `saved` is outside those pairs.
 The labels describe structural dependencies and the values sampled at a
 clock edge. They make no claims about analog metastability or protocol
 safety.
+
+## Branches that write different bits
+
+Run the 28 [split-write designs](split.py) and nine gap controls
+separately from the original 68 designs. The [fixed labels](split_labels.csv) use the same six pairs
+and the same simulators, pin checks and SAT proofs per design.
+
+```sh
+python3 -B split.py --save out
+cd out/saved_after_src_1_0_read_1
+iverilog -g2012 -s tb -o sim top.sv tb.sv
+vvp sim
+yosys -m slang slang.ys
+yosys native.ys
+```
+
+Both bits start at `u`. When `t` is one the function writes `p` to
+the left bit. Otherwise it writes `~p` to the right bit. The untouched
+bit keeps `u`. A read of either bit after the update therefore needs
+both data inputs and the control. On X or Z the procedural `if` takes
+the right-bit write. Synthesized muxes can differ on unknown inputs.
+
+* In `saved`, the function returns `u` to `q`. The caller or task
+  samples the shared bit into `snapshot`. In `before` that sample
+  precedes the call, so both receivers get only `u`.
+* In `argument`, the function writes its input copy. In `local`, it
+  writes a private variable. In both, `q` receives the selected bit
+  and `snapshot` receives only `u`.
+
+The 24 main designs read both positions of `[1:0]` across four call
+sites and three storage locations. Three `[0:1]` controls launch
+`p` and `t` on `dst_clk` and keep `u` asynchronous. Together with the
+`before` control there are 104 raw alerts, 64 alert negatives and 168
+graph labels (83 data, 27 control, 58 absent). The two receivers
+define the label set. A temporary register left by `proc` for a
+blocking assignment is outside it.
+
+The nine gap controls write only the ends of `[3:0]`, `[1:4]` or
+`[6:3]` and read an interior bit. All four bits start at `u`.
+Only `u` reaches either receiver. Check the 18 active data paths
+and 36 absent pairs separately. The branch condition cannot change
+the sampled middle bit.

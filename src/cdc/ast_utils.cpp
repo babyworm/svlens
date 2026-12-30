@@ -2119,7 +2119,8 @@ const slang::ast::Statement* singleArm(const slang::ast::Statement* arm, TaskExp
 const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const slang::ast::Statement& stmt,
                                          const slang::ast::SubroutineSymbol& sub, TaskExpansion& expansion,
                                          const auto& initialLocal, const slang::ast::Expression* prior = nullptr,
-                                         bool terminal = false, bool allowShared = false) {
+                                         bool terminal = false, bool allowShared = false,
+                                         const slang::ast::AssignmentExpression** otherWrite = nullptr) {
     using namespace slang::ast;
     const auto* branch = stmt.as_if<ConditionalStatement>();
     const auto* match = stmt.as_if<CaseStatement>();
@@ -2175,10 +2176,17 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
     if (!ref || !ref->type->isSimpleBitVector() ||
         (!declaredIn(ref->symbol, sub) && !(allowShared && instanceSignal(ref->symbol))))
         return nullptr;
+    bool split = false;
     if (no) {
         const auto* alt = target(no->left());
-        if (!alt || &alt->symbol != &ref->symbol || !yes->left().type->isMatching(*no->left().type) ||
-            constantBitSpan(yes->left()) != constantBitSpan(no->left()))
+        if (!alt || &alt->symbol != &ref->symbol)
+            return nullptr;
+        const auto a = constantBitSpan(yes->left()), b = constantBitSpan(no->left());
+        split = a != b;
+        if (split) {
+            if (!otherWrite || prior || !a || !b || (a->lsb < b->lsb + b->width && b->lsb < a->lsb + a->width))
+                return nullptr;
+        } else if (!yes->left().type->isMatching(*no->left().type))
             return nullptr;
     }
     auto* test = const_cast<Expression*>(branch ? &*branch->conditions.front().expr : &match->expr);
@@ -2203,10 +2211,18 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
                                                       range, range);
         const ConditionalExpression::Condition guard{taken};
         return nodes.emplace<ConditionalExpression>(
-            *lhs.type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}), range.start(),
+            split ? *a.type : *lhs.type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}), range.start(),
             const_cast<Expression&>(a), const_cast<Expression&>(b), range, false, false);
     };
-    if (binary && test->type->isFourState()) {
+    if (split) {
+        // The opposite branch leaves this slice untouched. Bind both
+        // alternatives before committing either one to the caller.
+        auto& alt = const_cast<Expression&>(no->left());
+        auto* value = binary && test->type->isFourState()
+                          ? choose(*const_cast<Expression*>(match->items.back().expressions.front()), no->right(), alt)
+                          : choose(*key, alt, no->right());
+        *otherWrite = nodes.emplace<AssignmentExpression>(std::nullopt, false, *alt.type, alt, *value, nullptr, range);
+    } else if (binary && test->type->isFourState()) {
         // Only a four-state selector can miss both binary labels.
         // A fresh result then has its own type's default value.
         auto* initial = initialLocal(lhs, range);
@@ -2738,16 +2754,16 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 // Merge writes to one target. The selector and either
                 // alternative still have to be free of nested writes.
                 const bool choice = stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case;
-                const auto* update =
-                    choice ? localChoice(nodes, stmt, *callee, expansion, initialLocal, nullptr, last, allowWrites)
-                           : &stmt;
+                const AssignmentExpression* second = nullptr;
+                const auto* update = choice ? localChoice(nodes, stmt, *callee, expansion, initialLocal, nullptr, last,
+                                                          allowWrites, &second)
+                                            : &stmt;
                 const auto* write = update ? blockingWrite(*update) : nullptr;
                 if (!write)
                     return false;
                 const auto* part = packedTaskBase(write->left());
                 const auto* lhs = part ? part : write->left().as_if<NamedValueExpression>();
-                if (!lhs || !lhs->type->isSimpleBitVector() || (part && !instanceSignal(lhs->symbol)) ||
-                    (choice && references.contains(&lhs->symbol)))
+                if (!lhs || !lhs->type->isSimpleBitVector() || ((choice || part) && references.contains(&lhs->symbol)))
                     return false;
                 if (auto alias = references.find(&lhs->symbol); alias != references.end()) {
                     if (!instanceSignal(alias->second->symbol))
@@ -2762,10 +2778,17 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 if (!value || !write->left().type->isEquivalent(*value->type))
                     return false;
                 if (part) {
-                    // Fold this constant slice into the current whole-variable
-                    // binding before the next read or the caller's commit.
-                    parts[&lhs->symbol].push_back(
-                        {*constantBitSpan(write->left()), {value, before - expansion.expressions - 1}});
+                    // Reuse the slice overlay for untouched gaps and reversed ranges.
+                    const Part first{*constantBitSpan(write->left()), {value, before - expansion.expressions - 1}};
+                    if (second) {
+                        const auto start = expansion.expressions;
+                        auto* other = self(self, second->right(), depth + 1);
+                        if (!other || !second->left().type->isEquivalent(*other->type))
+                            return false;
+                        parts[&lhs->symbol].push_back(
+                            {*constantBitSpan(second->left()), {other, start - expansion.expressions - 1}});
+                    }
+                    parts[&lhs->symbol].push_back(first);
                     value = self(self, *lhs, depth + 1);
                     parts.erase(&lhs->symbol);
                     if (!value || !lhs->type->isEquivalent(*value->type))

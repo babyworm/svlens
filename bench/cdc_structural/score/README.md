@@ -113,7 +113,8 @@ labels to each. Bounded tasks add 66 alert and 73 graph labels. Ordered
 task writes add 52 labels to each view. Function branches add 16 pairs
 and complementary guards add 10 to each view. Control flow adds 192
 pairs to each view. [Conditional function writes](../tasks/bindings/branch_effects/README.md)
-add 120 scalar pairs and 288 packed-bit pairs to each view. A caller
+add 120 scalar pairs, 288 packed-bit pairs, 168 pairs for disjoint writes
+and 54 pairs for unchanged middle bits to each view. A caller
 may sample the previous or updated value depending on the index and
 statement order. Count active pairs in pressure cases as misses when
 only a coverage notice is available.
@@ -165,6 +166,7 @@ python3 -B "$d/tasks/bindings/branches/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/flow/check_flow.py" --native
 python3 -B "$d/tasks/bindings/flow/counter_index/check_labels.py" --native
 python3 -B "$d/tasks/bindings/branch_effects/check_labels.py"
+python3 -B "$d/tasks/bindings/branch_effects/split.py"
 python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/effects/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/predecessors/check_labels.py" --sat

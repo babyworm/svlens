@@ -150,11 +150,11 @@ def synthesize(cwd, case, frontend):
     check_pins(cwd, case, frontend)
 
 
-def verify(out):
-    suite = [*cases(), *lane_cases()]
-    with LABELS.open(newline="") as stream:
+def verify(out, suite=None, labels=LABELS):
+    suite = [*cases(), *lane_cases()] if suite is None else list(suite)
+    with labels.open(newline="") as stream:
         if list(csv.reader(stream)) != [list(FIELDS)] + [list(row) for case in suite for row in case.labels]:
-            raise ValueError("labels.csv and generated labels disagree")
+            raise ValueError(f"{labels.name} and generated labels disagree")
     counts = Counter()
     for case in suite:
         cwd = out / case.name

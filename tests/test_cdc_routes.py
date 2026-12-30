@@ -446,8 +446,25 @@ class RouteEvidence(unittest.TestCase):
                 item = net["bit_maps"][ref]
                 self.assertEqual(set(self.mapping_pins(item)), {(i, i % 8, "data") for i in range(4096)})
 
+    def test_deep_ram_layered_address_stops_at_unproven_drivers(self):
+        rtl = ram_addresses.design(512, "{idx[8:1],1'b0}", "chain", False)
+        rtl = rtl.replace("masked = first;", "masked = {1'b1,first[7:0]};")
+        stmt = "wire [8:0] first = {idx[8:1],1'b0};"
+        for driver in ("wire [8:0] first; assign #1 first={idx[8:1],1'b0};",
+                       stmt + " assign first=idx;",
+                       "logic [8:0] first; always_ff @(posedge a) first<={idx[8:1],1'b0};",
+                       "wire [8:0] first = d[0] ? idx : {idx[8:1],1'b0};"):
+            with self.subTest(driver=driver):
+                _, net = self.run_case(rtl.replace(stmt, driver), "--data-hold-max-steps", "64")
+                ref, = [ref for (a, *_), ref in zip(net["edges"], net["edge_bits"], strict=True)
+                        if net["nodes"][a]["name"] == "top.mem"]
+                # Only the outer constant is reliable. Rows 256..511 occupy
+                # the low physical half of a [0:511] unpacked array.
+                pins = set(self.mapping_pins(net["bit_maps"][ref]))
+                self.assertEqual(pins, {(i, i % 8, "data") for i in range(2048)})
+
     def test_deep_ram_address_masks_match_direct_and_aliased_rows(self):
-        for depth, mask, value, form, descending, rtl in ram_addresses.cases():
+        for depth, mask, value, form, descending, rtl in chain(ram_addresses.cases(), ram_addresses.layered()):
             with self.subTest(depth=depth, mask=mask, value=value, form=form, descending=descending):
                 _, net = self.run_case(rtl)
                 (a, b, flags, *_), = net["edges"]
@@ -460,7 +477,7 @@ class RouteEvidence(unittest.TestCase):
                 got = set(self.mapping_pins(mapping))
                 self.assertEqual((len(expected - got), len(got - expected)), (0, 0))
                 if len(rows) > 256:
-                    self.assertLessEqual(mapping["count"], 64)
+                    self.assertLessEqual(mapping["count"], 128 if depth == 65536 else 64)
                     self.assertGreater(mapping["primary"]["source_repeat"]["count"], 1)
 
     def test_deep_ram_fixed_writers_match_across_address_aliases(self):

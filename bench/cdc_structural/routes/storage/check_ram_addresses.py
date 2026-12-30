@@ -1,5 +1,6 @@
 """Enumerate legal row masks from the physical address pins of a Yosys memory."""
 
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -56,6 +57,27 @@ def cases():
                 yield depth, fixed, value, form, descending, design(depth, expr, form, descending)
 
 
+def layered():
+    # Two different constants must survive the intermediate packed select.
+    for depth in (512, 1024, 2048, 65536):
+        width = (depth - 1).bit_length()
+        hi, mid = width - 1, width // 2
+
+        def tie(bus, bit, value, hi=hi):
+            upper = f"{bus}[{hi}:{bit + 1}], " if bit < hi else ""
+            lower = f", {bus}[{bit - 1}:0]" if bit else ""
+            return f"{{{upper}1'b{value}{lower}}}"
+
+        for one, zero in ((hi, 0), (hi, mid), (mid, 0)):
+            for first, last in ((one, zero), (zero, one)):
+                for descending in (False, True):
+                    first_addr = tie("idx", first, int(one == first))
+                    final_addr = tie("first", last, int(one == last))
+                    rtl = design(depth, first_addr, "chain", descending)
+                    rtl = rtl.replace("masked = first;", f"masked = {final_addr};")
+                    yield depth, (1 << one) | (1 << zero), 1 << one, first, descending, rtl
+
+
 def rows(depth, fixed, value):
     return {i for i in range(depth) if i & fixed == value}
 
@@ -91,9 +113,12 @@ def fixed_writers():
                 padding = f"{bits - 2}'d0," if bits > 2 else ""
                 address = f"{{{padding}idx, 1'b{odd}}}"
                 chain = ""
-                for select in (address, "masked", "forwarded"):
-                    if select != address:
-                        source = address if select == "masked" else "masked"
+                for select, source in ((address, ""), ("masked", address), ("forwarded", "masked"),
+                                       ("split", f"{{{padding}masked[1], masked[0]}}"),
+                                       ("gathered", f"{{{padding}ascending[{bits - 2}], ascending[{bits - 1}]}}")):
+                    if select == "gathered":
+                        chain += f"    wire [0:{bits - 1}] ascending = masked;\n"
+                    if source:
                         chain += f"    wire [{bits - 1}:0] {select} = {source};\n"
                     rtl = f"""module top(input logic a, b, idx, input logic [3:0] d, output logic q);
     logic mem [{bounds}];
@@ -144,7 +169,7 @@ endmodule
 
 if __name__ == "__main__":
     count = 0
-    for size, mask, constant, _, _, text in cases():
+    for size, mask, constant, _, _, text in chain(cases(), layered()):
         verify(size, mask, constant, text)
         count += 1
     print(f"Checked {count} RAM address masks against Yosys memory and receiver pins")

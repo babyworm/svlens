@@ -22,7 +22,15 @@ struct IndexMask {
     bool allows(int64_t i) const { return (uint64_t(i) & fixed) == value; }
 };
 
-inline IndexMask fixedIndexBits(const slang::ast::Expression& expr, unsigned depth = 0) {
+// A caller may supply proven wire and packed-field aliases. Bound the
+// total lookups too, since several operands can share a driver.
+struct IndexSources {
+    const slang::ast::Expression* (*lookup)(const slang::ast::Expression&, unsigned& offset);
+    unsigned remaining = 128;
+};
+
+inline IndexMask fixedIndexBits(const slang::ast::Expression& expr, unsigned depth = 0,
+                                IndexSources* sources = nullptr) {
     using namespace slang::ast;
     using BO = BinaryOperator;
     if (depth > 16 || !expr.type->isIntegral())
@@ -43,7 +51,7 @@ inline IndexMask fixedIndexBits(const slang::ast::Expression& expr, unsigned dep
             return {all, *value & all};
         return {};
     }
-    auto child = [depth](const Expression& part) { return fixedIndexBits(part, depth + 1); };
+    auto child = [depth, sources](const Expression& part) { return fixedIndexBits(part, depth + 1, sources); };
     if (const auto* concat = expr.as_if<ConcatenationExpression>()) {
         IndexMask mask;
         auto shift = width;
@@ -74,6 +82,14 @@ inline IndexMask fixedIndexBits(const slang::ast::Expression& expr, unsigned dep
         return {a.fixed, a.fixed ^ a.value};
     }
     const auto* op = expr.as_if<BinaryExpression>();
+    if (!op && sources && sources->remaining) {
+        unsigned offset = 0;
+        if (const auto* base = sources->lookup(expr, offset); base && offset < 32) {
+            --sources->remaining;
+            const auto bits = child(*base);
+            return {(bits.fixed >> offset) & all, (bits.value >> offset) & all};
+        }
+    }
     if (!op || op->left().type->getBitWidth() != width)
         return {};
     if ((op->op == BO::BinaryAnd || op->op == BO::BinaryOr) && op->right().type->getBitWidth() == width) {
@@ -98,19 +114,22 @@ inline IndexMask fixedIndexBits(const slang::ast::Expression& expr, unsigned dep
     return {(a.fixed >> n) | (sign ? 0 : all ^ (all >> n)), a.value >> n};
 }
 
-inline IndexMask indexMask(const slang::ast::Expression& index, slang::ConstantRange declared) {
+inline IndexMask indexMask(const slang::ast::Expression& index, slang::ConstantRange declared, IndexMask mask) {
     if (!index.type->isIntegral() || index.type->isSigned() || index.getConstant())
         return {};
     const auto width = index.type->getBitWidth();
     if (!width || width > 32)
         return {};
-    auto mask = fixedIndexBits(index);
     mask.fixed |= ~uint64_t{0} << width;
     // Leave unknown, out-of-bounds and unrestricted selections alone.
     if (int64_t(mask.value) < declared.lower() || int64_t(mask.value | ~mask.fixed) > declared.upper() ||
         (uint64_t{1} << std::popcount(~mask.fixed)) == declared.fullWidth())
         return {};
     return mask;
+}
+
+inline IndexMask indexMask(const slang::ast::Expression& index, slang::ConstantRange declared) {
+    return indexMask(index, declared, fixedIndexBits(index));
 }
 
 // In a sized integer sum or difference, output j can read bits 0..j

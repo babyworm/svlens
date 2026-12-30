@@ -318,6 +318,24 @@ constexpr int kStorageRead = -1;
 int uniformReadDepth(const slang::ast::ValueSymbol* symbol);
 const slang::ast::Expression& addressDriver(const slang::ast::Expression& address);
 
+svlens::IndexMask addressBits(const slang::ast::Expression& index) {
+    using namespace slang::ast;
+    svlens::IndexSources sources{[](const Expression& expr, unsigned& offset) -> const Expression* {
+        if (expr.kind == ExpressionKind::NamedValue) {
+            const auto& driver = addressDriver(expr);
+            return &expr == &driver ? nullptr : &driver;
+        }
+        if (isSelect(expr) && selectedBase(expr).type->isIntegral()) {
+            if (const auto part = constantPart(expr)) {
+                offset = unsigned(part->lo);
+                return &selectedBase(expr);
+            }
+        }
+        return nullptr;
+    }};
+    return svlens::fixedIndexBits(index, 0, &sources);
+}
+
 // The signal `expr` names, through selects and packed struct members, and
 // its bits; nullopt for anything else, a constant included (parameters,
 // type parameters and enum values, as in collectReferencedSignals).
@@ -398,10 +416,11 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
             const auto& selector = expr.as<slang::ast::ElementSelectExpression>().selector();
             // Discovery and pin projection must agree on reachable writers.
             // Keep the original selector for address dependencies in both.
-            const auto& index = read && value.type->isUnpackedArray() ? addressDriver(selector) : selector;
-            auto mask = svlens::indexMask(index, range);
+            const bool rowRead = read && value.type->isUnpackedArray();
+            const auto& index = rowRead ? addressDriver(selector) : selector;
+            const auto known = rowRead ? addressBits(index) : svlens::fixedIndexBits(index);
+            auto mask = svlens::indexMask(index, range, known);
             if (&index != &selector && index.getConstant()) {
-                const auto known = svlens::fixedIndexBits(index);
                 if (known.fixed == (uint64_t{1} << index.type->getBitWidth()) - 1 &&
                     int64_t(known.value) >= range.lower() && int64_t(known.value) <= range.upper())
                     mask = {UINT64_MAX, known.value};
@@ -420,7 +439,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
                 signal->bits.lo == 0 && width > 0 && width < kAllBits / uniformDepth &&
                 signal->bits.hi == width * uniformDepth && !mask.fixed && index.type->isIntegral() &&
                 !index.type->isSigned() && index.type->getBitWidth() >= std::bit_width(unsigned(range.upper())) &&
-                !svlens::fixedIndexBits(index).fixed) {
+                !known.fixed) {
                 if (read)
                     signal->word_read = {0, WordRead::all};
                 else {

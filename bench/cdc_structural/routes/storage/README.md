@@ -165,24 +165,30 @@ per-byte update may use the matching input byte or reuse one input
 byte. The independent check follows each enable and its two mux arms
 from the previous Q and the launch payload to the D pin.
 
-Run `python3 -B check_ram_addresses.py` for 90 row-selection cases.
-In 48 of them, 512 or more rows are possible and at least one address
+Run `python3 -B check_ram_addresses.py` for 138 row-selection cases.
+In 48 of the first 90, at least 512 rows are possible and an address
 bit is fixed. An unrestricted depth of 1,024 must yield 8,192 data
 pin pairs. With its low address bit fixed, only 4,096 remain.
 A Yosys memory read's address vector gives all reachable row numbers
 by varying its distinct input pins and preserving constants. Narrow,
 even, odd, middle-bit, quarter-bank and literal addresses are checked
 in both index orders, directly and through one or two continuous drivers.
-A separate conservative test keeps the full word set for sequential,
-delayed, multiply driven and conditionally unrestricted addresses.
+The last 48 cases fix two address bits in different assignments. Each
+intermediate slice must keep the previous fixed bit at the correct
+position. Each index evaluation allows 128 successful lookups of a
+nested driver or field. Unknown inputs remain unrestricted. Test controls
+cover sequential, delayed, multiply driven and conditionally unrestricted
+addresses both directly and inside a second slice.
 
 The same checker also varies the read address of a bank with four
 independent one-bit writers. Odd rows use clock A. Even rows and the
 receiver use clock B. Padding the declaration to 512, 1,024 or 65,536
 rows cannot introduce another source. Yosys checks each address,
 clock, DATA and D pin. Icarus verifies all 32 combinations per design.
-Across 48 designs, 96 of 192 FF pairs are connected, of which 48 cross
-clocks. Count all FF edges, including those with no recorded bit map.
+The variants also split and reassemble the index bits using both packed
+declaration orders. Across 80 designs, 160 of 320 FF pairs are connected
+and 80 cross clocks. Count all FF edges, including those with no recorded
+bit map.
 
 Run `python3 -B check_port_writes.py` to verify 37 shared read/write
 port cases. The USB RAM shares the request and address paths across reads

@@ -1062,6 +1062,29 @@ clock -name aclk -domain D -period 10
         self.inspector.get_by_role("button", name="Trace stopped at", exact=False).click()
         expect(self.inspector.locator('[aria-current=true]').filter(has_text="feedback ^ mask_i")).to_have_count(1)
 
+    def test_deep_ram_bit_filter_checks_column_and_row_instead_of_the_envelope(self):
+        rtl = ram_limits.design(4, 512, group=8)
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        for source in ("d", "mask"):
+            row, = [r for r in report["crossings"] if r["source"] == "top." + source and r["dest"] == "top.mem"]
+            self.finding(row["id"], row["id"])
+            self.inspector.locator("#nx-bits-tab").click()
+            self.inspector.get_by_label("Launch bit").fill("9" if source == "d" else "1")
+            dest = self.inspector.get_by_label("Capture bit")
+            item = self.inspector.locator("[data-mapping]")
+            for index in ("[0][9]", "[511][9]", "[329][9]"):
+                dest.fill(index)
+                expect(item).to_have_count(1)
+                expect(item).to_contain_text("mem[*][15:8]")
+            dest.fill("[329][10]")
+            expect(item).to_have_count(0 if source == "d" else 1)
+            dest.fill("[329][7]")
+            expect(item).to_have_count(0)
+            dest.fill("[329][9]")
+            item.click()
+            expect(self.page.locator("#nx-path")).to_contain_text("mem[*][15:8]")
+            expect(self.inspector).to_contain_text("512 words")
+
     def test_ram_limit_opens_the_masked_write_from_the_partial_crossing(self):
         report = self.open_report("cdc", "top", "--extended-checks", "--rtl-context", rtl=ram_limits.design(17, 256))
         row, = [r for r in report["crossings"] if r["source"] == "top.d" and r["dest"] == "top.mem"]

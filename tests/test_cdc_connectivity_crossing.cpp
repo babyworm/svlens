@@ -1933,6 +1933,29 @@ TEST_CASE("CDC FIFO read clock: generated unit copies need matching RTL gate pat
     check(false);
 }
 
+TEST_CASE("Repeated RAM routes distinguish copied bits from mask columns", "[cdc][paths]") {
+    const BitRoute aligned{3, 6, 7, 10 + 16 * 65535, false, false, false, true, 16};
+    const BitRoute control{1, 2, 7, 10 + 16 * 65535, true, false, false, false, 16};
+    CHECK(aligned.words() == 65536);
+    CHECK(aligned.columns() == 3);
+    for (const int row : {0, 1, 32764, 65535}) {
+        for (int i = 0; i < 16; ++i) {
+            const auto dst = 16 * row + i;
+            CHECK(control.connects(1, dst) == (7 <= i && i < 10));
+            CHECK_FALSE(control.connects(2, dst));
+            for (int src = 2; src <= 6; ++src)
+                CHECK(aligned.connects(src, dst) == (3 <= src && src < 6 && i == src + 4));
+        }
+    }
+    CHECK_FALSE(aligned.connects(3, 7 + 16 * 65536));
+    const BitRoute copy{3, 6, 7, 10, false, true};
+    CHECK(copy.words() == 1);
+    CHECK(copy.columns() == 3);
+    CHECK(copy.connects(3, 7));
+    CHECK_FALSE(copy.connects(4, 7));
+    CHECK_FALSE(copy.connects(3, 23));
+}
+
 TEST_CASE("Retained path IDs follow distinct FF mappings across gaps and duplicates", "[cdc][paths]") {
     LogicPaths paths;
     const auto a = paths.step("top.a", "", {}, false, false);

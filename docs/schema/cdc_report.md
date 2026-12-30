@@ -287,7 +287,10 @@ unresolved; a selected bit does not establish timing or mode safety.
   256), loop iterations (`storage_iteration_limit`, 256), index expressions
   across iterations (`storage_binding_limit`, 4,096), or candidate rows
   accumulated across iterations (`storage_projection_limit`, 4,096).
-  Exceeding one of these bounds discards the whole expansion. The remaining
+  A uniform write to a deep memory can store one repeating column
+  range instead of enumerating its rows. Such a range costs one
+  projection. See [repeated memory columns](cdc_network.md#repeated-memory-columns).
+  Exceeding one of the applicable bounds discards the whole expansion. The remaining
   write dependencies can include unrelated columns. Inspect the address,
   mask and part select at the reported write.
   These rows describe coverage and make no CDC safety claim.

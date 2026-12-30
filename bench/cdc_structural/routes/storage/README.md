@@ -81,7 +81,7 @@ test the identity of storage pins separately from bus coherence.
 ## Masked writes near the expansion limits
 
 Run `python3 -B check_ram_limits.py` with Yosys and the Slang plugin.
-Each line gives the number of two-bit groups, memory depth, guard repeats,
+Each of the first nine lines gives the number of two-bit groups, memory depth, guard repeats,
 present pairs and absent pairs. The nine fixtures contain 254,008 present
 and 4,061,716 absent source-to-storage bit pairs. Repeating a guard leaves
 the intended behavior unchanged. These are correlated stress tests.
@@ -92,9 +92,21 @@ The independent check follows launch FF pins to the active memory write
 ports. Only valid word addresses contribute storage pins.
 
 The route regression checks exact data and control at 4, 8 and 16 groups
-with 256 rows, and at 256 groups with two rows and one or 13 guard terms.
-At 17 groups with 256 rows, 257 rows, 257 groups or 14 guard terms, it
+with 256 rows, at 2 groups with 257 rows, and at 256 groups with two rows
+and one or 13 guard terms. At 17 groups with 256 rows, 257 groups or 14 guard terms, it
 requires an explicit partial trace, the limiting resource, the write site
 and coverage of every potential source. All nine designs must report
-three asynchronous crossings. Coarse dependencies in the four partial
+three asynchronous crossings. Coarse dependencies in partial
 cases do not count as exact matches.
+
+The six `deep` lines include group width, loop syntax and packed order
+before the two pair counts. They cover direct and loop writes to 512,
+513, 2,560, 4,096 and 65,536 rows. Each uniform column range must
+describe every word with one record. An address that fixes a row bit
+or cannot reach the upper half must never receive that representation.
+
+Run `python3 -B check_ram_joins.py` to independently check the two
+synchronizers and downstream FF pins, including reads from the first,
+middle and final rows. A join needs a shared input bit at a receiver.
+The reset controls write one or two source bits into the middle of
+each four-bit word. Both checks use Yosys with the Slang plugin.

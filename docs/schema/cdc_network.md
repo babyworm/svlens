@@ -43,8 +43,24 @@ declared indices when it has sufficient layout information.
 | `dependency` | A data dependence between ranges. An exact lane correspondence is unavailable. |
 | `control` | A guard or selector affects the destination span. For multi-bit spans `aligned: true` pairs corresponding positions. |
 
-For example, this reads all recorded mappings for an edge in a decoded
-network. Check the trace flag separately before inferring completeness.
+### Repeated memory columns
+
+A range can include `repeat` for a write to a uniform memory. Its
+`dest` encloses all copies and can include gaps. Use the positive
+`stride` and `count` to recover each row. Inside each copy,
+`repeat.aligned` pairs equal offsets when true. Otherwise all source
+bits in the range contribute to all columns in that copy. The
+outer `kind` still distinguishes control and data. An older reader
+that ignores `repeat` can overestimate the set of pins.
+
+For example, `source: [0,2]`, `dest: [1,11]` and
+`repeat: {"stride":4,"count":3,"aligned":true}` map source bit 0 to
+offsets 1, 5, 9 and bit 1 to 2, 6, 10. These are structurally possible
+rows. Only the addressed word is written in a transaction. The HTML
+viewer uses `[*]` for the repeated dimension and accepts a concrete
+`[row][bit]` in the capture filter.
+
+Check the trace flag separately before inferring completeness.
 
 ```python
 def mappings(network, i):
@@ -55,6 +71,18 @@ def mappings(network, i):
     rows = [item[k] for k in ("primary", "alternate") if k in item]
     rows.extend(item.get("more", []))
     return rows if len(rows) == item["count"] else None
+
+
+def destinations(lane):
+    lo, hi = lane["dest"]
+    repeat = lane.get("repeat", {})
+    count = repeat.get("count", 1)
+    stride = repeat.get("stride", 0)
+    span = hi - lo - (count - 1) * stride
+    aligned = repeat.get("aligned", lane.get("aligned", lane["kind"] == "aligned"))
+    for i in range(count):
+        start = lo + i * stride
+        yield (start, start + span), aligned
 ```
 
 [The bus permutation fixture](../../bench/cdc_structural/routes/bit_maps/README.md)

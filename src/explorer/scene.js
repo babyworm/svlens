@@ -95,15 +95,15 @@ function pinWarning(n) {
   }
 }
 
-function drawNode(n, point, active, focus, compact, selection) {
+function drawNode(n, point, active, focus, compact, selection, repeat) {
   const {x,y} = point;
   const tint = domainColor(groupKey(n));
   const pin = pinWarning(n);
   const badge = pin?.label || nodeKind(n).toUpperCase();
   const domain = cdc ? n.domain || 'Clock unknown' : parent(n.name) || 'Top level';
-  const range = ffRange(n,selection);
+  const range = ffRange(n,selection,repeat);
   const signal = leaf(n.name) + (range.startsWith('[') ? range : '');
-  const count = selection && selection[1]-selection[0];
+  const count = selection && rangeWidth(selection,repeat)*(repeat?.count || 1);
   const width = count && count<n.width ? count+' of '+nodeWidth(n) : nodeWidth(n);
   const g = draw(world, 'g', {transform:'translate('+x+' '+y+')','data-node':n.name,
     'aria-label': n.name + range + ', ' + domain + ', ' + badge});
@@ -285,7 +285,7 @@ function drawGraph(state) {
   for (const [n,p] of positions) {
     const selection = n===state.routeEdge?.a ? state.routeBits?.source :
       n===state.routeEdge?.b ? state.routeBits?.dest : undefined;
-    drawNode(n,p,roots.has(n),n===state.node,compact,selection);
+    drawNode(n,p,roots.has(n),n===state.node,compact,selection,n===state.routeEdge?.b && state.routeBits?.repeat);
   }
   bounds = {x:minX,y:minY,w:maxX-minX,h:maxY-minY};
   const hint = [positions.size+(positions.size===1?' signal':' signals'),links.size+(links.size===1?' link':' links')];

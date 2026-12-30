@@ -157,6 +157,18 @@ struct BitRoute {
     bool control;
     bool positional;
     bool broadcast = false; // one source bit drives every position in the destination interval
+    // A deep RAM can repeat a column range in every word. Preserve a
+    // conservative destination envelope for range-only consumers.
+    bool word_aligned = false;
+    int word_stride = 0;
+    int words() const { return word_stride ? (dst_hi - dst_lo - 1) / word_stride + 1 : 1; }
+    int columns() const { return dst_hi - dst_lo - (words() - 1) * word_stride; }
+    bool connects(int src, int dst) const {
+        if (src < src_lo || src >= src_hi || dst < dst_lo || dst >= dst_hi)
+            return false;
+        const int offset = word_stride ? (dst - dst_lo) % word_stride : dst - dst_lo;
+        return offset < columns() && (!(positional || word_aligned) || src - src_lo == offset);
+    }
     auto operator<=>(const BitRoute&) const = default;
 };
 

@@ -6370,8 +6370,7 @@ private:
         const auto dst = std::ranges::find(query_.capture, reader) - query_.capture.begin();
         bool control = false;
         for (const auto& r : edge->bit_routes) {
-            if (src < r.src_lo || src >= r.src_hi || dst < r.dst_lo || dst >= r.dst_hi ||
-                (r.positional && src - r.src_lo != dst - r.dst_lo))
+            if (!r.connects(int(src), int(dst)))
                 continue;
             if (!r.control)
                 return false;

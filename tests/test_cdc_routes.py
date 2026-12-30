@@ -58,6 +58,7 @@ from parity.check_parity import cases as parity_cases
 from parity.check_parity import pressure as parity_pressure
 from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
+from storage import check_ram_joins as ram_joins
 from storage import check_ram_limits as ram_limits
 from storage.check_pressure import cases as storage_pressure
 from storage.fields.field_cases import cases as field_writes
@@ -298,7 +299,7 @@ class RouteEvidence(unittest.TestCase):
                 self.assertFalse(counts)
 
     def test_ram_limit_exact_columns_or_explicit_conservative_fallback(self):
-        limits = {(2, 257): ("storage_row_limit", 256), (257, 2): ("storage_iteration_limit", 256),
+        limits = {(257, 2): ("storage_iteration_limit", 256),
                   (17, 256): ("storage_projection_limit", 4096)}
         for n, depth, repeats in ram_limits.cases():
             rtl = ram_limits.design(n, depth, repeats)
@@ -340,6 +341,70 @@ class RouteEvidence(unittest.TestCase):
                     if not reason:
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
+
+    def test_deep_ram_reset_scores_exclude_unwritten_columns(self):
+        for depth in (256, 257, 512):
+            for width in (1, 2):
+                with self.subTest(depth=depth, width=width):
+                    _, net = self.run_case(ram_joins.reset(depth, width), "--extended-checks")
+                    expected = {(i, row * 4 + i + 1, "data") for i in range(width) for row in range(depth)}
+                    widths = {"top.d": width, "top.mem": 4 * depth}
+                    result = measure(net, widths, {("top.d", "top.mem"): expected}, roles=True)
+                    self.assertEqual(result["counts"], {"tp": width * depth, "fp": 0, "fn": 0,
+                                                       "tn": 7 * width * depth})
+
+    def test_deep_ram_repeats_preserve_pins_without_per_row_allocations(self):
+        for n, depth, group, loop, ascending in ram_limits.DEEP:
+            rtl = ram_limits.design(n, depth, 1, group, loop, ascending)
+            width = n * group
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(n=n, depth=depth, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    self.assertCountEqual([(r["rule"], r["source"]) for r in rows],
+                                          [("Ac_cdc01", "top." + s) for s in ("idx", "mask", "d")])
+                    actual = set()
+                    for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                        src = net["nodes"][a]["name"].removeprefix("top.")
+                        self.assertEqual(net["nodes"][b]["name"], "top.mem")
+                        self.assertNotIn("trace_issues", net["nodes"][b])
+                        self.assertFalse(flags & 64)
+                        item = net["bit_maps"][ref]
+                        self.assertLessEqual(item["count"], n)
+                        lanes = [item[k] for k in ("primary", "alternate") if k in item] + item.get("more", [])
+                        self.assertEqual(len(lanes), item["count"])
+                        for lane in lanes:
+                            lo, hi = lane["dest"]
+                            self.assertEqual(lane["kind"], "dependency" if src == "d" else "control")
+                            if "repeat" in lane:
+                                self.assertEqual(lane["repeat"], {"stride": width, "count": depth, "aligned": src == "d"})
+                                hi -= (depth - 1) * width
+                                self.assertTrue(0 <= lo < hi <= width)
+                            else:
+                                self.assertNotEqual(src, "d")
+                                self.assertEqual((lo, hi), (0, depth * width))
+                                hi = width
+                            source = range(*lane["source"])
+                            if src == "d":
+                                actual.update((src, x, y) for x, y in zip(source, range(lo, hi), strict=True))
+                            else:
+                                actual.update((src, x, y) for x in source for y in range(lo, hi))
+                    expected = {("d", col, col) for col in range(width)}
+                    expected.update(("mask", n - 1 - col // group if ascending else col // group, col)
+                                    for col in range(width))
+                    expected.update(("idx", i, col) for i in range((depth - 1).bit_length()) for col in range(width))
+                    self.assertEqual(actual, expected)
+
+    def test_deep_ram_does_not_fill_unaddressed_rows(self):
+        for loop in (True, False):
+            rtl = ram_limits.design(1, 512, group=8, loop=loop)
+            for selector in ("{idx[8:1], 1'b0}", "idx[7:0]"):
+                with self.subTest(loop=loop, selector=selector):
+                    text = rtl.replace("mem[idx]", "mem[" + selector + "]")
+                    rows, net = self.run_case(text, "--extended-checks")
+                    row, = [r for r in rows if r["rule"] == "Setup_trace"]
+                    self.assertEqual(row["trace_issues"], [{"kind": "storage_row_limit", "limit": 256}])
+                    self.assertTrue(all(e[2] & 64 for e in net["edges"]))
+                    self.assertNotIn('"repeat"', json.dumps(net["bit_maps"]))
 
     def test_ram_loops_keep_distinct_controls_without_repeating_full_coverage_per_row(self):
         for name, rtl, pins in shared_controls():
@@ -696,12 +761,17 @@ endmodule""")
         lanes = [item[k] for k in ("primary", "alternate") if k in item] + item.get("more", [])
         self.assertEqual(len(lanes), item["count"])
         for lane in lanes:
-            left, right = range(*lane["source"]), range(*lane["dest"])
             role = "control" if lane["kind"] == "control" else "data"
-            if lane["kind"] == "aligned" or lane.get("aligned"):
-                yield from ((i, j, role) for i, j in zip(left, right, strict=True))
-            else:
-                yield from ((i, j, role) for i in left for j in right)
+            left = range(*lane["source"])
+            lo, hi = lane["dest"]
+            repeat = lane.get("repeat", {})
+            stride, count = repeat.get("stride", 0), repeat.get("count", 1)
+            for row in range(count):
+                right = range(lo + row * stride, hi - (count - row - 1) * stride)
+                if lane["kind"] == "aligned" or lane.get("aligned") or repeat.get("aligned"):
+                    yield from ((i, j, role) for i, j in zip(left, right, strict=True))
+                else:
+                    yield from ((i, j, role) for i in left for j in right)
 
     def check_q_pins(self, net, expected):
         actual = {src: set() for src in expected}

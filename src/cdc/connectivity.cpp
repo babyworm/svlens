@@ -277,7 +277,7 @@ std::optional<BitRange> constantPart(const slang::ast::Expression& expr) {
 // its bits; nullopt for anything else, a constant included (parameters,
 // type parameters and enum values, as in collectReferencedSignals).
 std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool read = false,
-                                     const slang::ast::RangeSelectExpression** window = nullptr) {
+                                     const slang::ast::RangeSelectExpression** window = nullptr, int uniformDepth = 0) {
     using EK = slang::ast::ExpressionKind;
     switch (expr.kind) {
     case EK::NamedValue:
@@ -292,7 +292,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
         else
             signal.symbol = &symbol;
         if (const auto* value = modportValue(expr)) {
-            auto part = signalBits(*value, read);
+            auto part = signalBits(*value, read, nullptr, uniformDepth);
             if (part)
                 part->useFromOutside();
             return part;
@@ -302,7 +302,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
     }
     case EK::MemberAccess: {
         const auto& access = expr.as<slang::ast::MemberAccessExpression>();
-        auto signal = signalBits(access.value(), read);
+        auto signal = signalBits(access.value(), read, nullptr, uniformDepth);
         if (!signal)
             return std::nullopt;
         // A struct member is a fixed part of the struct's bits, the first one on top as in a pattern.
@@ -321,7 +321,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
     case EK::ElementSelect:
     case EK::RangeSelect: {
         const auto& value = selectedBase(expr);
-        auto signal = signalBits(value, read);
+        auto signal = signalBits(value, read, nullptr, uniformDepth);
         if (!signal)
             return std::nullopt;
         // Use the declared row offset even across a copy. A later field
@@ -334,10 +334,23 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
             const auto range = value.type->getFixedRange();
             const auto& index = expr.as<slang::ast::ElementSelectExpression>().selector();
             const auto mask = svlens::indexMask(index, range);
-            if (!expr.type->isScalar() || mask.fixed)
-                signal->selectRows(range, widthOf(expr), mask);
-            else
+            const auto width = widthOf(expr);
+            // A uniform RAM write needs no per-row table. Do not infer
+            // a full repetition from a narrow or partially fixed address.
+            if (uniformDepth > kMaxIndexedRows && value.type->isUnpackedArray() &&
+                range.fullWidth() == uint64_t(uniformDepth) && range.lower() == 0 && !signal->stride &&
+                signal->bits.lo == 0 && width > 0 && width < kAllBits / uniformDepth &&
+                signal->bits.hi == width * uniformDepth && !mask.fixed && index.type->isIntegral() &&
+                !index.type->isSigned() && index.type->getBitWidth() >= std::bit_width(unsigned(range.upper())) &&
+                !svlens::fixedIndexBits(index).fixed) {
+                signal->count = uniformDepth;
+                signal->stride = width;
+                signal->bits.hi = width;
+            } else if (!expr.type->isScalar() || mask.fixed) {
+                signal->selectRows(range, width, mask);
+            } else {
                 signal->exact = false;
+            }
         } else if (signal->exact && expr.kind == EK::RangeSelect && expr.type && expr.type->isIntegral() &&
                    expr.type->hasFixedRange() && value.type && value.type->hasFixedRange()) {
             using namespace slang::ast;
@@ -1145,7 +1158,7 @@ enum class LoopTarget { Driver, Capture, Storage };
 // Keep a write to dst[i] paired with the reads for that same iteration.
 // Never install a prefix if the loop runs past the projection budget.
 LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& value, LoopTarget use,
-                        TraceGap* gap = nullptr) {
+                        TraceGap* gap = nullptr, int uniformDepth = 0) {
     const bool capture = use != LoopTarget::Driver;
     using namespace slang::ast;
     if (write.path.empty() || !write.jumps.empty() || write.target != &write.assignment->left() ||
@@ -1253,7 +1266,7 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
         if ((outerGuard || dynamic) && dynamic == targetIndices)
             return {};
         const FixedIndices scope(pass);
-        const auto target = signalBits(*write.target);
+        const auto target = signalBits(*write.target, false, nullptr, uniformDepth);
         // Keep the storage identity. Only expand writes whose dynamic
         // row selection survives binding the column to this iteration.
         if (target && target->row_limit)
@@ -1263,7 +1276,7 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
             return {};
         // Memory writes share one set of indices across all candidate rows.
         // addDriver copies them into each driver and needs the product bound.
-        rows += target->count;
+        rows += target->count > kMaxIndexedRows ? 1 : target->count;
         if (use == LoopTarget::Storage) {
             if (rows > TraceGap::maxProjections)
                 return capped(TraceGap::storageProjections);
@@ -4184,6 +4197,16 @@ void recordRoute(FFEdge& edge, KnownRoutes& known, BitRoute route, LogicPaths::I
         edge.bit_routes.push_back(route);
 }
 
+// Keep non-positional dependencies spanning a full word as one rectangle.
+BitRoute repeatColumns(BitRoute bits, int stride, int count) {
+    if (bits.positional || bits.dst_hi - bits.dst_lo < stride) {
+        bits.word_stride = stride;
+        bits.word_aligned = std::exchange(bits.positional, false);
+    }
+    bits.dst_hi += stride * (count - 1);
+    return bits;
+}
+
 // A mask loop can repeat the same address and write gate on every column.
 // Join adjacent columns in word coordinates before projecting them to RAM.
 struct WordControls {
@@ -4214,6 +4237,11 @@ struct WordControls {
                 // A full-word witness covers every row. Keep the exact
                 // first-row example of any narrower path through the data.
                 const int hi = c.lo == 0 && c.hi == stride ? width : c.hi;
+                if (!whole && width / stride > kMaxIndexedRows) {
+                    const BitRoute bits{first, last, c.lo, c.hi, true, false};
+                    recordRoute(edge, known, repeatColumns(bits, stride, width / stride), c.path, c.fork);
+                    continue;
+                }
                 for (int base = 0; base < (whole ? stride : width); base += stride)
                     recordRoute(edge, known, {first, last, base + c.lo, base + hi, true, false}, c.path, c.fork);
             }
@@ -4226,7 +4254,13 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
                      const LocalValues& locals, KnownRoutes& known, HierarchyWalk& walk,
                      const std::vector<BitRange>& replaced, WordControls* columns,
                      std::optional<BitRange> window = {}) {
-    auto target = signalBits(*assign.target);
+    const int depth = dest->parts.empty() && replaced.empty() && (!assign.in_loop || columns) && assign.assignment &&
+                              assign.assignment->isNonBlocking()
+                          ? dest->storage_depth
+                          : 0;
+    auto target = signalBits(*assign.target, false, nullptr, depth);
+    if (depth && target && target->row_limit)
+        g_extended->incomplete[dest->hier_path].merge({TraceGap::storageRows, assign.target->sourceRange.start()});
     const auto width = std::max(dest->bitSpan(), 1);
     const auto written = target ? shifted(target->bits, -startOf(*dest, target->bits.lo)) : BitRange{};
     const bool fixed = target && target->exact && !target->stride && written.hi <= width;
@@ -4235,6 +4269,7 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     const bool byRow = target && target->exact && target->stride && assign.assignment && (!assign.in_loop || columns) &&
                        written.lo >= 0 && packRows(*target, *dest) &&
                        written.hi + target->rowOffset(target->count - 1) <= width;
+    const bool repeated = byRow && target->count > kMaxIndexedRows;
     const auto slice = fixed || byRow ? window.value_or(written) : BitRange{0, width};
     Feed feed;
     // By an index that comes from a register or a port, or by the counter of a loop that writes the
@@ -4431,7 +4466,7 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         }
         // An enable or address covers contiguous words in one interval.
         // Aligned lanes and fields separated by spare pins need distinct rows.
-        if (!aligned && target->offsets.empty() && bits.hi - bits.lo == target->stride) {
+        if (repeated || (!aligned && target->offsets.empty() && bits.hi - bits.lo == target->stride)) {
             emit(BitRange{bits.lo, bits.hi + target->rowOffset(target->count - 1)});
             return;
         }
@@ -4469,6 +4504,12 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         auto src = intersect(origin.source, {0, std::max(1, origin.ff->bitSpan())});
         auto routes = [&](auto&& record) {
             const bool aligned = origin.positional && src.hi - src.lo == dst.hi - dst.lo;
+            if (repeated && !dst.empty()) {
+                const BitRoute bits{int(src.lo),    int(src.hi), int(dst.lo),     int(dst.hi),
+                                    origin.control, aligned,     origin.broadcast};
+                record(repeatColumns(bits, int(target->stride), int(target->count)));
+                return true;
+            }
             bool emitted = false;
             eachWrite(dst, aligned, [&](BitRange out, int64_t offset) {
                 const auto lo = src.lo + (aligned ? offset : 0);
@@ -5010,8 +5051,9 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         if (assign.value && assign.assignment && assign.assignment->isNonBlocking() && localValues.empty() &&
             assign.target->type->isIntegral()) {
             TraceGap gap;
-            passes = loopBindings(assign, *assign.value,
-                                  dest->storage_depth ? LoopTarget::Storage : LoopTarget::Capture, &gap);
+            passes =
+                loopBindings(assign, *assign.value, dest->storage_depth ? LoopTarget::Storage : LoopTarget::Capture,
+                             &gap, dest->parts.empty() ? dest->storage_depth : 0);
             if (gap && g_extended)
                 g_extended->incomplete[dest->hier_path].merge(gap);
         }
@@ -5135,8 +5177,8 @@ static bool completeControlMap(const FFEdge& edge) {
         return false;
     bool whole = false;
     for (const auto& r : edge.bit_routes) {
-        if (!r.control || r.positional || r.broadcast || r.src_lo < 0 || r.src_hi > width || r.src_lo >= r.src_hi ||
-            r.dst_lo < 0 || r.dst_hi > height || r.dst_lo >= r.dst_hi)
+        if (!r.control || r.positional || r.broadcast || r.word_stride || r.src_lo < 0 || r.src_hi > width ||
+            r.src_lo >= r.src_hi || r.dst_lo < 0 || r.dst_hi > height || r.dst_lo >= r.dst_hi)
             return false;
         whole |= r.src_lo == 0 && r.src_hi == width && r.dst_lo == 0 && r.dst_hi == height;
     }

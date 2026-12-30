@@ -96,8 +96,15 @@ function pathSteps(id, fork) {
 
 // The right bound of every declared dimension starts at offset zero.
 // Keep FF offsets for split writers and selections spanning multiple words.
-function ffRange(node, range) {
+function rangeWidth(range,repeat) {
+  return range[1]-range[0] - (repeat ? (repeat.count-1)*repeat.stride : 0);
+}
+function ffRange(node, range, repeat) {
   if (!range) return '';
+  if (repeat) {
+    const word = {...node,dimensions:[],width:repeat.stride};
+    return '[*]'+ffRange(word,[range[0],range[0]+rangeWidth(range,repeat)]);
+  }
   const offsets = () => range[1]===range[0]+1 ? ' · FF offset '+range[0] :
     ' · FF offsets '+range[0]+'–'+(range[1]-1);
   const packed = node.element_packed || node.packed;
@@ -139,7 +146,7 @@ function pathTab(state,tab,box) {
   const reaches = steps => steps?.length && steps[steps.length-1]?.name===b.name;
   const ordered = reaches(primary);
   const extra = state.mapping && pathSteps(extraPath(edge,map?.more?.indexOf(state.mapping)));
-  if (map && (map.count>1 || !ordered)) bitsTab(state,tab,box,edge,ordered);
+  if (map && (map.count>1 || map.primary.repeat || !ordered)) bitsTab(state,tab,box,edge,ordered);
   // The endpoint ranges survive even when a particular lane has no
   // saved RTL steps. Never pair it with another lane's example path.
   if (state.mapping && !reaches(extra)) {
@@ -150,7 +157,7 @@ function pathTab(state,tab,box) {
     add(label,'small',state.routeKind==='control' ? 'Control' : 'Data');
     add(strip,'code',leaf(a.name)+ffRange(a,state.mapping.source));
     add(strip,'span','→');
-    add(strip,'code',leaf(b.name)+ffRange(b,state.mapping.dest));
+    add(strip,'code',leaf(b.name)+ffRange(b,state.mapping.dest,state.mapping.repeat));
     add(strip,'span',extra===null ? 'Path exceeds the display limit of 2,048 steps' :
       'No ordered RTL steps for this mapping');
     return;
@@ -172,10 +179,10 @@ function pathTab(state,tab,box) {
   const diff = valid ? primary.findIndex((step,i)=>step!==other[i]) : -1;
   function describe(steps, mapping) {
     const control = mapping ? mapping.kind==='control' : steps.some(s=>s.control);
-    const ranges = [ffRange(a,mapping?.source),ffRange(b,mapping?.dest)];
+    const ranges = [ffRange(a,mapping?.source),ffRange(b,mapping?.dest,mapping?.repeat)];
     const possible = steps.some(s=>s.possible);
     const label = control ? 'Control dependency' : possible ? 'Possible dependency' :
-      mapping?.kind==='aligned' ? 'Lane mapping' : mapping?.kind==='broadcast' ? 'Bit replication' : 'Range dependency';
+      mapping?.kind==='aligned' || mapping?.repeat?.aligned ? 'Lane mapping' : mapping?.kind==='broadcast' ? 'Bit replication' : 'Range dependency';
     return {steps, ranges, mapping, label, role:control ? 'Control' : 'Data'};
   }
   const choices = ordered ? [describe(primary,map?.primary)] : [];

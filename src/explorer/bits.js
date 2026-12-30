@@ -72,6 +72,8 @@ function bitsTab(state,tab,box,edge,ordered) {
     }
     if (edge.flags & 64 || lanes.length!==map.count)
       add(box,'p','Partial mapping · further dependencies may be missing.','nx-muted');
+    const repeated = lanes.find(lane=>lane.repeat)?.repeat;
+    if (repeated) add(box,'p','[*] covers all '+number(repeated.count)+' words. Filter by [row][bit].','nx-muted');
     const rows = add(box,'div',null,'nx-bit-rows');
     function choose(lane) {
       selectMapping(state,map,lane,ordered);
@@ -86,8 +88,13 @@ function bitsTab(state,tab,box,edge,ordered) {
       lanes.forEach((lane,i)=>{
         if (role.value && (lane.kind==='control')!==(role.value==='control')) return;
         if (!inside(src,lane.source) || !inside(dst,lane.dest)) return;
-        if (src!=null && dst!=null && (lane.kind==='aligned' || lane.aligned) &&
-            src-lane.source[0]!==dst-lane.dest[0]) return;
+        if (dst!=null) {
+          const offset = dst-lane.dest[0];
+          const col = lane.repeat ? offset%lane.repeat.stride : offset;
+          if (col>=rangeWidth(lane.dest,lane.repeat)) return;
+          if (src!=null && (lane.kind==='aligned' || lane.aligned || lane.repeat?.aligned) &&
+              src-lane.source[0]!==col) return;
+        }
         matches.push(i);
       });
       const start = filter.page*size, end = Math.min(start+size,matches.length);
@@ -105,10 +112,10 @@ function bitsTab(state,tab,box,edge,ordered) {
         badge(item,control ? 'Control' : 'Data',control ? 'var(--amber)' : 'var(--accent)');
         for (const [node,range] of [[a,lane.source],[b,lane.dest]]) {
           if (node===b) add(item,'span','→','nx-muted');
-          const suffix = ffRange(node,range);
+          const suffix = ffRange(node,range,node===b && lane.repeat);
           add(item,'code',leaf(node.name)+suffix,'nx-elide').title = node.name+suffix;
         }
-        const kind = lane.aligned || lane.kind==='aligned' ? 'Aligned' : lane.kind==='broadcast' ? 'Replicated' :
+        const kind = lane.aligned || lane.kind==='aligned' || lane.repeat?.aligned ? 'Aligned' : lane.kind==='broadcast' ? 'Replicated' :
           control ? 'Selector' : 'Range';
         add(item,'span',kind,'nx-muted');
         const examples = map.alternate ? 2 : 1;

@@ -742,6 +742,13 @@ class BlockingWriteRoots : public slang::ast::ASTVisitor<BlockingWriteRoots, tru
 public:
     std::vector<std::string> roots;
 
+    void handle(const slang::ast::ExpressionStatement& stmt) {
+        // Ref arguments and module writes have no output assignment at
+        // the call site. Inspect the same bound writes as the FF walk.
+        if (const auto* body = taskRegisterWrites(stmt.expr))
+            return body->visit(*this);
+        visitDefault(stmt);
+    }
     void handle(const slang::ast::AssignmentExpression& assign) {
         if (!assign.isNonBlocking())
             addRoot(assign.left());

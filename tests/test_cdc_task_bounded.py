@@ -70,6 +70,7 @@ from bench.cdc_structural.tasks.bounded.check_labels import cases
 from bench.cdc_structural.tasks.guarded_capture import designs as guarded
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 from bench.cdc_structural.tasks.stage_order import designs as order
+from bench.cdc_structural.tasks.stage_order import readers
 from bench.cdc_structural.tasks.temporary_coverage import designs as coverage
 
 
@@ -181,6 +182,34 @@ endmodule"""
                 self.assertEqual(set(observe(net)), routes)
                 self.assertEqual({(r["source"], r["dest"]) for r in rows},
                                  {pair for pair in routes if pair[0] != "top.q"})
+
+    def test_task_reader_counts_use_only_the_registers_that_sample_the_value(self):
+        for case in readers.cases():
+            with self.subTest(name=case.name):
+                rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+                row, = rows
+                category = ("CAUTION", "Ac_cdc04") if case.width > 1 else ("INFO", "Ac_cdc01")
+                risk = ("VIOLATION", "Ac_cdc05") if case.repeated else category
+                self.assertEqual((row["category"], row["rule"], row["sync_type"]), (*risk, "two_ff"))
+                self.assertNotIn("could not tell", row["recommendation"])
+                self.assertNotIn("top.t", net.names)
+                route, = observe(net)[("top.s", "top.z")]
+                self.assertTrue(route["complete"])
+                actual = []
+                for lane in route["lanes"]:
+                    self.assertIn(lane["kind"], ("aligned", "broadcast"))
+                    for i, z in enumerate(range(*lane["dest"])):
+                        actual.append((z, lane["source"][0] + (0 if lane["kind"] == "broadcast" else i)))
+                self.assertCountEqual(actual, [(i, src) for i, src in enumerate(case.pins) if src is not None])
+
+    def test_task_reader_retains_the_old_value_when_read_before_assignment(self):
+        for case in readers.cases():
+            if case.pattern != "place":
+                continue
+            with self.subTest(form=case.form):
+                body = case.rtl.replace("        z <= t;\n", "").replace("begin\n", "begin\n        z <= t;\n")
+                _, net = analyze(BIN, body, ("--network-json",), graph=True)
+                self.assertEqual(set(observe(net)), {("top.a", "top.s"), ("top.s", "top.t"), ("top.t", "top.z")})
 
     def test_blocking_exchange_does_not_store_overwritten_inputs(self):
         for case in coverage.cases():

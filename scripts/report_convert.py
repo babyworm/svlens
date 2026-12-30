@@ -176,6 +176,10 @@ def _hold_advice(row: dict) -> str:
         elif status == "unproven":
             detail.append("Data-hold is unproven. Inspect search limits and startup conditions. "
                           "Reproduce a reachable failure before proposing a functional fix.")
+        elif status == "proven" and (hold.get("path_exclusion") or
+                                     str(hold.get("reason", "")).startswith("No bit of ")):
+            detail.append("The model excludes this path. Check the listed assumptions and whether the path "
+                          "survives synthesis. This result does not establish a data-hold interval.")
         elif status == "proven":
             detail.append("Data-hold is proven under the recorded assumptions. Check traffic and delivery separately.")
             if hold.get("unsettled_inputs"):
@@ -1063,6 +1067,8 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
             continue
         check = row[name]
         state[name] = {k: check[k] for k in ("status", "classification", "failure") if k in check}
+        if name == "hold_check" and check.get("path_exclusion"):
+            state[name]["path_exclusion"] = check["path_exclusion"]
         if name == "accept_check":
             state[name]["failure_modes"] = {k: _accept_mode_state(check, k) for k in sorted(_ACCEPT_FAILURES)}
         for sub in ("periodic", "liveness"):

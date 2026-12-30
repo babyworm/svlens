@@ -260,6 +260,29 @@ class BoundedTasks(unittest.TestCase):
     def test_function_branches_preserve_both_result_inputs_and_other_arguments(self):
         self.check_branch_cases("function_branches")
 
+    def test_simplified_controls_explain_what_the_binary_model_removed(self):
+        for name, rtl in arrival_cases():
+            if name not in ("binary_identity", "xor_lane") and not name.startswith("repeated_not"):
+                continue
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = analyze(BIN, rtl, (*args, "--network-json"), graph=True)
+                    pair = ("top.t", "top.q")
+                    row, = [r for r in rows if (r["source"], r["dest"]) == pair]
+                    self.assertEqual(observe(net)[pair][0]["role"], "control")
+                    self.assertEqual((row["category"], row["sync_type"]), ("INFO", "none"))
+                    check = row["hold_check"]
+                    self.assertEqual((check["status"], check["reason"]), ("proven", "No bit of t reaches q."))
+                    self.assertEqual(check.get("path_exclusion"), "control_simplified")
+                    self.assertIn("control", row["rationale"])
+                    self.assertIn("binary model", row["rationale"])
+                    self.assertNotIn("array", row["rationale"])
+                    self.assertIn("synthesis", row["recommendation"])
+                    self.assertNotIn("There is no crossing", row["recommendation"])
+                    for other in rows:
+                        if other is not row:
+                            self.assertNotIn("path_exclusion", other.get("hold_check", {}))
+
     def test_reconvergent_arrivals_keep_the_warning_when_only_the_settled_value_is_known(self):
         # Two positive binary pulse controls and three unknown/overlap controls.
         controls = {"gap", "overlap", "complementary_if", "binary_case", "binary_casez"}
@@ -274,6 +297,7 @@ class BoundedTasks(unittest.TestCase):
                     check = row["hold_check"]
                     self.assertEqual(check["status"], "unproven")
                     self.assertTrue(check["settled_data_independent"])
+                    self.assertNotIn("path_exclusion", check)
                     self.assertIn("glitch", row["recommendation"])
                     role = "data" if name in ("gap", "overlap") else "control"
                     self.assertEqual(observe(net)[pair][0]["role"], role)

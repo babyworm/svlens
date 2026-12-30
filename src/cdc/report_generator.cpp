@@ -1335,8 +1335,11 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
             }
         }
         if (c.hold_check) {
-            out << "- Data-hold: " << holdStatusToString(c.hold_check->status) << ". " << mdEscape(c.hold_check->reason)
-                << "\n";
+            if (c.hold_check->path_exclusion)
+                out << "- CDC path: excluded";
+            else
+                out << "- Data-hold: " << holdStatusToString(c.hold_check->status);
+            out << ". " << mdEscape(c.hold_check->reason) << "\n";
             writeHoldLimits(out, *c.hold_check, "- ");
             writeHoldEvidence(out, *c.hold_check, "- ", "  ", mdEscape);
         }
@@ -2330,6 +2333,8 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                 out << ", \"settled_invariant\": true";
             if (hold.source_invariant)
                 out << ", \"source_invariant\": true";
+            if (hold.path_exclusion)
+                out << ", \"path_exclusion\": \"" << jsonEscape(hold.path_exclusion) << "\"";
             if (hold.settled_data_independent)
                 out << ", \"settled_data_independent\": true";
             if (!hold.copy_lanes.empty()) {
@@ -3346,8 +3351,11 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         out << "// Dest      : " << c.dest_signal   << "  (" << dst_clk << ")\n";
         out << "// Sync type : " << sync_type << "\n";
         if (c.hold_check) {
-            out << "// Data-hold : " << holdStatusToString(c.hold_check->status) << ". " << c.hold_check->reason
-                << "\n";
+            if (c.hold_check->path_exclusion)
+                out << "// CDC path  : excluded";
+            else
+                out << "// Data-hold : " << holdStatusToString(c.hold_check->status);
+            out << ". " << c.hold_check->reason << "\n";
             writeHoldLimits(out, *c.hold_check, "// ");
             if (c.hold_check->initial_state_reachability || c.hold_check->fanout_check || c.hold_check->periodic)
                 writeHoldEvidence(out, *c.hold_check, "// ", "//   ", jsonEscape);

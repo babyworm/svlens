@@ -27,6 +27,7 @@ from routes.storage import check_port_writes as port_writes
 from routes.storage import check_ram_addresses as ram_addresses
 from routes.storage import check_ram_limits as ram_limits
 from routes.storage import check_ram_reads as ram_reads
+from tasks.bindings.boundaries.arrivals.check_arrivals import designs as arrival_cases
 from tasks.bindings.boundaries.check_labels import undriven
 from tasks.bindings.effects.check_labels import order_probes
 from tasks.bindings.flow.check_flow import dynamic_loop_cases
@@ -1332,6 +1333,19 @@ clock -name aclk -domain D -period 10
         expect(excerpts.first).to_contain_text("receive(p, t)")
         expect(excerpts.last).to_contain_text("q <= v[1]")
         expect(self.inspector).not_to_contain_text("Shared write")
+
+    def test_control_exclusion_is_distinct_from_data_hold_in_both_views(self):
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=dict(arrival_cases())["repeated_not"])
+        row, = [r for r in report["crossings"] if r["source"] == "top.t"]
+        self.finding(row["id"], row["id"])
+        expect(self.page.locator("#nx-list")).to_contain_text("path excluded")
+        expect(self.inspector).to_contain_text("CDC path · excluded")
+        expect(self.inspector).to_contain_text("control input")
+        expect(self.inspector).to_contain_text("synthesis")
+        expect(self.inspector).not_to_contain_text("Data-hold · proven")
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator("#detail-hold")).to_contain_text("CDC path excluded.")
+        expect(self.page.locator("#detail-hold")).not_to_contain_text("Data-hold proven")
 
     def test_unresolved_task_write_shows_the_sampled_expression(self):
         report = self.open_report("cdc", "top", "--rtl-context", rtl=next(dynamic_loop_cases()).rtl)

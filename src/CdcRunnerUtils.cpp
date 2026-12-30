@@ -379,7 +379,10 @@ void printFindingLine(const sv_cdccheck::CrossingReport& c,
     const char* pad = nested ? "      " : "    ";
     printFindingSites(std::cout, c, *locations, pad);
     if (const auto& hold = c.hold_check) {
-        std::cout << pad << "Data-hold " << sv_cdccheck::holdStatusToString(hold->status);
+        if (hold->path_exclusion)
+            std::cout << pad << "CDC path excluded";
+        else
+            std::cout << pad << "Data-hold " << sv_cdccheck::holdStatusToString(hold->status);
         if (hold->periodic)
             std::cout << " (periodic " << hold->periodic->status << ")";
         std::cout << ". " << hold->reason << "\n";

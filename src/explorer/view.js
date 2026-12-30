@@ -293,14 +293,14 @@ function inspect(state) {
       if (warning(f)) add(info,'p',hold.status==='unproven'?'Review required · data-hold is unresolved':
         'Review required · counterexample retained');
       if (check) {
-        const checkTitle = hold ? 'Data-hold' : check.name || rule(f);
-        add(info,'p',checkTitle + ' · ' + check.status + (hold?.periodic ? '  /  periodic ' + hold.periodic.status : ''));
+        const verdict = hold ? holdLabel(hold) : (check.name || rule(f)) + ' · ' + check.status;
+        add(info,'p',verdict + (hold?.periodic ? '  /  periodic ' + hold.periodic.status : ''));
       }
-      const detail = check?.reason || f.detail || (!f.rationale && f.recommendation);
+      const detail = (hold?.path_exclusion && f.recommendation) || check?.reason || f.detail || (!f.rationale && f.recommendation);
       if (detail && detail!==f.rationale) add(info,'p',detail);
       if (f.declaration) add(info,'p','Declared by '+f.declaration.id+' · '+f.declaration.reason);
       if (f.rule==='Setup_trace' && f.recommendation) add(info,'p',f.recommendation);
-      else if (f.sync_type) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
+      else if (f.sync_type && !hold?.path_exclusion) add(info,'p','Synchronization · '+ f.sync_type + (f.sync_stages ? ' ('+f.sync_stages+' stages)' : ''),'nx-muted');
       if (f.stage_read || detail!==f.recommendation) crossingReview(info,f);
       if (!cdc && f.file) reference(info,'Reported at',f);
       describe(source,a,b?'Source':'Signal',site(f,'source'),f.source_writes);
@@ -630,7 +630,7 @@ function resultRow(item,i,f) {
     else if (cdc && name) add(cell,'small',clockLabel(domain)).style.color = domainColor(domain);
     else if (!cdc && name && fmtSite(site(f,side))) add(cell,'small',fmtSite(site(f,side)));
   }
-  const reason = f.hold_check ? 'Data-hold · ' + f.hold_check.status :
+  const reason = f.hold_check ? holdLabel(f.hold_check) :
     f.detail || f.rationale || f.recommendation || f.relationship;
   add(item,'div',reason || '–','nx-reason');
   add(item,'span','↗','nx-launch');
@@ -682,7 +682,7 @@ function renderList() {
         add(item,'div',shorten(parent(a),31),'nx-sub nx-elide');
       const detail = cdc ? [domainsOf(f,'source') || '?',domainsOf(f,'dest') || '?'].join(' → ')
         : [a && parent(a),b && parent(b)].filter(Boolean).join(' → ');
-      add(item,'div',detail+(f.hold_check?' · '+f.hold_check.status:''),'nx-sub nx-elide');
+      add(item,'div',detail+(f.hold_check?' · '+holdLabel(f.hold_check,true):''),'nx-sub nx-elide');
     }
   }
   if (!matches.length) add(list,'p',overview && !findings.length ?
@@ -717,7 +717,7 @@ function search() {
         ![sourceName(v),destName(v)].some(p=>p && parent(p)===key))) continue;
     if (q) {
       const values = signals ? [v.name,v.clock,v.domain,v.reset,v.direction] :
-        [sourceName(v),destName(v),v.id,rule(v),domainsOf(v,'source'),domainsOf(v,'dest'),v.hold_check?.status,v.detail];
+        [sourceName(v),destName(v),v.id,rule(v),domainsOf(v,'source'),domainsOf(v,'dest'),v.hold_check && holdLabel(v.hold_check,true),v.hold_check?.path_exclusion,v.detail];
       if (!values.some(x=>x && x.toLowerCase().includes(q))) continue;
     }
     if (!overview || level(v)==='ERROR' || level(v)==='VIOLATION') matches.push(i);

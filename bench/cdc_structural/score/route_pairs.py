@@ -242,8 +242,8 @@ def add(result, case, rows, net):
             if all(row["category"] == "INFO" for row in notices[pair]):
                 issues.append("graph_only")
                 if any(
-                    (row.get("hold_check") or {}).get("reason", "").startswith("No bit of ")
-                    for row in notices[pair]
+                    check.get("path_exclusion") or check.get("reason", "").startswith("No bit of ")
+                    for check in (row.get("hold_check") or {} for row in notices[pair])
                 ):
                     issues.append("no_bit_info")
         if active and len(seen) == 1:

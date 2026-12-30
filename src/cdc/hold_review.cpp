@@ -1130,15 +1130,27 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
         if (status == HoldCheck::Status::Proven && result.no_condition) {
             row.sync_type = SyncType::None;
             row.sync_stages.reset();
+            // A retry may have reused a pending result. Resolve the edge for this row.
+            const auto* edge = named ? findEdge(row.source_signal, row.dest_signal) : nullptr;
             if (result.masked) {
+                result.check.path_exclusion = "guard_blocked";
                 row.rationale = "For every receiver state, the logic blocks all paths from this payload to the data "
                                 "inputs, even when copies of the payload arrive separately.";
                 row.recommendation = reason + " Check other crossings and physical timing separately.";
+            } else if (edge && edge->source == source->second && edge->dest == dest->second &&
+                       !edge->bit_mapping_partial && !edge->bit_mapping_missing && !edge->bit_routes.empty() &&
+                       std::ranges::all_of(edge->bit_routes, &BitRoute::control)) {
+                result.check.path_exclusion = "control_simplified";
+                row.rationale = "The graph follows a control input. Simplifying the binary model removes its path "
+                                "to the receiving D input.";
+                row.recommendation = reason + " Compare the selected values and check whether the control survives "
+                                              "synthesis. Review arrival skew on any retained branches.";
             } else {
-                row.rationale =
-                    "The structural path does not tell all the bits of an array or word apart, and it follows "
-                    "logic that a constant blocks. A model of the single bits finds no path.";
-                row.recommendation = reason + " There is no crossing to synchronize.";
+                result.check.path_exclusion = "no_bit_path";
+                row.rationale = "The binary model finds no path from the source bits to the receiving D input "
+                                "after simplification.";
+                row.recommendation = reason + " Compare the written and sampled bit ranges and check any constant "
+                                              "inputs against the synthesized design.";
             }
             if (!logic.model_case_names.empty() || !logic.input_case_names.empty()) {
                 row.rationale += " This exclusion assumes the declared SGDC mode.";

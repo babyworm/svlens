@@ -240,6 +240,13 @@ class RouteScores(unittest.TestCase):
         self.assertEqual((alerts["fp"], graph["fp"]), (1, 1))
         self.assertFalse(graph["graph_only"])
 
+    def test_structured_path_exclusions_do_not_depend_on_english_wording(self):
+        for kind in ("control_simplified", "no_bit_path", "guard_blocked"):
+            info = dict(crossing(), category="INFO", severity="info",
+                        hold_check={"status": "proven", "path_exclusion": kind})
+            alerts, graph = evaluate(network(), [info], "absent")
+            self.assertEqual((alerts["tn"], graph["fp"], len(graph["no_bit_info"])), (1, 1, 1))
+
     def test_edge_without_a_route_or_mapping_cannot_verify_role(self):
         net = network()
         missing = copy.deepcopy(net)

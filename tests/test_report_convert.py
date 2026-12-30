@@ -389,6 +389,21 @@ class AgentReviewTests(unittest.TestCase):
             self.cdc.write_text(json.dumps(report))
             self.assertEqual(self.run_agent("--match", key)["match_status"], "not_observed")
 
+    def test_model_exclusion_is_distinct_from_a_proven_transfer(self):
+        initial = dict(self.row, id="INFO-1", rule="Ac_cdc01", category="INFO",
+                       hold_check={"status": "proven", "path_exclusion": "no_bit_path"})
+        self.baseline([initial])
+        after = dict(initial, hold_check={"status": "proven", "path_exclusion": "control_simplified"})
+        self.write([after], [])
+        finding, = self.run_agent("--finding", initial["id"], "--include-info")["findings"]
+        self.assertEqual(finding["evidence"]["hold_check"], after["hold_check"])
+        self.assertNotIn("Data-hold is proven", finding["review"])
+        self.assertIn("path", finding["review"])
+        self.assertIn("synthesis", finding["review"])
+        change, = self.compare()["changes"]
+        for key, row in (("before", initial), ("after", after)):
+            self.assertEqual(change[key]["hold_check"], row["hold_check"])
+
     def test_proven_data_hold_preserves_unsettled_enable_and_external_contract(self):
         hold = {"status": "proven", "unsettled_inputs": ["top.allow"]}
         report = {"crossings": [dict(self.row, hold_check=hold)], "sgdc_port_clocks": {"top.allow": "src"}}

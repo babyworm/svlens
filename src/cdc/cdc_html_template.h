@@ -272,7 +272,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     const fan = hold?.fanout_check;
     const reach = fan?.startup ?? hold?.initial_state_reachability;
     $('detail-hold').textContent = hold
-      ? ['Data-hold ' + hold.status + '.', hold.reason,
+      ? [hold.path_exclusion ? 'CDC path excluded.' : 'Data-hold ' + hold.status + '.', hold.reason,
          ...(hold.vcd ? ['VCD ' + hold.vcd + ' · ' +
            (hold.vcd_change_step ? 'source change at step ' + hold.vcd_change_step + ', ' : '') +
            'capture at step ' + hold.vcd_capture_step + ' (10 ticks per step).'] : []),

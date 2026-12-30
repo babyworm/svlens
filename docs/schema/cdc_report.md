@@ -714,6 +714,17 @@ has the path of that port: `top.bus.tx.valid`.
   an SGDC mode triggers a source invariant check, both successful and
   unresolved checks remain visible. The structural caution stays in place. Keys:
   * `status` -- `proven`, `violated`, `conditional` or `unproven`
+  * Optional `path_exclusion` qualifies `proven`. No enabled transfer
+    remains for this pair in the model. Keep the structural graph for
+    debugging. Exclude these rows when counting timed data-hold proofs.
+    * `control_simplified` means all mapped lanes are controls and the
+      binary model removes their path to the receiving D input.
+    * `no_bit_path` means there is no bit path after simplification.
+      Check the source and destination slices and constant inputs.
+    * `guard_blocked` means the model blocks every path at this edge,
+      even with separately arriving payload copies.
+    Check mode assumptions and recheck the synthesized implementation.
+    None of these results establishes physical timing or glitch freedom.
   * Optional `copy_lanes` gives partial structural evidence for an
     unresolved check with at most 256 receiver bits. Indexing the source
     costs one step per bit within the 16,384-step diagnostic limit. Append
@@ -2199,7 +2210,8 @@ step 4 at tick 40 and `hold_violation` marks step 5 at tick 50.
   evidence and a step-limit phase with the same name. Readers that only
   support three statuses should map `conditional` to `unproven`. Severity
   and exit thresholds are unchanged. Newer builds also emit optional
-  `fanout_check` evidence and the `fanout_sensitivity` step-limit phase.
+  `fanout_check` evidence, the `fanout_sensitivity` step-limit phase
+  and the optional `path_exclusion` qualifier.
 - `1.7` adds the optional `hold_check` crossing key and the rule `Ac_cdc15`. A
   payload captured under a synchronized enable was always INFO `mux_sync`
   before. It is now an `Ac_cdc15` CAUTION unless the data-hold is proven, and a

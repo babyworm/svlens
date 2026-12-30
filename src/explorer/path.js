@@ -343,10 +343,10 @@ function pathTab(state,tab,box) {
       const summary = add(info,'p');
       badge(summary,level(f),color(f));
       summary.append(' '+[example && 'FF pair',f.id,rule(f),f.relationship].filter(Boolean).join(' · '));
-      if (f.rule?.startsWith('Ac_cdc') && f.sync_type)
+      if (f.rule?.startsWith('Ac_cdc') && f.sync_type && !f.hold_check?.path_exclusion)
         add(info,'p',f.sync_type==='none' ? 'No synchronizer identified' : 'Synchronization · '+f.sync_type);
       if (f.rationale) add(info,'p',f.rationale);
-      if (f.hold_check?.reason) add(info,'p','Data-hold · '+f.hold_check.status+' · '+f.hold_check.reason);
+      if (f.hold_check?.reason) add(info,'p',holdLabel(f.hold_check)+' · '+f.hold_check.reason);
     } else {
       add(info,'p',edgeKind(edge)+' · '+clockLabel(a.domain)+' → '+clockLabel(b.domain));
     }

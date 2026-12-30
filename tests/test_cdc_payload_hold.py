@@ -574,7 +574,10 @@ endmodule
                             ("held_own_entry", "No bit of data_a[0] reaches data_b.")):
             with self.subTest(top=top):
                 _, rows = self.payload(top)
-                self.assertIn(reason, [r["hold_check"]["reason"] for r in rows])
+                excluded, = [r for r in rows if r["hold_check"]["reason"] == reason]
+                self.assertEqual(excluded["hold_check"].get("path_exclusion"), "no_bit_path")
+                self.assertIn("binary model", excluded["rationale"])
+                self.assertIn("bit", excluded["recommendation"])
 
     def test_payload_that_can_change_is_reported(self):
         self.assertGreater(len(tops("run")), 35)
@@ -3812,7 +3815,10 @@ endmodule
                 self.assertEqual(code, int(status == "violated"))
                 if status == "proven":
                     self.assertIn("through an enabled path", row["hold_check"]["reason"])
+                    self.assertEqual(row["hold_check"].get("path_exclusion"), "guard_blocked")
                     self.assertEqual(row["hold_check"]["assumptions"], [])
+                else:
+                    self.assertNotIn("path_exclusion", row["hold_check"])
 
     def test_same_capture_distinct_payloads(self):
         drivers = """
@@ -3951,7 +3957,7 @@ endmodule
                             "a.dot", "-o", "out", "-q"], cwd=tmp, check=True, capture_output=True)
             self.assertIn('label="no path"', Path(tmp, "a.dot").read_text())
             text = Path(tmp, "a.sva").read_text()
-            self.assertIn("// Data-hold : proven. No bit of data_a reaches data_b.\n", text)
+            self.assertIn("// CDC path  : excluded. No bit of data_a reaches data_b.\n", text)
             self.assertIn("\n// INFO: no assertion for this record.\n", text)
             self.assertNotIn("review manually", text)
 

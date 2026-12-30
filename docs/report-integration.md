@@ -85,6 +85,12 @@ comparison entries. It keeps the original `level`, category counts and
 finding key. Warning groups expose `hold_status` and separate each
 data-hold outcome from the others and from ordinary INFO.
 
+First check `evidence.hold_check.path_exclusion` on a `proven` row.
+If present, svlens excluded this path in the model. Inspect the original
+RTL, mode assumptions and synthesized logic before closing it. A change
+in the [exclusion reason](schema/cdc_report.md) appears in comparisons
+even when both statuses remain `proven`.
+
 For a proven data-hold check, inspect `evidence.hold_check.unsettled_inputs`
 and the remaining conditions in `reason`. Compare those paths with
 `constraints.sgdc_port_clocks` and the actual interface. Use SGDC input

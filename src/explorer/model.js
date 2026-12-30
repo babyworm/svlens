@@ -34,6 +34,9 @@ const taskStopLabel = f => f?.task_context?.target_kind === 'argument' ? 'Argume
   f?.task_limit?.kind === 'local_value' ? 'Local value' :
   f?.task_limit?.kind === 'write_value' ? 'Sampled value' :
   taskSignal(f) ? 'Shared write' : 'Expansion stopped';
+const holdLabel = (hold, short=false) => hold.path_exclusion ?
+  (short ? 'path excluded' : 'CDC path · excluded') :
+  (short ? hold.status : 'Data-hold · '+hold.status);
 const warning = f => f.category === 'INFO' && (!!f.task_limit || ['violated', 'conditional'].includes(f.hold_check?.status)
   || (f.declaration && f.hold_check?.status === 'unproven'));
 const tone = f => ({VIOLATION: 'red', ERROR: 'red', CAUTION: 'amber', WARN: 'amber',

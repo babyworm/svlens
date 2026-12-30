@@ -884,6 +884,16 @@ independently. Complex blocks can still relate every write to every read.
 An incomplete analysis retains extra candidates. Positional evidence
 alone cannot establish an SGDC identity path.
 
+Arrays of module instances retain declared indices in port paths. In
+[the wrapper example](../bench/conn_arrays/instances/through.sv), trace
+`top.s[4].q` with `--depth 1` to follow the low word to `top.v[1].d`.
+At `--depth 0` the wrapper's inner array falls outside the requested
+hierarchy. Both words remain candidates. The trace appends
+`[unverified through top.wrap]` where the input-to-output dependency
+inside that wrapper is unknown. The individual port connections on either
+side are still visible. Inspect the module or rerun with greater depth
+before using a candidate as evidence.
+
 svlens follows every output whose dependency it cannot resolve, including
 
 - one that reads a hierarchical or interface reference, calls a user
@@ -891,8 +901,8 @@ svlens follows every output whose dependency it cannot resolve, including
   instance;
 - one that reads a net a child instance drives through an inout or `ref`
   port, or that a child without a summary drives;
-- every output of an instance that contains a gate primitive, an instance
-  array, a checker or an instance of an undefined module
+- every output of an instance that contains a gate primitive,
+  a checker or an instance of an undefined module
   (`--ignore-unknown-modules`), or that has a non-ANSI port made of several
   signals, such as `.p({a, b})` in its header;
 - every output of the instances left once a design-wide work limit for this

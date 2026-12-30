@@ -56,7 +56,7 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
     std::queue<Step> frontier;
     auto addRange = [&](const Connection& conn, int depth, std::optional<size_t> parent,
                         std::optional<BitRange> allowed, std::optional<BitRange> selected,
-                        std::optional<int64_t> selector = {}) {
+                        std::optional<int64_t> selector, bool unverifiedThrough) {
         auto near = bits(conn, fanOut);
         auto far = bits(conn, !fanOut);
         if (selected)
@@ -78,7 +78,7 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
                                farEnd(conn).fullPath(), far.high, far.low);
         if (!visited.insert(std::move(key)).second)
             return;
-        hops.push_back({conn, depth, selected.has_value()});
+        hops.push_back({conn, depth, selected.has_value(), unverifiedThrough});
         auto& clipped = hops.back().connection;
         if (selected) {
             clipped.destBits = *selected;
@@ -94,17 +94,17 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
     };
 
     auto add = [&](const Connection& conn, int depth, std::optional<size_t> parent,
-                   std::optional<BitRange> allowed = std::nullopt) {
+                   std::optional<BitRange> allowed = std::nullopt, bool unverifiedThrough = false) {
         if (conn.kind == ConnectionKind::Approximate && !conn.destBits && !graph_.selectorBits.empty()) {
             const auto it = graph_.selectorBits.find({conn.source.fullPath(), conn.dest.fullPath()});
             if (it != graph_.selectorBits.end()) {
                 for (const auto& [selector, ranges] : it->second)
                     for (auto slice : ranges)
-                        addRange(conn, depth, parent, allowed, slice, selector);
+                        addRange(conn, depth, parent, allowed, slice, selector, unverifiedThrough);
                 return;
             }
         }
-        addRange(conn, depth, parent, allowed, std::nullopt);
+        addRange(conn, depth, parent, allowed, std::nullopt, std::nullopt, unverifiedThrough);
     };
 
     for (const auto& conn : graph_.connections)
@@ -131,7 +131,7 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
         const auto deps = graph_.portDependencies.find(reached->instancePath);
         if (deps == graph_.portDependencies.end()) {
             for (const auto* conn : it->second)
-                add(*conn, depth, hop);
+                add(*conn, depth, hop, std::nullopt, true);
             continue;
         }
         const auto& known = deps->second;
@@ -177,7 +177,7 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
             const auto copy = known.copies.find(fanOut ? conn->source.portName : reached->portName);
             if (copy == known.copies.end() ||
                 copy->second.input != (fanOut ? reached->portName : conn->dest.portName)) {
-                add(*conn, depth, hop);
+                add(*conn, depth, hop, std::nullopt, out == known.outputs.end());
                 continue;
             }
             const auto offset = copy->second.inputBits.low * (fanOut ? -1 : 1);
@@ -239,6 +239,8 @@ std::string TraceEngine::formatTrace(const std::vector<TraceHop>& hops,
 
         if (hop.control)
             os << "  [control]";
+        if (hop.unverifiedThrough)
+            os << "  [unverified through " << (fanOut ? conn.source : conn.dest).instancePath << "]";
         if (conn.kind != ConnectionKind::Approximate && sourceWidth != destWidth)
             os << "  \u26a0 " << sourceWidth << "b\u2192" << destWidth << "b";
 

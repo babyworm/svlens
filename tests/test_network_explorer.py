@@ -75,6 +75,21 @@ class NetworkExplorer(unittest.TestCase):
         rows.click()
         expect(self.page.locator("#nx-current")).to_have_text(name)
 
+    def test_unknown_dependency_identifies_the_output_with_missing_input_routes(self):
+        path = BENCH.parent / "conn_arrays/instances/through.sv"
+        for depth in ("0", "1"):
+            self.open_report("conn", "top", "--depth", depth, path=path)
+            self.signal("top.wrap.q")
+            if depth == "0":
+                expect(self.inspector).to_contain_text("Input dependencies unknown")
+                expect(self.inspector).to_contain_text("Fan-in · Unknown")
+                expect(self.inspector).not_to_contain_text("No recorded links")
+                expect(self.page.locator("#nx-list")).to_contain_text("Fan-in unknown")
+                expect(self.inspector).to_contain_text("--depth")
+                expect(self.inspector).to_contain_text("top.wrap")
+            else:
+                expect(self.inspector).not_to_contain_text("Input dependencies unknown")
+
     def test_gui_opens_selected_finding_without_losing_filtered_results(self):
         self.open_report("cdc", "birch", "--gui", "--sgdc", BENCH / "receiver.sgdc",
                          "--extended-checks", "--data-delivery", BENCH / "source.yaml")

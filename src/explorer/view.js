@@ -53,6 +53,8 @@ function describe(parent, n, title, loc, writes, edge) {
     if (n.reset) add(parent,'p','Reset  ' + [n.reset,n.reset_async?'async':'sync',n.reset_polarity].join(' · '),'nx-muted');
   }
   if (n.ambiguous) add(parent,'p','Multiple FFs share this name. Select a specific FF in Signals.');
+  if (n.dependency_unknown)
+    add(parent,'p','Input dependencies unknown. Check the module RTL and the --depth setting used for analysis.');
   const side = title==='Destination' ? 'dest' : 'source';
   if (cdc && n.trace_issues && title!=='Source') traceNote(parent,n,side,edge);
   const where = loc?.file ? loc : n.binding;
@@ -219,9 +221,12 @@ function inspect(state) {
       const [info,ins,outs] = columns();
       describe(info,n,'Selected');
       for (const [panel,edges,side] of [[ins,n.inputs,'Fan-in'],[outs,n.outputs,'Fan-out']]) {
-        add(panel,'h3',side + ' · ' + number(edges.length));
-        if (!edges.length) add(panel,'p','No recorded links','nx-muted');
-        if (!edges.length) continue;
+        const unknown = panel===ins && n.dependency_unknown;
+        add(panel,'h3',side + ' · ' + (unknown && !edges.length ? 'Unknown' : number(edges.length)));
+        if (!edges.length) {
+          add(panel,'p',unknown ? 'Changing the view depth cannot recover missing routes.' : 'No recorded links','nx-muted');
+          continue;
+        }
         const other = e => panel === ins ? e.a : e.b;
         edgeList(state,panel,edges,side,other,(rows,e)=>{
           const target = other(e);
@@ -647,7 +652,8 @@ function renderList() {
       item.dataset.signal = n.name;
       item.title = n.name;
       add(item,'code',shorten(n.name,34),'nx-elide');
-      add(item,'div',[n.domain,n.edge,n.inputs.length+' in',n.outputs.length+' out'].filter(Boolean).join(' · '),'nx-sub nx-elide');
+      const incoming = n.dependency_unknown && !n.inputs.length ? 'Fan-in unknown' : n.inputs.length+' in';
+      add(item,'div',[n.domain,n.edge,incoming,n.outputs.length+' out'].filter(Boolean).join(' · '),'nx-sub nx-elide');
     } else {
       item.dataset.finding = f.id || i;
       if (f.task_limit) {

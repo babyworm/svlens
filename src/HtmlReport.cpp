@@ -118,6 +118,11 @@ void writeNetwork(std::ostream& out, const ReportData& data, RtlContext* rtl) {
         out << "{\"name\":" << jsonStr(name);
         if (port) {
             out << ",\"direction\":\"" << direction(port->direction) << "\",\"width\":" << port->width;
+            if (port->direction == D::Out && port->instancePath != graph.topModule) {
+                const auto deps = graph.portDependencies.find(port->instancePath);
+                if (deps == graph.portDependencies.end() || !deps->second.outputs.contains(port->portName))
+                    out << ",\"dependency_unknown\":true";
+            }
             site(port->location);
             site(port->binding, "binding");
             // An open port has no binding expression. Point to its instance

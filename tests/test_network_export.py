@@ -28,6 +28,27 @@ class NetworkExport(unittest.TestCase):
             self.assertIn(run.returncode, range(255), run.stderr)
         return run
 
+    def test_unknown_dependency_preserves_candidates_and_identifies_the_missing_bridge(self):
+        path = self.out / "top.sv"
+        path.write_text((ROOT / "bench/conn_arrays/instances/through.sv").read_text())
+        for start, peer, other in (("top.s[4].q", "top.v[1].d", "top.v[0].d"),
+                                   ("top.v[0].d", "top.s[5].q", "top.s[4].q")):
+            for depth in ("0", "1"):
+                with self.subTest(start=start, depth=depth):
+                    run = self.invoke("conn", path, "--trace", start, "--depth", depth,
+                                      "--format", "json", "--network-json")
+                    net = json.loads((self.out / "connect_network.json").read_bytes())
+                    unknown = {n["name"] for n in net["nodes"] if n.get("dependency_unknown")}
+                    self.assertEqual(unknown, {"top.wrap.q"} if depth == "0" else set())
+                    self.assertIn(peer, run.stdout)
+                    self.assertEqual(other in run.stdout, depth == "0")
+                    marked = [s for s in run.stdout.splitlines() if "[unverified through top.wrap]" in s]
+                    self.assertEqual(len(marked), 2 if depth == "0" else 0)
+                    if marked:
+                        for port in (peer, other):
+                            self.assertTrue(any(port in line for line in marked))
+                    self.assertFalse(json.loads((self.out / "connect_report.json").read_bytes())["issues"])
+
     def test_indexed_reads_show_the_address_math_at_the_selector_on_data_and_control_paths(self):
         path = self.out / "top.sv"
         for bounds, index, op, base, mask, offsets, review in (

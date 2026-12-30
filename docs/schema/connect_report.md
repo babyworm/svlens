@@ -18,7 +18,12 @@ run. The network supplements those connections.
 
 * `nodes` use the full hierarchical `name`. Port nodes carry `direction`,
   `width` and available declaration and binding locations. Local nets
-  have direction `net`.
+  have direction `net`. An output with `dependency_unknown: true`
+  lacks a summary of which inputs it can depend on inside its instance.
+  Keep its external connections. A missing internal edge cannot rule
+  out a path through that instance. The CLI trace labels candidate hops
+  through such outputs as `[unverified through <instance>]`. Older
+  reports can omit the field even when a summary was unavailable.
 * `edges` use `source` and `dest` node names. A `binding` connects a port
   to a local signal. An `assignment` follows a recorded driver. A `copy`
   preserves the indicated bit order. A `dependency` can include logic or a

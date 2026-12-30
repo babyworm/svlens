@@ -90,3 +90,10 @@ paths and incorrect roles in the saved evidence. Use --extended-checks
 and --deep-tasks individually or together. Add --strict to return a
 nonzero status on disagreements or limited analysis. The independent
 checks use no svlens output.
+
+## Split arrivals
+
+The [independent arrival experiment](arrivals/README.md) checks the same
+19 circuits after five synthesis stages. It separates a source whose
+copies can produce a pulse from a fixed input whose value enables one.
+Those outcomes do not change the sampled-value labels above.

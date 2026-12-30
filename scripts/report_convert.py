@@ -245,7 +245,30 @@ def _clock_inputs(replay: dict) -> str:
     return " ".join(notes)
 
 
+def _arrival_advice(hold: dict) -> str:
+    subject = ("Data-hold is unproven. The sender cannot change settled D in this binary model. ")
+    check = ("Inspect fanout and delays in the synthesized design. Check launch reachability and "
+             "sampling time before attributing a glitch to this crossing.")
+    pulse = hold.get("arrival_probe")
+    if not isinstance(pulse, dict):
+        return subject + check
+    order = pulse.get("order")
+    if (not isinstance(order, list) or not 2 <= len(order) <= 4
+            or not all(type(i) is int for i in order) or sorted(order) != list(range(1, len(order) + 1))
+            or not all(pulse.get(key) for key in ("trigger", "dest_bit", "source_bit", "d"))):
+        return subject + check
+    sequence = ", ".join(f"@{i}" for i in order)
+    detail = (f"Raise copies of {pulse['trigger']} in order {sequence}. "
+              f"The model gives a pulse at {pulse['dest_bit']} with D={pulse['d']}. ")
+    if pulse.get("role") == "condition" and pulse.get("flipped_d"):
+        detail += (f"{pulse['source_bit']} is a fixed input. Flipping only that bit gives "
+                   f"D={pulse['flipped_d']}. ")
+    return subject + detail + check
+
+
 def _unproven_hold(hold: dict) -> str:
+    if hold.get("settled_data_independent"):
+        return _arrival_advice(hold)
     replay = hold.get("clock_replay")
     if isinstance(replay, dict):
         if replay.get("kind") == "related_clocks":
@@ -1266,6 +1289,11 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
         if name == "hold_check":
             state[name].update({key: check[key] for key in ("proof_kind", "path_exclusion", "invariant_bits")
                                 if check.get(key)})
+            if check.get("settled_data_independent"):
+                state[name]["settled_data_independent"] = True
+                pulse = check.get("arrival_probe")
+                if isinstance(pulse, dict):
+                    state[name]["arrival_probe"] = pulse
             replay = check.get("clock_replay")
             if isinstance(replay, dict):
                 # Candidate depth can change without changing the clock that blocked replay.

@@ -534,6 +534,39 @@ class AgentReviewTests(unittest.TestCase):
         for key, row in (("before", initial), ("after", after)):
             self.assertEqual(change[key]["hold_check"], row["hold_check"])
 
+    def test_arrival_probe_distinguishes_a_trigger_a_condition_and_missing_evidence(self):
+        probe = {"trigger": "top.t", "dest_bit": "top.q", "expression": "((top.p & @1) | (top.p & ~@2))",
+                 "order": [2, 1], "d": "101", "fixed_inputs": [{"signal": "top.p", "value": 1}]}
+        for role, source in (("condition", "top.p"), ("trigger", "top.t")):
+            pulse: dict = dict(probe, role=role, source_bit=source)
+            if role == "condition":
+                pulse["flipped_d"] = "111"
+                pulse["expression"] = "~top.p | (@1 | ~@2)"
+            hold = {"status": "unproven", "settled_data_independent": True, "trace": []}
+            row = dict(self.row, source=source, dest="top.q", hold_check=hold)
+            self.baseline([row])
+            self.write([row], [])
+            legacy, = self.run_agent("--finding", self.row["id"])["findings"]
+            self.assertIn("settled D", legacy["review"])
+            self.assertNotIn("pulse at", legacy["review"])
+            hold["arrival_probe"] = pulse
+            self.write([row], [])
+            agent, = self.run_agent("--finding", self.row["id"])["findings"]
+            alert, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+            for text in (agent["review"], alert["message"]["text"]):
+                for fragment in ("unproven", "settled D", "top.t", "@2", "@1", "101", "synthesized"):
+                    self.assertIn(fragment, text)
+                self.assertNotIn("search limits", text)
+                self.assertNotIn("counterexample", text)
+                self.assertEqual("111" in text, role == "condition")
+            self.assertEqual(agent["evidence"]["hold_check"]["arrival_probe"], pulse)
+            change, = self.compare()["changes"]
+            self.assertEqual(change["after"]["hold_check"]["arrival_probe"]["role"], role)
+            self.baseline([row])
+            pulse["order"] = [1, 2]
+            self.write([row], [])
+            self.assertTrue(self.compare()["changes"])
+
     def test_divider_replay_reaches_agent_sarif_and_comparison(self):
         meta = {"side": "destination", "generated_clock": "top.div", "generated_event": "posedge",
                 "parent_clock": "top.io", "parent_event": "negedge", "reset": "top.rst_n", "reset_active": 0,

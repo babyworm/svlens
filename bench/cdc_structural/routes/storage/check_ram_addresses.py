@@ -34,6 +34,22 @@ def cases():
             for descending in (False, True):
                 yield 512, fixed, value, form, descending, design(512, expr, form, descending)
 
+    # Each mask still leaves more than 256 candidate rows. Vary the
+    # longest free run, its packed offset and the number of remaining groups.
+    for depth, expr, fixed, value in (
+        (1024, "{idx[9:1],1'b0}", 1, 0),
+        (1024, "{idx[9:1],1'b1}", 1, 1),
+        (1024, "idx[8:0]", 512, 0),
+        (1024, "{1'b1,idx[8:0]}", 512, 512),
+        (1024, "{idx[9:5],1'b1,idx[3:0]}", 16, 16),
+        (2048, "{idx[10:2],2'b10}", 3, 2),
+        (2048, "{idx[10:8],1'b1,idx[6:4],1'b0,idx[2:0]}", 136, 128),
+        (4096, "{idx[11:7],1'b0,idx[5:0]}", 64, 0),
+    ):
+        for form in ("direct", "net", "chain"):
+            for descending in (False, True):
+                yield depth, fixed, value, form, descending, design(depth, expr, form, descending)
+
 
 def rows(depth, fixed, value):
     return {i for i in range(depth) if i & fixed == value}

@@ -124,7 +124,10 @@ The runtime reads in `check_ram_joins.py` exercise a word copy, an XOR
 reduction and a join with one of two selected columns. Both the direct
 read and its wire alias must give the same results at depths 256, 257,
 512 and 65,536. The reduction joins both inputs. A word copy preserves
-the separate columns.
+the separate columns. Sixteen further cases use 1,024 and 65,536 rows.
+Half of these permit a join. In the other half a fixed read address bit
+or the selected column prevents the two synchronizer outputs from
+meeting. The pin checker follows both FF chains and the final XOR.
 
 Run `python3 -B check_ram_reads.py` with Yosys and Slang to check
 independent RAM-to-RAM addresses, the read and write pin order of both
@@ -147,8 +150,8 @@ constant to bit 2. Reading bit 3 into the XOR with a second synchronizer
 must report a join. Reading bit 2 must leave the two paths separate.
 The second read variant inserts a register before the XOR.
 
-The 24 nested selections combine a variable RAM address with a second
-selector inside the word. The reference follows the RAM output through
+The 24 unrestricted and 16 even-row selections combine a variable
+RAM address with a second selector inside the word. The reference follows the RAM output through
 the Yosys shift or mux pins for both selector values. Disjoint, overlapping,
 downward and single-bit reads must preserve both control sources and
 match the DATA pins of an equivalent wire alias. The graph regression
@@ -162,7 +165,10 @@ per-byte update may use the matching input byte or reuse one input
 byte. The independent check follows each enable and its two mux arms
 from the previous Q and the launch payload to the D pin.
 
-Run `python3 -B check_ram_addresses.py` for 42 row-selection cases.
+Run `python3 -B check_ram_addresses.py` for 90 row-selection cases.
+In 48 of them, 512 or more rows are possible and at least one address
+bit is fixed. An unrestricted depth of 1,024 must yield 8,192 data
+pin pairs. With its low address bit fixed, only 4,096 remain.
 A Yosys memory read's address vector gives all reachable row numbers
 by varying its distinct input pins and preserving constants. Narrow,
 even, odd, middle-bit, quarter-bank and literal addresses are checked

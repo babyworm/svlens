@@ -455,8 +455,12 @@ class RouteEvidence(unittest.TestCase):
                 rows = ram_addresses.rows(depth, mask, value)
                 expected = {((i if descending else depth - 1 - i) * 8 + j, j, "data")
                             for i in rows for j in range(8)}
-                got = set(self.mapping_pins(net["bit_maps"][net["edge_bits"][0]]))
+                mapping = net["bit_maps"][net["edge_bits"][0]]
+                got = set(self.mapping_pins(mapping))
                 self.assertEqual((len(expected - got), len(got - expected)), (0, 0))
+                if len(rows) > 256:
+                    self.assertLessEqual(mapping["count"], 64)
+                    self.assertGreater(mapping["primary"]["source_repeat"]["count"], 1)
 
     def test_deep_ram_folding_excludes_fixed_address_register_updates(self):
         for n in (2, 4, 16):
@@ -484,17 +488,26 @@ endmodule
             self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), expected)
 
     def test_deep_ram_nested_windows_keep_address_and_column_roles(self):
-        for depth, alias, width, starts, rtl in ram_reads.windows():
+        self.check_nested_windows(masked=False)
+
+    def test_deep_ram_masked_windows_keep_address_and_column_roles(self):
+        self.check_nested_windows(masked=True)
+
+    def check_nested_windows(self, *, masked):
+        for depth, alias, width, starts, rtl in ram_reads.windows(masked=masked):
             with self.subTest(depth=depth, alias=alias, width=width, index=rtl.splitlines()[-2]):
                 # This cohort checks structural pins. Bound the separate data-hold search.
                 rows, net = self.run_case(rtl, "--data-hold-max-steps", "64")
                 self.assertCountEqual([r["source"] for r in rows if r["rule"] == "Ac_cdc01"],
                                       ["top.mem", "top.sel", "top.row"])
+                # The rightmost word of [0:depth-1] starts at offset zero.
+                offsets = range(1, depth, 2) if masked else range(depth)
                 expected = {
-                    "top.mem": {(row * 8 + start + j, j, "data") for row in range(depth)
+                    "top.mem": {(row * 8 + start + j, j, "data") for row in offsets
                                 for start in starts for j in range(width)},
                     "top.sel": {(0, j, "control") for j in range(width)},
-                    "top.row": {(i, j, "control") for i in range((depth - 1).bit_length()) for j in range(width)},
+                    "top.row": {(i, j, "control") for i in range(int(masked), (depth - 1).bit_length())
+                                for j in range(width)},
                 }
                 for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
                     src = net["nodes"][a]["name"]
@@ -609,6 +622,17 @@ endmodule
             for name, seen in actual.items():
                 expected = fixed if f"{name} <= first;" in text else dynamic
                 self.assertEqual((len(expected - seen), len(seen - expected)), (0, 0))
+
+    def test_deep_ram_masked_reads_intersect_written_bands_and_columns(self):
+        for depth in (1024, 65536):
+            for descending, fixed, join, rtl in ram_joins.masked_reads(depth):
+                for args in ((), ("--extended-checks",)):
+                    with self.subTest(depth=depth, descending=descending, fixed=fixed, join=join, args=args):
+                        rows, net = self.run_case(rtl, *args)
+                        selected = [r for r in rows if r["source"] in ("top.s1", "top.s2")]
+                        self.assertCountEqual([r["source"] for r in selected], ["top.s1", "top.s2"])
+                        self.assertEqual({r["rule"] for r in selected}, {"Ac_cdc03" if join else "Ac_cdc01"})
+                        self.assertFalse(any(flags & 64 for _, _, flags, *_ in net["edges"]))
 
     def test_deep_ram_runtime_reads_distinguish_separate_columns_from_reductions(self):
         for depth in ram_joins.DEPTHS:

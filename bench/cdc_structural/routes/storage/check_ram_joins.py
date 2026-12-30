@@ -47,6 +47,35 @@ def runtime_reads(depth):
             yield kind, alias, body.replace("assign y = mem[0];", statement)
 
 
+def masked_reads(depth):
+    """Vary only the read column or the reachable rows of the same physical RAM."""
+    msb = (depth - 1).bit_length() - 1
+    for descending in (False, True):
+        bounds = f"{depth - 1}:0" if descending else f"0:{depth - 1}"
+        for fixed in (False, True):
+            write = "mem[idx] <= {1'b0, a2};"
+            if fixed:
+                write = "if (sel) mem[1] <= {1'b0, a2}; else mem[idx] <= 0;"
+            for join in (False, True):
+                odd = int(join and fixed)
+                column = int(not join and not fixed)
+                addr = f"{{idx[{msb}:1], 1'b{odd}}}"
+                rtl = f"""module top(input logic a, b, d, e, sel, input logic [{msb}:0] idx,
+           output logic y);
+    logic s1, s2, a1, a2, b1, b2;
+    logic [1:0] mem [{bounds}];
+    always_ff @(posedge a) begin s1 <= d; s2 <= e; end
+    always_ff @(posedge b) begin
+        a1 <= s1; a2 <= a1;
+        b1 <= s2; b2 <= b1;
+        {write}
+        y <= mem[{addr}][{column}] ^ b2;
+    end
+endmodule
+"""
+                yield descending, fixed, join, rtl
+
+
 def mixed(depth):
     """A static write can exercise only its own word, regardless of branch order."""
     rtl = next(crossings(depth))[2].replace("a, b, d, e,", "a, b, d, e, sel,")
@@ -142,9 +171,7 @@ def check_runtime(rtl, depth):
     return "same" if wr["DATA"][column] == a else "other"
 
 
-def check_mixed(rtl, depth, fixed_first):
-    wires, cells, writes, _ = pins(rtl, depth, two_writers=True)
-    assert len(writes) == 2
+def decode_enable(cells, wires):
     mux = {p["Y"][0]: p for c in cells if c["type"] == "$mux" for p in [c["connections"]]}
 
     def enabled(pin, select):
@@ -156,6 +183,13 @@ def check_mixed(rtl, depth, fixed_first):
         branch = "B" if enabled(op["S"][0], select) else "A"
         return enabled(op[branch][0], select)
 
+    return enabled
+
+
+def check_mixed(rtl, depth, fixed_first):
+    wires, cells, writes, _ = pins(rtl, depth, two_writers=True)
+    assert len(writes) == 2
+    enabled = decode_enable(cells, wires)
     columns = []
     for select, name in ((1, "a2"), (0, "b2")):
         wr, = [w for w in writes if all(enabled(pin, select) for pin in w["EN"])]
@@ -168,6 +202,34 @@ def check_mixed(rtl, depth, fixed_first):
         columns.append(wr["DATA"].index(wires[name][0]))
         assert wr["DATA"][1-columns[-1]] == "0"
     return columns[0] == columns[1]
+
+
+def check_masked(rtl, depth, fixed):
+    wires, cells, writes, rd = pins(rtl, depth, two_writers=fixed)
+    assert rd["ADDR"][1:] == wires["idx"][1:] and rd["ADDR"][0] in ("0", "1")
+    ff = {tuple(c["connections"]["Q"]): c["connections"] for c in cells if c["type"] == "$dff"}
+    for src, dst, clock in (("d", "s1", "a"), ("e", "s2", "a"), ("s1", "a1", "b"),
+                            ("a1", "a2", "b"), ("s2", "b1", "b"), ("b1", "b2", "b")):
+        reg = ff[tuple(wires[dst])]
+        assert reg["D"] == wires[src] and reg["CLK"] == wires[clock]
+    y = ff[tuple(wires["y"])]
+    xor, = [c["connections"] for c in cells if c["type"] == "$xor"]
+    assert y["CLK"] == wires["b"] and xor["Y"] == y["D"] and xor["B"] == wires["b2"]
+    column = rd["DATA"].index(xor["A"][0])
+    data, = [w for w in writes if wires["a2"][0] in w["DATA"]]
+    assert data["DATA"] == wires["a2"] + ["0"] and data["CLK"] == wires["b"]
+    if fixed:
+        assert int("".join(reversed(data["ADDR"])), 2) == 1
+        clear, = [w for w in writes if w != data]
+        assert clear["ADDR"] == wires["idx"] and clear["DATA"] == ["0", "0"]
+        enabled = decode_enable(cells, wires)
+        assert clear["CLK"] == wires["b"]
+        for select in (0, 1):
+            assert all(enabled(pin, select) == select for pin in data["EN"])
+            assert all(enabled(pin, select) == 1 - select for pin in clear["EN"])
+        return column == 0 and rd["ADDR"][0] == "1"
+    assert len(writes) == 1 and data["ADDR"] == wires["idx"] and data["EN"] == ["1", "1"]
+    return column == 0
 
 
 def check_reset(rtl, depth, bit=None):
@@ -199,3 +261,7 @@ if __name__ == "__main__":
     for bit in (0, 1):
         assert check_reset(reset(257, 2, bit), 257, bit) == [(bit, bit + 1)]
     print("257 rows, 2 partially reset sources")
+    for depth in (1024, 65536):
+        for _, fixed, join, rtl in masked_reads(depth):
+            assert check_masked(rtl, depth, fixed) == join
+        print(depth, "4 masked joins, 4 disjoint pairs")

@@ -117,19 +117,20 @@ endmodule
 """
 
 
-def windows():
+def windows(*, masked=False):
     shapes = [
         ("{sel,2'b00} +: 4", 4, (0, 4)),
         ("{1'b0,sel,1'b0} +: 4", 4, (0, 2)),
         ("{sel,2'b11} -: 4", 4, (0, 4)),
         ("{sel,2'b10}", 1, (2, 6)),
     ]
-    for depth in (256, 257, 512):
+    for depth in ((512, 1024) if masked else (256, 257, 512)):
+        msb = (depth - 1).bit_length() - 1
+        read = f"mem[{{row[{msb}:1], 1'b0}}]" if masked else "mem[row]"
         for alias in (False, True):
             for index, width, starts in shapes:
-                wire = "wire [7:0] word = mem[row];" if alias else ""
-                value = "word" if alias else "mem[row]"
-                msb = (depth - 1).bit_length() - 1
+                wire = f"wire [7:0] word = {read};" if alias else ""
+                value = "word" if alias else read
                 rtl = f"""module top(input logic a, b, c, s, input logic [{msb}:0] idx, wa,
            input logic [7:0] data, output logic [{width - 1}:0] q);
     logic [7:0] mem [0:{depth - 1}];
@@ -251,7 +252,7 @@ def check_bank(lanes, shared):
         assert mux["B"] == (src["Q"] if shared else src["Q"][dest_bits])
 
 
-def check_window(depth, width, starts, text):
+def check_window(depth, width, starts, text, *, masked=False):
     m = netlist(text)
     n = wires(m)
     assert m["memories"]["mem"]["size"] == depth
@@ -262,7 +263,7 @@ def check_window(depth, width, starts, text):
     wr, = pins(m, "$memwr_v2")
     rd, = pins(m, "$memrd_v2")
     assert wr["CLK"] == n["a"] and wr["DATA"] == n["data"] and wr["EN"] == ["1"] * 8
-    assert rd["ADDR"] == n["row"]
+    assert rd["ADDR"] == (["0", *n["row"][1:]] if masked else n["row"])
     mux, = pins(m, "$shiftx") + pins(m, "$bmux")
     assert mux["Y"] == ff[tuple(n["q"])]["D"] and ff[tuple(n["q"])]["CLK"] == n["b"]
     # Downward selects may have leading padding before the first data bit.
@@ -302,13 +303,14 @@ if __name__ == "__main__":
         check_split(size, column, constant, design)
     for size, column, stage_ff, design in split_joins():
         check_join(size, column, stage_ff, design)
-    for size, _, bits, offsets, design in windows():
-        check_window(size, bits, offsets, design)
+    for mask in (False, True):
+        for size, _, bits, offsets, design in windows(masked=mask):
+            check_window(size, bits, offsets, design, masked=mask)
     for count in (2, 4, 16):
         for shared_source in (False, True):
             check_bank(count, shared_source)
     print("Checked six fixed-address register banks")
-    print("Checked 24 packed selections under a variable RAM read address")
+    print("Checked 24 packed selections under a variable RAM address and 16 under a masked address")
     print("Checked 12 split writer joins with and without a registered read")
     print("Checked 72 split writes with fixed or dynamic reads")
     print("Checked two independent addresses, both dual-port receivers and 257 reset rows")

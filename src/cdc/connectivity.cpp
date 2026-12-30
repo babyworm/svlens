@@ -108,6 +108,17 @@ int64_t widthOf(const slang::ast::Expression& expr) {
     return widthOf(expr.type);
 }
 
+// A uniform RAM can repeat a column slice across all rows or a run of
+// variable address bits. Keep the two powers separate from inner selects.
+struct WordRead {
+    static constexpr uint8_t all = UINT8_MAX;
+    uint8_t shift = 0;
+    uint8_t power = 0;
+
+    explicit operator bool() const { return power != 0; }
+    auto operator<=>(const WordRead&) const = default;
+};
+
 // A signal read or written: a variable, net or port of an instance, or a
 // hierarchical reference to a declaration in another scope, and its bits.
 struct SignalBits {
@@ -121,7 +132,7 @@ struct SignalBits {
     int64_t count = 1;
     bool below = false; // of an inout port: only what its instance and those inside it drive
     bool row_limit = false;
-    bool word_read = false;       // outer RAM rows are independent of any inner selection
+    WordRead word_read;
     std::vector<int64_t> offsets; // only for non-contiguous dimensions such as a[i].rows[j]
     bool operator==(const SignalBits&) const = default;
 
@@ -137,7 +148,7 @@ struct SignalBits {
         auto all = *this;
         all.bits = {0, widthOf(&signal()->getType())};
         all.exact = true;
-        all.word_read = false;
+        all.word_read = {};
         all.stride = 0;
         all.count = 1;
         all.offsets.clear();
@@ -161,6 +172,28 @@ struct SignalBits {
         if (uniform)
             nested.clear();
         offsets = std::move(nested);
+    }
+
+    // Fold even small runs so an inner column select has its own budget.
+    // Enumerate only the other free address bits. For ascending arrays
+    // the highest subscript of each run has the lowest packed offset.
+    void foldAddresses(slang::ConstantRange declared, int64_t width, svlens::IndexMask mask) {
+        const auto variable = ~mask.fixed;
+        WordRead run;
+        for (auto rest = variable; rest;) {
+            const auto low = std::countr_zero(rest);
+            const auto length = std::countr_one(rest >> low);
+            if (length > run.power)
+                run = {uint8_t(low), uint8_t(length)};
+            rest &= ~(((uint64_t{1} << length) - 1) << low);
+        }
+        const auto grouped = ((uint64_t{1} << run.power) - 1) << run.shift;
+        mask.fixed |= grouped;
+        if (!declared.isLittleEndian())
+            mask.value |= grouped;
+        readWindows(declared, width, mask, 1, false);
+        if (exact)
+            word_read = run;
     }
 
     // A read selects a window with one address for all result bits. A
@@ -247,7 +280,7 @@ struct SignalBits {
 
     // Contiguous full rows share one interval. Keep partial fields separate.
     void mergeWholeRows() {
-        if (stride && offsets.empty() && bits.hi - bits.lo == stride) {
+        if (!word_read && stride && offsets.empty() && bits.hi - bits.lo == stride) {
             bits.hi += (count - 1) * stride;
             count = 1;
         }
@@ -342,7 +375,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
             signal->offsets.empty() && signal->bits.hi <= signal->stride &&
             signal->count == uniformReadDepth(signal->signal()) &&
             signal->stride * signal->count == widthOf(&signal->signal()->getType())) {
-            signal->word_read = true;
+            signal->word_read = {0, WordRead::all};
             signal->count = 1;
             signal->stride = 0;
         }
@@ -373,15 +406,18 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
                 !index.type->isSigned() && index.type->getBitWidth() >= std::bit_width(unsigned(range.upper())) &&
                 !svlens::fixedIndexBits(index).fixed) {
                 if (read)
-                    signal->word_read = true;
+                    signal->word_read = {0, WordRead::all};
                 else {
                     signal->count = uniformDepth;
                     signal->stride = width;
                 }
                 signal->bits.hi = width;
             } else if (read && mask.fixed && value.type->isUnpackedArray() && range.fullWidth() > kMaxIndexedRows) {
-                // A sparse address can select few rows in a large memory.
-                signal->readWindows(range, width, mask, 1, false);
+                if (uniformDepth > kMaxIndexedRows && range.fullWidth() == uint64_t(uniformDepth) && !signal->stride &&
+                    signal->bits.lo == 0 && mask.fixed != UINT64_MAX)
+                    signal->foldAddresses(range, width, mask);
+                else
+                    signal->readWindows(range, width, mask, 1, false);
             } else if (!expr.type->isScalar() || mask.fixed) {
                 signal->selectRows(range, width, mask);
             } else {
@@ -1841,13 +1877,13 @@ struct Origin {
     BitRange output;
     bool positional = true;
     bool control = false;
-    bool repeated = false;
     bool inactive = false;
-    bool logic = false, guard = false; // as in Projection
     bool broadcast = false;
+    bool repeated : 1 = false;
+    bool logic : 1 = false, guard : 1 = false; // as in Projection
     enum class Loss : uint8_t { None, SameSource, Mixed };
     Loss loss : 2 = Loss::None;
-    bool word_read : 1 = false;
+    WordRead word_read;
     std::string_view operation;
     LogicPaths::Id path = 0;
     LogicPaths::Id fork = 0;
@@ -2746,9 +2782,8 @@ struct Feed {
 };
 
 auto originKey(const Origin& o) {
-    return std::pair{std::tie(o.ff, o.port, o.inactive, o.control, o.source.lo, o.source.hi, o.output.lo, o.output.hi,
-                              o.positional, o.broadcast),
-                     bool(o.word_read)};
+    return std::tie(o.ff, o.port, o.inactive, o.control, o.source.lo, o.source.hi, o.output.lo, o.output.hi,
+                    o.positional, o.broadcast, o.word_read);
 }
 
 bool originBefore(const Origin& a, const Origin& b) {
@@ -2799,7 +2834,8 @@ void mergeOrigin(Origin& prior, const Origin& origin, LogicPaths* evidence) {
 void packSelectors(Feed& feed) {
     auto& paths = feed.origins;
     auto key = [](const Origin& o) {
-        return std::tuple(o.output.lo, o.output.hi, o.guard, o.logic, o.repeated, o.operation, bool(o.word_read));
+        return std::tuple(o.output.lo, o.output.hi, bool(o.guard), bool(o.logic), bool(o.repeated), o.operation,
+                          o.word_read);
     };
     std::map<decltype(key(paths.front())), uint16_t> heads;
     Feed::SelectorRows rows;
@@ -2860,8 +2896,8 @@ void coalesce(Feed& feed, LogicPaths* evidence, bool pack) {
         // One interval describes that same fanout without sampling away
         // data lanes. Keep holes, distinct expressions and forks separate.
         auto guard = [](const Origin& o) {
-            return std::tie(o.ff, o.port, o.source.lo, o.source.hi, o.control, o.positional, o.broadcast, o.inactive,
-                            o.guard, o.logic, o.repeated, o.operation, o.fork);
+            return std::tuple(o.ff, o.port, o.source.lo, o.source.hi, o.control, o.positional, o.broadcast, o.inactive,
+                              bool(o.guard), bool(o.logic), bool(o.repeated), o.operation, o.fork);
         };
         count = 0;
         size_t first = 0;
@@ -3050,7 +3086,7 @@ void project(Feed& into, const Feed& from, BitRange input, const Projection& via
         // Source lanes carry no further evidence once a mask blocks them.
         if (origin.inactive) {
             origin.source = {};
-            origin.word_read = false;
+            origin.word_read = {};
             origin.positional = origin.broadcast = false;
         }
         if (origin.broadcast) {
@@ -3785,8 +3821,12 @@ private:
         key += std::to_string(signal.bits.hi);
         if (signal.below)
             key += '-';
-        if (signal.word_read)
+        if (signal.word_read) {
             key += '*';
+            key += std::to_string(signal.word_read.shift);
+            key += ':';
+            key += std::to_string(signal.word_read.power);
+        }
         if (pending.prior_value)
             key += '~';
         return key;
@@ -3944,7 +3984,7 @@ private:
         return *frames_;
     }
 
-    void addFlop(Feed& feed, FFNode* ff, BitRange bits, int64_t base, bool wordRead) {
+    void addFlop(Feed& feed, FFNode* ff, BitRange bits, int64_t base, WordRead wordRead) {
         if (!tracing()) {
             if (std::find(feed.flops.begin(), feed.flops.end(), ff) == feed.flops.end())
                 feed.flops.push_back(ff);
@@ -4450,13 +4490,14 @@ BitRoute repeatInputs(BitRoute bits, const Origin& origin) {
     const int depth = uniformReadDepth(origin.ff->variable);
     if (depth <= 1)
         return bits;
-    const int stride = origin.ff->bitSpan() / depth;
+    const int stride = (origin.ff->bitSpan() / depth) << origin.word_read.shift;
+    const int rows = origin.word_read.power == WordRead::all ? depth : 1 << origin.word_read.power;
     if (bits.positional || bits.word_aligned || bits.src_hi - bits.src_lo < stride) {
         bits.source_stride = stride;
         bits.word_aligned |= std::exchange(bits.positional, false);
     }
     bits.broadcast = false;
-    bits.src_hi += stride * (depth - 1);
+    bits.src_hi += stride * (rows - 1);
     return bits;
 }
 

@@ -68,6 +68,13 @@ In the reverse direction, `source: [1,11]` with the same descriptor
 under `source_repeat` and `dest: [0,2]` maps offsets 1, 5, 9 to receiver
 bit 0. The other three offsets map to bit 1.
 
+A fixed address bit can make `source_repeat.stride` a multiple of the
+word width. For instance, a read of the even rows of `mem[0:1023]` with
+8-bit words uses source offsets `[8,8192]`, stride 16 and count 512.
+The first offset represents `mem[1022][0]`. The rightmost row has offset
+zero. Multiple runs can have the same destination pins. Take the union
+of the actual mappings, including `more`, to reconstruct the read.
+
 Check the trace flag separately before inferring completeness.
 
 ```python

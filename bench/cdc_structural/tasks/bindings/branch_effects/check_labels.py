@@ -46,30 +46,31 @@ def testbench():
     return "\n".join(lines + ["    end", "endmodule", ""])
 
 
-def replay(cwd, case, design):
+def replay_differences(cwd, case, design, sources, vectors, binary):
     run(cwd, "iverilog", "-g2012", "-s", "tb", "-o", "sim", design, "tb.sv")
     log = run(cwd, "vvp", "sim")
     (cwd / "sim").unlink()
     (cwd / design).with_suffix(".txt").write_text(log)
     rows = {}
-    differences = 0
+    differences = []
+    binary = frozenset(binary)
     for line in log.splitlines():
         bits, launches, observed = line.split()
         expected = case.expected(*bits)
         if launches != bits or bits in rows:
             raise ValueError(f"{case.name}: wrong stimulus {line}")
         if observed != expected:
-            if design == "top.sv" or bits in BINARY:
+            if design == "top.sv" or bits in binary:
                 raise ValueError(f"{case.name}: {design}: {line}, expected {expected}")
-            differences += 1
+            differences.append(bits)
         rows[bits] = observed
-    if tuple(rows) != VECTORS:
+    if tuple(rows) != vectors:
         raise ValueError(f"{case.name}: incomplete capture")
     for j, dst in enumerate(TARGETS):
         live = {
             source
-            for i, source in enumerate(SOURCES)
-            if any(rows[v][j] != rows[v[:i] + "1" + v[i + 1 :]][j] for v in BINARY if v[i] == "0")
+            for i, source in enumerate(sources)
+            if any(rows[v][j] != rows[v[:i] + "1" + v[i + 1 :]][j] for v in binary if v[i] == "0")
         }
         required = {source for source, role in case.pin_roles[dst].items() if role != "absent"}
         if live != required:
@@ -77,7 +78,11 @@ def replay(cwd, case, design):
     return differences
 
 
-def check_pins(cwd, case, frontend):
+def replay(cwd, case, design):
+    return len(replay_differences(cwd, case, design, SOURCES, VECTORS, BINARY))
+
+
+def register_pins(cwd, case, frontend, sources):
     mod = json.loads((cwd / (frontend + ".json")).read_text())["modules"]["top"]
     wires = {name: info["bits"][0] for name, info in mod["ports"].items()}
     drivers = {
@@ -99,12 +104,18 @@ def check_pins(cwd, case, frontend):
             raise ValueError(f"{case.name}: unexpected FF or clock at {signal}")
         return conn["D"][lane]
 
-    for source in SOURCES:
+    for source in sources:
         if d_pin(source, case.clock(source)) != wires[source + "_i"]:
             raise ValueError(f"{case.name}: wrong launch pin at {source}")
-    launches = {wires[k]: k for k in SOURCES}
+    launches = {wires[k]: k for k in sources}
+    captures = {dst: d_pin(dst, "dst_clk") for dst in TARGETS}
+    return drivers, launches, captures
+
+
+def check_pins(cwd, case, frontend):
+    drivers, launches, captures = register_pins(cwd, case, frontend, SOURCES)
     for dst, pins in case.pin_roles.items():
-        todo = [(d_pin(dst, "dst_clk"), "data")]
+        todo = [(captures[dst], "data")]
         seen, live = set(), set()
         while todo:
             wire, role = todo.pop()
@@ -129,7 +140,7 @@ def check_pins(cwd, case, frontend):
             raise ValueError(f"{case.name}: {frontend} {dst}: {live} != {expected}")
 
 
-def synthesize(cwd, case, frontend):
+def synthesize(cwd, case, frontend, *, sources=SOURCES, binary=BINARY, lower=(), pins=check_pins):
     read = "read_slang --top top" if frontend == "slang" else "read_verilog -sv"
     script = [
         f"{read} top.sv",
@@ -137,11 +148,12 @@ def synthesize(cwd, case, frontend):
         "proc",
         "check -assert",
         f"write_json {frontend}.json",
+        *lower,
         f"write_verilog -noattr {frontend}_proc.sv",
     ]
     # Pin clocks independently. SAT advances every FF by one abstract step.
-    for bits in BINARY:
-        initial = " ".join(f"-set-init {s} {v}" for s, v in zip(SOURCES, bits))
+    for bits in binary:
+        initial = " ".join(f"-set-init {s} {v}" for s, v in zip(sources, bits))
         proof = " ".join(f"-prove {s} {v}" for s, v in zip(TARGETS, case.expected(*bits)))
         script.append(f"sat -seq 2 {initial} -prove-skip 1 {proof} -verify")
     script.extend(["synth -top top", "check -assert", f"write_verilog -noattr {frontend}_synth.sv"])
@@ -149,9 +161,9 @@ def synthesize(cwd, case, frontend):
     plugin = ["-m", "slang"] if frontend == "slang" else []
     log = run(cwd, "yosys", "-Q", "-T", *plugin, frontend + ".ys")
     (cwd / (frontend + ".log")).write_text(log)
-    if log.count("SAT proof finished - no model found: SUCCESS!") != len(BINARY):
+    if log.count("SAT proof finished - no model found: SUCCESS!") != len(binary):
         raise ValueError(f"{case.name}: incomplete SAT proofs ({frontend})")
-    check_pins(cwd, case, frontend)
+    return pins(cwd, case, frontend)
 
 
 def verify(out, suite=None, labels=LABELS):

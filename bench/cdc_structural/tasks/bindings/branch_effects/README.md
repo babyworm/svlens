@@ -195,3 +195,72 @@ Icarus checks 3,648 four-state RTL captures. Each Yosys frontend checks
 the register pins, proves 456 binary captures with SAT and replays both
 netlists. The pin walk follows the observed output lane through vector
 muxes. RTL and netlist differences on X or Z are counted separately.
+
+## Indexed writes to a local variable
+
+The [30 indexed cases](dynamic_index.py) give the two payloads `p`
+and `d`, the branch selector `t`, the initial bit `u` and each address
+bit `a0` through `a2` separate launch FFs. Only the address bits in use
+are declared. The address is unsigned and `a0` is the least significant
+bit. The local vector starts filled with `u`. The function updates a
+fixed bit with `p` when `t` is one. Otherwise it writes `d` at the index.
+The selected bit goes to `q`. The second receiver `snapshot` always
+samples `u`.
+
+The 12 main designs cross `inside`, `after`, `inner` and `temporary`
+with one-, two- and three-bit addresses. In the controls, a fixed write
+can miss the observed bit and a narrow address can never reach it.
+An out-of-range address or an address containing X/Z leaves the prior
+value intact at RTL. A procedural `if` selects its else arm on X/Z.
+The initial bit reaches `q` in 26 designs. In two `pre` controls it is
+cleared before the conditional. In two `post` controls a final write
+of `p` supersedes both branches.
+
+Both receivers use `dst_clk`. All launches use `src_clk` except in
+`dst`, where the two payloads and selector use `dst_clk`, and in
+`addr_dst`, where the address FFs use `dst_clk`. The [358 labels](dynamic_index_labels.csv)
+cover 173 raw crossings and 185 negatives. The graph has 104 data
+paths, 77 control paths and 177 absent pairs.
+
+```sh
+python3 -B check_dynamic_index.py --save out
+cd out/inner_src_w3_n4_f3_r3_u
+iverilog -g2012 -s tb -o sim top.sv tb_binary.sv
+vvp sim > rtl.txt
+yosys -m slang slang.ys
+yosys native.ys
+```
+
+The checker replays all 193,536 four-state RTL captures in Icarus,
+including 119,424 attempts with an unknown index. Each Yosys
+frontend checks clock and data pins, proves all 2,144 binary launch
+states with SAT, and replays both netlists. This includes 80 attempts
+to write out of range. The testbench applies a source edge and two
+destination edges to settle same-clock launches. Each SAT proof
+advances all FFs once from the specified launch state.
+
+The checker uses the unmodified `proc` netlist for pin roles and
+lowers `$bwmux` for simulation. The selector of a bitwise mux or the
+shift amount is a control. In four designs a one-bit address can
+select only bit 0 or 1. A structural walk can still reach a higher
+bit through a four-bit decoder or shifter. The checker reports these
+extra pins in `proc_only`. The labels require binary influence, checked
+by flipping each input on RTL and both netlists. Netlist X/Z differences
+are counted separately.
+
+### Optional simulator comparison
+
+From the same saved case run the following commands.
+
+```sh
+verilator --binary --timing --top-module tb -Wno-fatal top.sv tb_binary.sv
+./obj_dir/Vtb | grep -E '^[01]{7} ' > verilator.txt
+diff -u rtl.txt verilator.txt
+```
+
+Verilator 5.055 (`5e643a06f`) warned about index truncation and differed
+on four of 128 binary states in this case. At `p,d,t,u,a2,a1,a0 = 0001111`
+it sampled zero into `q`. The three-bit index is 7 and the vector ends
+at 3. Icarus 14.0 (`eb2f75a2a`) and both Yosys 0.72+34 (`f91aacab1`)
+frontends retain the previous one. This version-specific observation
+is outside the label checks.

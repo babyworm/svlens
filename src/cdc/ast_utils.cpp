@@ -2114,6 +2114,97 @@ const slang::ast::Statement* singleArm(const slang::ast::Statement* arm, TaskExp
     return nullptr;
 }
 
+bool pureTaskExpression(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    bool safe = true;
+    expr.visit(makeVisitor([&](auto&, const AssignmentExpression&) { safe = false; },
+                           [&](auto&, const CallExpression&) { safe = false; },
+                           [&](auto& v, const UnaryExpression& op) {
+                               safe &= !OpInfo::isLValue(op.op);
+                               v.visitDefault(op);
+                           }));
+    return safe;
+}
+
+slang::ast::Expression* taskSlice(slang::ast::Compilation& nodes, const slang::ast::SubroutineSymbol& sub,
+                                  const slang::ast::NamedValueExpression& base, slang::ast::EvalContext& eval,
+                                  int64_t lo, int64_t hi) {
+    using namespace slang::ast;
+    auto& name = const_cast<NamedValueExpression&>(base);
+    const int64_t width = base.type->getBitWidth();
+    if (!lo && hi == width)
+        return &name;
+    const ASTContext context(sub, LookupLocation::max);
+    auto& piece = Expression::buildPackedSelectTree(nodes, name, {int32_t(hi - 1), int32_t(lo)}, context);
+    // Cache the synthetic constant indices for subsequent task binding.
+    if (piece.bad() || constantBitSpan(piece, &eval) != BitSpan{lo, hi - lo, width} || !packedTaskBase(piece))
+        return nullptr;
+    return &piece;
+}
+
+// Lower a dynamic packed-bit store into a guarded update of the
+// addressable lanes only. The index is an original RTL index, while
+// slice assembly below uses offsets from the right bound.
+const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compilation& nodes,
+                                                             const slang::ast::SubroutineSymbol& sub,
+                                                             const slang::ast::AssignmentExpression* write,
+                                                             TaskExpansion& expansion) {
+    using namespace slang::ast;
+    if (!write || sub.subroutineKind != SubroutineKind::Function)
+        return write;
+    const auto* bit = write->left().as_if<ElementSelectExpression>();
+    if (!bit || bit->selector().getConstant())
+        return write;
+    const auto* base = bit->value().as_if<NamedValueExpression>();
+    auto& index = const_cast<Expression&>(bit->selector());
+    if (!base || !declaredIn(base->symbol, sub) || base->symbol.kind != SymbolKind::Variable ||
+        !base->type->isSimpleBitVector() || !base->type->hasFixedRange() || bit->type->getBitWidth() != 1 ||
+        !index.type->isIntegral() || !pureTaskExpression(index) || !pureTaskExpression(write->right()))
+        return nullptr;
+    const auto width = index.type->getBitWidth();
+    const bool sign = index.type->isSigned();
+    if (width == 0 || width > 64)
+        return nullptr;
+    const auto range = base->type->getFixedRange();
+    const auto limit = int64_t{1} << std::min<unsigned>(32, width - unsigned(sign));
+    const auto lower = std::max<int64_t>(range.lower(), sign ? -limit : 0);
+    const auto upper = std::min<int64_t>(range.upper(), limit - 1);
+    if (lower > upper)
+        return nullptr;
+    // The binder charges the full expression cost, including substituted
+    // arguments. Avoid building a tree that cannot fit even before binding.
+    if (uint64_t(upper - lower + 1) > expansion.expressions / 5)
+        return expansion.stop("expressions", taskBudget().expressions, index.sourceRange.start());
+
+    const auto lo = range.translateIndex(int32_t(range.isLittleEndian() ? lower : upper));
+    const auto hi = lo + (upper - lower + 1);
+    const auto span = write->sourceRange;
+    EvalContext eval(sub, EvalFlags::CacheResults);
+    auto* lhs = taskSlice(nodes, sub, *base, eval, lo, hi);
+    if (!lhs)
+        return nullptr;
+    std::vector<Expression*> bits;
+    for (auto i = hi; i > lo; --i) {
+        auto* old = taskSlice(nodes, sub, *base, eval, i - 1, i);
+        if (!old)
+            return nullptr;
+        const auto lane = range.isLittleEndian() ? range.right + (i - 1) : range.right - (i - 1);
+        auto* key =
+            nodes.emplace<IntegerLiteral>(nodes, *index.type, slang::SVInt(width, uint64_t(lane), sign), false, span);
+        // An X or Z address leaves the previous bit intact.
+        auto* selected = nodes.emplace<BinaryExpression>(BinaryOperator::CaseEquality, nodes.getBitType(), index, *key,
+                                                         index.sourceRange, span);
+        const ConditionalExpression::Condition guard{selected};
+        bits.push_back(nodes.emplace<ConditionalExpression>(
+            *bit->type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}), span.start(),
+            const_cast<Expression&>(write->right()), *old, span, false, false));
+    }
+    Expression* value = bits.front();
+    if (bits.size() > 1)
+        value = nodes.emplace<ConcatenationExpression>(*lhs->type, nodes.copyFrom<Expression*>(bits), span);
+    return nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs->type, *lhs, *value, nullptr, span);
+}
+
 // Two overlapping writes form one continuous field. Each branch
 // preserves only its own uncovered ends. Bits outside the union are
 // independent of the branch and stay in the caller's slice overlay.
@@ -2121,18 +2212,8 @@ bool joinOverlappingWrites(slang::ast::Compilation& nodes, const slang::ast::Sub
                            const slang::ast::NamedValueExpression& base, const slang::ast::AssignmentExpression*& yes,
                            BitSpan a, const slang::ast::AssignmentExpression*& no, BitSpan b) {
     using namespace slang::ast;
-    const ASTContext context(sub, LookupLocation::max);
     EvalContext eval(sub, EvalFlags::CacheResults);
-    auto select = [&](int64_t lo, int64_t hi) -> Expression* {
-        auto& name = const_cast<NamedValueExpression&>(base);
-        if (!lo && hi == a.total)
-            return &name;
-        auto& piece = Expression::buildPackedSelectTree(nodes, name, {int32_t(hi - 1), int32_t(lo)}, context);
-        // Cache the synthetic constant indices for subsequent task binding.
-        if (piece.bad() || constantBitSpan(piece, &eval) != BitSpan{lo, hi - lo, a.total} || !packedTaskBase(piece))
-            return nullptr;
-        return &piece;
-    };
+    auto select = [&](int64_t lo, int64_t hi) { return taskSlice(nodes, sub, base, eval, lo, hi); };
     const auto lo = std::min(a.lsb, b.lsb);
     const auto hi = std::max(a.lsb + a.width, b.lsb + b.width);
     auto* field = select(lo, hi);
@@ -2197,7 +2278,7 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
             return nullptr;
         const auto* ret = arm->as_if<ReturnStatement>();
         if (!ret)
-            return blockingWrite(*arm);
+            return indexedFunctionWrite(nodes, sub, blockingWrite(*arm), expansion);
         // A terminal return has the same value as a final assignment to
         // the function result. Earlier returns can skip later effects.
         if (!terminal || !ret->expr || !sub.returnValVar || !sub.returnValVar->getType().isEquivalent(*ret->expr->type))
@@ -2292,23 +2373,13 @@ bool walkFunctionLoop(const slang::ast::ForLoopStatement& loop, TaskExpansion& e
     if (!init || index->lifetime != VariableLifetime::Automatic || !index->getType().isSimpleBitVector() ||
         !loop.initializers.empty() || !loop.stopExpr || loop.steps.size() != 1)
         return expansion.loopFailure("loop_header", loop.sourceRange.start());
-    auto pure = [](const Expression& expr) {
-        bool safe = true;
-        expr.visit(makeVisitor([&](auto&, const AssignmentExpression&) { safe = false; },
-                               [&](auto&, const CallExpression&) { safe = false; },
-                               [&](auto& v, const UnaryExpression& op) {
-                                   safe &= !OpInfo::isLValue(op.op);
-                                   v.visitDefault(op);
-                               }));
-        return safe;
-    };
     const auto& step = *loop.steps.front();
     if (const auto* op = step.as_if<UnaryExpression>()) {
         if (!OpInfo::isLValue(op->op) || namedSignal(op->operand()) != index)
             return expansion.loopFailure("loop_step", step.sourceRange.start());
     } else if (const auto* set = step.as_if<AssignmentExpression>();
                !set || set->isNonBlocking() || set->timingControl || namedSignal(set->left()) != index ||
-               !pure(set->right()))
+               !pureTaskExpression(set->right()))
         return expansion.loopFailure("loop_step", step.sourceRange.start());
 
     size_t remaining = expansion.remaining;
@@ -2316,11 +2387,11 @@ bool walkFunctionLoop(const slang::ast::ForLoopStatement& loop, TaskExpansion& e
     const auto* write = body ? blockingWrite(*body) : nullptr;
     const auto* target = write ? namedSignal(write->left()) : nullptr;
     if (!target || target == index || target->kind != SymbolKind::Variable || instanceSignal(*target) ||
-        !pure(write->right()))
+        !pureTaskExpression(write->right()))
         return expansion.loopFailure("loop_body", loop.body.sourceRange.start());
-    if (!pure(*init))
+    if (!pureTaskExpression(*init))
         return expansion.loopFailure("loop_initial", init->sourceRange.start());
-    if (!pure(*loop.stopExpr))
+    if (!pureTaskExpression(*loop.stopExpr))
         return expansion.loopFailure("loop_condition", loop.stopExpr->sourceRange.start());
     // Charge the declaration and the loop once, and each execution of the
     // body including any sequential wrappers removed by singleArm.
@@ -2806,6 +2877,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                                                           allowWrites, &second)
                                             : &stmt;
                 const auto* write = update ? blockingWrite(*update) : nullptr;
+                if (!choice)
+                    write = indexedFunctionWrite(nodes, *callee, write, expansion);
                 if (!write)
                     return false;
                 const auto* part = packedTaskBase(write->left());

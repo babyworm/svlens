@@ -23,7 +23,11 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
 )
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import undriven
 from bench.cdc_structural.tasks.bindings.branch_effects import designs as branch_effects
-from bench.cdc_structural.tasks.bindings.branch_effects import overlap, split
+from bench.cdc_structural.tasks.bindings.branch_effects import (
+    dynamic_index,
+    overlap,
+    split,
+)
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -441,6 +445,9 @@ class BoundedTasks(unittest.TestCase):
             return case.rtl.replace(case.update, statement)
 
         self.check_branch_effects(branch_effects.SITES, overlap.cases, as_case)
+
+    def test_indexed_function_locals_keep_the_live_payload_address_and_prior_value(self):
+        self.check_branch_effects(dynamic_index.SITES, dynamic_index.cases)
 
     def test_dynamic_function_slices_do_not_merge_as_a_fixed_write(self):
         case = branch_effects.Sample("direct", "inner", "src", (1, 0, 1, 1))

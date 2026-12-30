@@ -81,8 +81,9 @@ not add their totals. The nine original in-budget families have 266 alert labels
 and 388 graph labels. Long calls in the original task suite add eight
 labels to each. Bounded tasks add 66 alert and 73 graph labels. Ordered
 task writes add 52 labels to each view. Function branches add 16 pairs
-and complementary guards add 10 to each view. Count active pairs in pressure
-cases as misses when only a coverage notice is available.
+and complementary guards add 10 to each view. Control flow adds 192
+pairs to each view. Count active pairs in pressure cases as misses when
+only a coverage notice is available.
 
 * `alerts` follows the same policy as `datasets`. `observed` is a row
   histogram by rule, category and severity. Duplicate rows still score
@@ -128,6 +129,7 @@ python3 -B "$d/tasks/priority/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/branches/check_labels.py" --sat
+python3 -B "$d/tasks/bindings/flow/check_flow.py" --native
 python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/effects/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/predecessors/check_labels.py" --sat
@@ -173,6 +175,10 @@ python3 -B "$d/tasks/bindings/references/check_labels.py" --sat
   conditional functions, call arguments and two complementary writes to a
   local. All three netlist stages agree on the 25 active pairs and one
   absent pair. Four incomplete writes stay outside this score.
+* [Automatic control flow](../tasks/bindings/flow/README.md) checks
+  64 calls in asynchronous and local-clock configurations. The 64
+  alert positives and 128 negatives include a permanently unused
+  argument. The graph has 128 active and 64 absent pairs.
 * [Ordered function effects](../tasks/bindings/effects/README.md) add
   34 active and 30 absent pairs across 16 circuits. Score only the two
   launch FFs against the two receivers. Seven contrasts and two calls

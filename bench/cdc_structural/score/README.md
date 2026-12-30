@@ -138,6 +138,10 @@ absent pairs that detect spurious cross-word dependencies. [Copying back
 task results](../tasks/bindings/branch_effects/words/copyout/README.md)
 adds 54 pairs for output and inout arguments. Four additional controls
 cover initialization history and repeated arguments outside this count.
+[Direct writes with output arguments](../tasks/bindings/branch_effects/words/mixed/README.md)
+add 84 pairs, including 52 absent pairs. They separate an assignment
+visible during the call from a formal that overwrites the actual at
+return. Keep both duplicate-output controls outside the scores.
 Count active pairs in pressure cases as misses when only a coverage
 notice is available.
 

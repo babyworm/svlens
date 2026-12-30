@@ -33,6 +33,7 @@ from tasks.bindings.branch_effects.correlated import designs as correlated
 from tasks.bindings.branch_effects.shared_updates import designs as shared_updates
 from tasks.bindings.branch_effects.words import designs as words
 from tasks.bindings.branch_effects.words.copyout import designs as copyout
+from tasks.bindings.branch_effects.words.mixed import designs as mixed
 from tasks.bindings.branches.check_labels import cases as binding_branches
 from tasks.bindings.check_labels import cases as bindings
 from tasks.bindings.effects.check_labels import cases as binding_effects
@@ -165,7 +166,8 @@ def cases():
                           ("branch_effects_shared_updates", shared_updates.cases()),
                           ("branch_effects_correlated", correlated.cases()),
                           ("branch_effects_words", words.cases()),
-                          ("branch_effects_copyout", copyout.cases())):
+                          ("branch_effects_copyout", copyout.cases()),
+                          ("branch_effects_mixed", mixed.cases())):
         for sample in samples:
             alerts = [(s, d, rule) for _, s, d, _, _, _, rule in sample.labels]
             graph = [(s, d, role) for _, s, d, _, _, role, _ in sample.labels]

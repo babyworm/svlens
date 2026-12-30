@@ -1,0 +1,23 @@
+event,domain,asic_off,ack_pulse
+por_aon,AON,38,38
+por_io,IO,2,2
+por_div,IO,8,8
+por_usb,USB,2,2
+ack_on,IO,,9
+ack_off,IO,,21
+stage1_on,IO,,12
+stage1_off,IO,,22
+step_on,IO,,16
+step_off,IO,,24
+div_rise,IO,4 8 12 16 20 24 28 32,4 8 12 16 18 20 22 24 28 32
+div_fall,IO,6 10 14 18 22 26 30,6 10 14 17 19 21 23 26 30
+sys_en,IO,16,16
+sys_sw,IO,16,16
+sys_root,IO,20 24 28 32,18 20 22 24 28 32
+sys_rise,IO,20 24 28 32,18 20 22 24 28 32
+sys_fall,IO,22 26 30,19 21 23 26 30
+usb_en,USB,4,4
+usb_sw,USB,4,4
+usb_root,USB,5 6 7 8 9 10 11 12 13 14 15 16,5 6 7 8 9 10 11 12 13 14 15 16
+usb_rise,USB,5 6 7 8 9 10 11 12 13 14 15 16,5 6 7 8 9 10 11 12 13 14 15 16
+usb_fall,USB,5 6 7 8 9 10 11 12 13 14 15 16,5 6 7 8 9 10 11 12 13 14 15 16

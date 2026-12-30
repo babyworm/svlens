@@ -6,6 +6,8 @@ queues](cdc_audit/README.md), [conditional holds after reset](cdc_audit/top-earl
 [Flash RMA completion and both LC synchronizer stages](hold_flash_completion/README.md),
 [USB data-hold through power-on reset](hold_usb_clocks/README.md),
 [USB clock-valid and ASIC timing profiles](hold_usb_ast/README.md),
+[USB clock roots, POR and divider feedback](hold_usb_roots/README.md),
+[USB parent event replay](hold_usb_divider/README.md),
 [CPU dump capture exclusion under cold boot assumptions](hold_cpu_controls/README.md),
 [Arbiter and FIFO controls at the Q/D pins](arbiter_control/README.md),
 [Ibex instruction cache writes through both SECDED encoders](icache_write/README.md),

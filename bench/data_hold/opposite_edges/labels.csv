@@ -1,0 +1,5 @@
+case,before_p,p,opposite,source,c,follow,take,dirty,late,changed
+selector,0000,0000,0100,1100,1110,1111,1,1,1,1
+reverse,0000,0000,0100,1100,1110,1111,1,1,1,1
+source_high,100?,1000,1100,1100,1110,1111,1,0,0,1
+direct_half,1000,1100,1110,1110,1110,1110,0,0,0,0

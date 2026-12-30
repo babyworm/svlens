@@ -217,6 +217,44 @@ class BoundedTasks(unittest.TestCase):
     def test_final_inputs_differ_from_a_snapshot_before_a_choice(self):
         self.check_final_inputs(1)
 
+    def test_final_inputs_include_only_live_written_bits(self):
+        self.check_final_inputs(2)
+
+    def test_final_inputs_respect_overlaps_controls_and_queued_updates(self):
+        rtl = final_values.Sample("union_one").rtl
+        for body, expected in (
+            ("if (v) q[0]=p;", ("puv", "t")),
+            ("if (v) q[0]=p; else q[0]=t;", ("ptv", "t")),
+            ("q[0]=q[0]^p;", ("pu", "t")),
+            ("q[0]=q[1];", ("t", "t")),
+            ("q[0]=p; q[1]=q[0];", ("p", "p")),
+            ("q[0]=p; q[0]=v;", ("v", "t")),
+            ("q[0]<=p;", ("p", "t")),
+            ("q[0]<=p; q[0]=v;", ("p", "t")),
+            ("q[0]=p; q[0]<=v;", ("v", "t")),
+            ("q[0]=p; q[1]=q[0]^v;", ("p", "pv")),
+        ):
+            with self.subTest(body=body):
+                text = rtl.replace("q[0] = p;", body)
+                self.assertNotEqual(text, rtl)
+                _, net = analyze(BIN, text, ("--network-json",), graph=True)
+                lanes = {(dst, bit): set() for dst in ("top.q", "top.snapshot") for bit in range(2)}
+                for (src, dst), paths in observe(net).items():
+                    for path in paths:
+                        self.assertTrue(path["lanes"])
+                        for lane in path["lanes"]:
+                            for bit in range(*lane["dest"]):
+                                lanes[dst, bit].add(src[4:])
+                for i in range(2):
+                    self.assertEqual(lanes["top.q", i], set(expected[i]))
+                    self.assertEqual(lanes["top.snapshot", i], set("ut"[i]))
+
+    def test_final_inputs_cannot_drop_a_lane_for_a_dynamic_write(self):
+        text = final_values.Sample("union_one").rtl.replace("q[0] = p;", "q[v] = p;")
+        _, net = analyze(BIN, text, ("--network-json",), graph=True)
+        self.assertEqual({src for src, dst in observe(net) if dst == "top.q"},
+                         {"top.p", "top.t", "top.u", "top.v"})
+
     def test_final_inputs_discard_a_seed_only_on_every_branch(self):
         rtl = final_values.Sample("ifelse").rtl
         for body, kept in (

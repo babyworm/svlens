@@ -5791,30 +5791,42 @@ static void markPrimitiveSources(const slang::ast::PrimitiveInstanceSymbol& inst
             markPinSources(*pin, output_map);
 }
 
-// Nonblocking writes only compete at the capture edge. Later conditional
-// writes can be skipped, and a blocking read must still see the old Q.
-std::vector<BitRange> replacedColumns(const AssignInfo& write, const FFNode& ff, std::span<const AssignInfo> later) {
+// A later blocking write replaces the earlier D lanes but not a value
+// already read from them. A queued NBA wins over every blocking write.
+std::vector<BitRange> replacedColumns(const AssignInfo& write, const FFNode& ff, std::span<const AssignInfo> block,
+                                      bool forwarded) {
     auto direct = [](const AssignInfo& w) {
-        return w.assignment && w.assignment->isNonBlocking() && !w.assignment->isLValueArg() &&
-               !w.assignment->isCompound() && !w.assignment->timingControl && !w.in_loop &&
-               w.target == &w.assignment->left();
+        return w.assignment && !w.assignment->isLValueArg() && !w.assignment->isCompound() &&
+               !w.assignment->timingControl && !w.in_loop;
     };
-    if (later.empty() || later.size() > kMaxIndexedRows || !direct(write))
+    if (!direct(write) || write.target != &write.assignment->left())
+        return {};
+    const bool queued = write.assignment->isNonBlocking();
+    if (queued)
+        block = block.subspan(&write - block.data() + 1);
+    else if (!forwarded || ff.overlaps || !ff.parts.empty())
+        return {};
+    if (block.empty() || block.size() > kMaxIndexedRows)
         return {};
     const auto* symbol = writtenVariable(*write.target);
     // Only apply variable offsets to a whole packed register. Split
     // writers may number both D ranges starting at local bit zero.
     if (!symbol || symbol != ff.variable || !symbol->getType().isIntegral() ||
-        widthOf(&symbol->getType()) != ff.bitSpan())
+        widthOf(&symbol->getType()) != ff.bitSpan() || (!queued && !symbol->getType().isSimpleBitVector()))
         return {};
     std::vector<BitRange> columns;
-    for (const auto& next : later) {
-        if (!direct(next) || !next.guards.empty() || !next.path.empty() || !next.jumps.empty() ||
+    std::map<std::pair<int64_t, int64_t>, WrittenArms> covered;
+    for (const auto& next : block) {
+        if (!direct(next) || next.statement == write.statement || next.body_guards || !next.jumps.empty() ||
+            (!next.assignment->isNonBlocking() && (queued || &next < &write)) ||
             writtenVariable(*next.target) != symbol)
             continue;
         const auto fixed = signalBits(*next.target);
-        if (fixed && fixed->symbol == symbol && !fixed->uncertainSelection())
-            columns.push_back(fixed->bits);
+        if (!fixed || fixed->symbol != symbol || fixed->uncertainSelection())
+            continue;
+        const auto bits = fixed->bits;
+        if (next.path.empty() ? next.guards.empty() : covered[{bits.lo, bits.hi}].add(next, {}))
+            columns.push_back(bits);
     }
     return merged(std::move(columns));
 }
@@ -5851,9 +5863,8 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
     const SliceWriters writers(scope, assignments);
     std::unordered_map<FFNode*, std::unordered_map<FFNode*, size_t>> incoming;
     KnownRoutes known;
-    auto connect = [&](const AssignInfo& assign, FFNode* dest, const LocalValues& localValues, WordControls* columns) {
-        const auto later = std::span(assignments).subspan(&assign - assignments.data() + 1);
-        const auto replaced = replacedColumns(assign, *dest, later);
+    auto connect = [&](const AssignInfo& assign, FFNode* dest, const LocalValues& localValues, WordControls* columns,
+                       const std::vector<BitRange>& replaced) {
         if (!replaced.empty()) {
             if (const auto place = signalBits(*assign.target); place && place->symbol == dest->variable) {
                 const auto end = place->bits.hi + place->rowOffset(place->count - 1);
@@ -5962,8 +5973,11 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
             if (gap && g_extended)
                 g_extended->incomplete[dest->hier_path].merge(gap);
         }
+        const auto replaced = replacedColumns(assign, *dest, assignments, !stored.full());
         if (passes.empty()) {
-            connect(assign, dest, localValues, nullptr);
+            connect(assign, dest, localValues, nullptr, replaced);
+            if (!replaced.empty() && !assign.assignment->isNonBlocking())
+                hidden.push_back({&assign, dest, std::move(localValues)});
             continue;
         }
         // Storage and the FF identity belong to the assignment. Its data
@@ -5971,14 +5985,14 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         WordControls columns;
         for (const auto& pass : passes) {
             const FixedIndices fixed(pass);
-            connect(assign, dest, localValues, &columns);
+            connect(assign, dest, localValues, &columns, replaced);
         }
         columns.emit(edges, known);
     }
     // If local forwarding ran out of work, keep the conservative inputs.
     if (stored.full())
         for (const auto& prior : hidden)
-            connect(*prior.write, prior.dest, prior.inputs, nullptr);
+            connect(*prior.write, prior.dest, prior.inputs, nullptr, {});
 }
 
 static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,

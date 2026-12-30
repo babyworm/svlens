@@ -4078,6 +4078,42 @@ private:
         return *frames_;
     }
 
+    // A single selected bit can belong to fewer rows than the read
+    // addresses suggest. Require one compatible write and a single
+    // regular projection. Other cases keep the conservative pin range.
+    static std::optional<Origin> writerColumn(FFNode* ff, BitRange bits, const SignalBits& read, int64_t stride,
+                                              const std::vector<MemoryAccess>& writes) {
+        const uint64_t freeBits = ~read.row_mask;
+        const bool folded = read.word_read && bits.hi == bits.lo + 1 && bits == read.bits &&
+                            std::popcount(freeBits) == read.word_read.power;
+        const bool widened = !read.exact && read.column_hi == read.column_lo + 1 && bits == BitRange{0, ff->bitSpan()};
+        if ((!folded && !widened) || ff->storage_depth <= kMaxIndexedRows || ff->bitSpan() % ff->storage_depth ||
+            ff->bitSpan() / ff->storage_depth != stride)
+            return std::nullopt;
+        const int64_t column = folded ? bits.lo % stride : read.column_lo;
+        const MemoryAccess* match = nullptr;
+        for (const auto& write : writes) {
+            if (((read.row_value ^ write.rows.value) & read.row_mask & write.rows.fixed) || column < write.columns.lo ||
+                column >= write.columns.hi)
+                continue;
+            if (match)
+                return std::nullopt;
+            match = &write;
+        }
+        if (!match || (folded && !(freeBits & match->rows.fixed)))
+            return std::nullopt;
+        const svlens::IndexMask rows{~freeBits | match->rows.fixed, read.row_value | match->rows.value};
+        SignalBits pins;
+        pins.bits = {0, ff->bitSpan()};
+        pins.foldAddresses(ff->variable->getType().getFixedRange(), stride, rows);
+        if (!pins.exact || pins.count != 1)
+            return std::nullopt;
+        const auto lo = pins.bits.lo + column;
+        Origin origin{ff, nullptr, {lo, lo + 1}, bits, folded};
+        origin.word_read = pins.word_read;
+        return origin;
+    }
+
     void addFlop(Feed& feed, FFNode* ff, BitRange bits, int64_t base, const SignalBits& read) {
         if (!tracing()) {
             if (std::find(feed.flops.begin(), feed.flops.end(), ff) == feed.flops.end())
@@ -4100,6 +4136,12 @@ private:
         // write. A narrower projection can also discard just the dead
         // columns while preserving active uses of this FF elsewhere.
         const auto stride = widthOf(ff->variable->getType().getArrayElementType());
+        if (!base && read.row_mask) {
+            if (auto origin = writerColumn(ff, bits, read, stride, found->second)) {
+                feed.origins.push_back(*origin);
+                return;
+            }
+        }
         const bool single = bits.lo / stride == (bits.hi - 1) / stride;
         const auto row = bits.lo / stride * stride;
         const BitRange wanted = read.column_hi ? BitRange{read.column_lo, read.column_hi} : BitRange{0, stride};
@@ -4598,7 +4640,11 @@ BitRoute repeatColumns(BitRoute bits, int stride, int count) {
 BitRoute repeatInputs(BitRoute bits, const Origin& origin) {
     if (!origin.word_read)
         return bits;
-    const int depth = uniformReadDepth(origin.ff->variable);
+    // One full-span writer can retain its own row coordinates even
+    // when another port names just one row of the same variable.
+    int depth = uniformReadDepth(origin.ff->variable);
+    if (!depth)
+        depth = origin.ff->storage_depth;
     if (depth <= 1)
         return bits;
     const int stride = (origin.ff->bitSpan() / depth) << origin.word_read.shift;

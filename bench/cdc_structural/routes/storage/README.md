@@ -255,3 +255,12 @@ captures, 120 take data from clock A and require Ac_cdc01. The other
 120 take data only from clock B. The checker compares all incoming FF
 clocks and alarms. These are structural reachability labels. A variable
 read can also select an unwritten row, whose value is unspecified.
+
+Also compare all 37,032 reachable Q pins to the capture D pins in these
+48 designs. A fixed partial writer with its own two-bit FF uses local bit
+1. Writers covering the full array use the declared row order and the
+selected packed column. One compatible write can narrow a regular read
+to a smaller row group. A separate test uses either or both halves of
+a 512-row group. Both write orders must keep every reachable source pin.
+Multiple matching writes or a nonuniform intersection can still produce
+a conservative pin map outside this matrix.

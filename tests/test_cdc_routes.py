@@ -576,6 +576,38 @@ endmodule
                 self.assertCountEqual(alarms, [q for q, clk in expected if clk == "top.a"])
                 incoming = [(nodes[b]["name"], nodes[a]["clock"]) for a, b, *_ in net["edges"]]
                 self.assertCountEqual(incoming, expected)
+                for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    i = int(nodes[b]["name"].removeprefix("top.q"))
+                    literal = i < 4 and (style == "fixed" or (style == "mixed" and i < 2))
+                    row = i // 2 if i < 4 else i - 2
+                    selected = [row] if fixed or literal else range(row, 2048, 4)
+                    bit = 1 + 2 * (i % 2)
+                    if not grouped and literal:
+                        self.assertEqual(nodes[a]["width"], 2)
+                        pins = {(1, 0, "data")}
+                    else:
+                        pins = {((r if descending else 2047 - r) * 4 + bit, 0, "data") for r in selected}
+                    self.assertFalse(flags & 64)
+                    self.assertIsNotNone(ref)
+                    mapped = set(self.mapping_pins(net["bit_maps"][ref]))
+                    self.assertEqual((len(pins - mapped), len(mapped - pins)), (0, 0))
+
+    def test_a_second_matching_write_keeps_both_halves_of_a_repeated_read(self):
+        for available in ((0,), (1,), (0, 1), (1, 0)):
+            writes = " ".join(f"mem[{{wa[10:3], 3'd{4 * k}}}] <= d[{k}];" for k in available)
+            rtl = f"""module top(input logic a,b, input logic [10:0] wa,idx,
+           input logic [1:0][3:0] d, output logic q);
+    logic [3:0] mem [2047:0];
+    always @(posedge a) begin {writes} end
+    always @(posedge b) q <= mem[{{idx[10:2],2'b00}}][3];
+endmodule
+"""
+            with self.subTest(available=available):
+                rows, net = self.run_case(rtl)
+                self.assertEqual([r["dest"] for r in rows if r["rule"] == "Ac_cdc01"], ["top.q"])
+                ref, = net["edge_bits"]
+                pins = {(4 * i + 3, 0, "data") for k in available for i in range(4 * k, 2048, 8)}
+                self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), pins)
 
     def test_a_full_word_read_keeps_each_writers_live_columns(self):
         rtl = """module top(input logic a,b, input logic [10:0] wa,wb, input logic [3:0] d, output logic [3:0] q);

@@ -59,3 +59,31 @@ run. A saved run keeps each circuit's testbench, traces, netlists and proofs.
   mutations invert the selector and move it to the source clock.
 
 Verified with Icarus 12 and 14, Yosys 0.72+34, Slang 12.1.0 and SBY 0.71.
+
+## How many bits read the first stage?
+
+[readers.csv](readers.csv) lists the four D pins of z from low to high.
+A number names a bit of the first receiving register s. A dash means
+zero. Repeating an index makes two or more RTL readers of that bit.
+The table covers single-bit placement, broadcast, a rotation, one
+duplicate in a mixed word and straight copies. No pin should see an
+additional registered step through t.
+
+[readers.py](readers.py) emits each circuit with inline assignment, task
+output, direct task write and ref argument. Run here with Python 3.10+.
+
+```sh
+python3 -B check_readers.py --save out
+python3 -B check_readers.py --refs --save out-ref
+python3 -B check_readers.py --refs --simulator verilator --save out-verilator
+```
+
+Icarus 12 handles the first command (18 designs). Use Icarus 14 with
+reference ports or Verilator with timing support for all 24. Each replay
+changes the launch value between receiver edges and checks every bit
+against the previous value for 16 input words. For the 18 non-ref
+circuits Yosys native and Slang also check the FF clock and D pins
+before identical flops can merge. The native reader rejected ref ports
+in our run and Slang tied one ref result to unknown values. The six ref
+cases have simulation evidence only. Counts here describe RTL readers.
+Physical replication and metastability require separate checks.

@@ -3459,7 +3459,8 @@ assign r = seen;
             ("for (int i = 0; i < 4; i++) t[i] = s[i / 2];", True),
             ("for (int i = 0; i < 4; i++) t[i] = s[3 - i];", False),
             ("t = copy(s[0]);", True),
-            ("spread(s[0], t);", None), # svlens does not follow a task
+            ("spread(s[0], t);", True),
+            ("opaque(s[0], t);", None),
             ("t = turn(s);", False),
             ("t = 4'(s[0]);", False),
         ):
@@ -3468,6 +3469,7 @@ assign r = seen;
 function automatic logic [3:0] copy(input logic x); return {{4{{x}}}}; endfunction
 function automatic logic [3:0] turn(input logic [3:0] x); return {{x[0], x[3:1]}}; endfunction
 task automatic spread(input logic x, output logic [3:0] y); y = {{4{{x}}}}; endtask
+task static opaque(input logic x, output logic [3:0] y); y = {{4{{x}}}}; endtask
 logic [3:0] a, s, t, z;
 always_ff @(posedge clk_a) a <= {{a, d}};
 always_ff @(posedge clk_b) s <= a;
@@ -3540,46 +3542,46 @@ always_comb for ({start}; i < 1; i++) r = x;
 """, extended=False)
                 self.assertEqual(row["category"], "INFO")
 
-    def test_undecided_copy_of_one_bit_is_a_caution(self):
-        row, = self.run_cdc("""
-task automatic place(input logic x, output logic [3:0] y); y = {2'b0, x, 1'b0}; endtask
-logic a, s;
-logic [3:0] t, z;
-always_ff @(posedge clk_a) a <= d;
-always_ff @(posedge clk_b) s <= a;
-always_ff @(posedge clk_b) begin place(s, t); z <= t; end
-assign q = ^z;
-""", extended=False)
-        self.assertEqual((row["category"], row["rule"], row["sync_type"]), ("CAUTION", "Ac_cdc05", "two_ff"))
-        self.assertIn("could not tell", row["recommendation"])
-
-    def test_undecided_copy_beside_another_domain(self):
-        rows = self.run_cdc("""
-task automatic place(input logic x, output logic [3:0] y); y = {2'b0, x, 1'b0}; endtask
+    def test_a_single_reader_beside_another_domain(self):
+        other = "always_ff @(posedge clk_c) begin m <= a; r <= m; end"
+        for lifetime in ("automatic", "static"):
+            # Static calls can carry state. Preserve the undecided fallback.
+            uncertain = lifetime == "static"
+            body = f"""
+task {lifetime} place(input logic x, output logic [3:0] y); y = {{2'b0, x, 1'b0}}; endtask
 logic a, s, m;
 logic [3:0] t, z;
 always_ff @(posedge clk_a) a <= d;
 always_ff @(posedge clk_b) s <= a;
 always_ff @(posedge clk_b) begin place(s, t); z <= t; end
-always_ff @(posedge clk_c) begin m <= a; r <= m; end
 assign q = ^z;
-""", extended=False)
-        text = {row["dest"]: row["recommendation"] for row in rows}
-        for dest, check in (("top.s", "Check that top.z reads no bit of the first stage more than once; "
-                                      "svlens could not tell. "), ("top.m", "")):
-            self.assertIn(f"independently. {check}This branch has a local chain.", text[dest])
+"""
+            with self.subTest(lifetime=lifetime):
+                row, = self.run_cdc(body, extended=False)
+                expected = ("CAUTION", "Ac_cdc05") if uncertain else ("INFO", "Ac_cdc01")
+                self.assertEqual((row["category"], row["rule"], row["sync_type"]), (*expected, "two_ff"))
+                self.assertEqual("could not tell" in row["recommendation"], uncertain)
+                rows = self.run_cdc(body + other, extended=False)
+                text = {r["dest"]: r["recommendation"] for r in rows}
+                note = ("Check that top.z reads no bit of the first stage more than once; "
+                        "svlens could not tell. ") if uncertain else ""
+                for dest, check in (("top.s", note), ("top.m", "")):
+                    self.assertIn(f"independently. {check}This branch has a local chain.", text[dest])
 
-    def test_undecided_second_stage_of_a_recognized_source(self):
-        """What svlens recognizes about a source says nothing about the flops that load the first stage."""
+    def test_second_stage_of_a_recognized_source(self):
+        """Recognition of the source cannot excuse two reads of a first-stage bit."""
         ring, wrap = "ptr <= {ptr[2:0], ~ptr[3]};", "if (ptr == depth) ptr <= 0; else ptr <= ptr + 1;"
-        for count, second, rules in (
-            (ring, "z2 <= s2;", {"s": "Ac_cdc05", "s2": "Ac_cdc01"}),
-            (ring, "spread(s2, t2); z2 <= t2;", {"s": "Ac_cdc05", "s2": "Ac_cdc05"}),
-            (wrap, "", {"s": "Ac_cdc07"}),
-        ):
-            with self.subTest(count=count, second=second):
-                rows = self.run_cdc(f"""
-task automatic spread(input logic [3:0] x, output logic [3:0] y); y = {{4{{x[0]}}}}; endtask
+        for lifetime in ("automatic", "static"):
+            uncertain = lifetime == "static"
+            for count, second, rules in (
+                (ring, "z2 <= s2;", {"s": "Ac_cdc05", "s2": "Ac_cdc01"}),
+                (ring, "spread2(s2, t2); z2 <= t2;", {"s": "Ac_cdc05", "s2": "Ac_cdc05"}),
+                (wrap, "", {"s": "Ac_cdc07" if uncertain else "Ac_cdc05"}),
+            ):
+                with self.subTest(lifetime=lifetime, count=count, second=second):
+                    rows = self.run_cdc(f"""
+task {lifetime} spread(input logic [3:0] x, output logic [3:0] y); y = {{4{{x[0]}}}}; endtask
+task {lifetime} spread2(input logic [3:0] x, output logic [3:0] y); y = {{4{{x[0]}}}}; endtask
 logic [3:0] ptr, s, t, z, s2, t2, z2;
 wire [3:0] depth = {{sel, 3'd1}};
 always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) ptr <= 0; else {count}
@@ -3587,12 +3589,13 @@ always_ff @(posedge clk_b) begin s <= ptr; spread(s, t); z <= t; end
 {"always_ff @(posedge clk_b) begin s2 <= ptr; " + second + " end" if second else ""}
 assign q = ^z, r = ^z2;
 """, extended=False)
-                self.assertEqual({row["dest"].removeprefix("top."): row["rule"] for row in rows}, rules)
-                for row in rows:
-                    undecided = row["rule"] != "Ac_cdc01"
-                    self.assertEqual(row["category"], "CAUTION" if undecided else "INFO")
-                    self.assertEqual("could not tell" in row["recommendation"], undecided)
-                    self.assertEqual("wrap" in row["recommendation"], row["rule"] == "Ac_cdc07")
+                    self.assertEqual({row["dest"][4:]: row["rule"] for row in rows}, rules)
+                    for row in rows:
+                        repeated = row["rule"] != "Ac_cdc01"
+                        risk = "CAUTION" if uncertain else "VIOLATION"
+                        self.assertEqual(row["category"], risk if repeated else "INFO")
+                        self.assertEqual("could not tell" in row["recommendation"], repeated and uncertain)
+                        self.assertEqual("wrap" in row["recommendation"], row["rule"] == "Ac_cdc07")
 
         flops = """
 module prim_flop #(parameter bit Spread = 0)(input logic clk, input logic [3:0] d, output logic [3:0] q);
@@ -3612,15 +3615,19 @@ module prim_lc_sender(input logic clk, input logic [3:0] d, output logic [3:0] q
   prim_flop flop(.clk, .d, .q);
 endmodule
 """
-        for spread in (0, 1):
+        for spread, lifetime, category, sync in (
+            (0, "automatic", "INFO", "multirail"),
+            (1, "automatic", "VIOLATION", "two_ff"),
+            (1, "static", "CAUTION", "multirail"),
+        ):
             row, = self.run_cdc(f"""
 logic [3:0] a, z;
 prim_lc_sender sender(.clk(clk_a), .d({{4{{d}}}}), .q(a));
 prim_lc_sync #({spread}) receiver(.clk(clk_b), .d(a), .q(z));
 assign q = z == 4'b1010;
-""", extended=False, extra=flops)
-            self.assertEqual((row["category"], row["sync_type"]), ("CAUTION" if spread else "INFO", "multirail"))
-            self.assertEqual("could not tell" in row["recommendation"], bool(spread))
+""", extended=False, extra=flops.replace("task automatic", f"task {lifetime}"))
+            self.assertEqual((row["category"], row["sync_type"]), (category, sync))
+            self.assertEqual("could not tell" in row["recommendation"], lifetime == "static")
 
     def test_wide_second_stage_behind_wide_logic(self):
         """The logic of a clear that all the bits share is not searched again for each of them."""

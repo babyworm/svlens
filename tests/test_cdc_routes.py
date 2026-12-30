@@ -567,8 +567,46 @@ endmodule
                 self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), expected)
 
     def test_ram_row_and_column_must_match_the_same_write(self):
-        for style, descending, grouped, fixed, reverse, clocks, rtl in ram_writers.paired_cases():
-            with self.subTest(style=style, descending=descending, grouped=grouped, fixed=fixed, reverse=reverse):
+        self.check_paired_writers(None)
+
+    def test_write_address_aliases_keep_the_joint_row_and_column(self):
+        for aliases in ("wire", "slice"):
+            self.check_paired_writers(aliases)
+
+    def test_write_address_aliases_require_one_static_undelayed_driver(self):
+        template = """module top(input logic a,b,d, input logic [8:0] idx,output logic q0,q1);
+    logic mem [511:0];
+    DRIVER
+    always @(posedge a) mem[wa] <= d;
+    always @(posedge b) begin q0 <= mem[0]; q1 <= mem[1]; end
+endmodule
+module other(input [8:0] arg, output [8:0] out);
+    assign out = arg;
+endmodule
+"""
+        fixed = "wire [8:0] wa = {idx[8:1],1'b0};"
+        for driver, outputs in (
+            (fixed, "0"), ("wire [8:0] wa = 9'd1;", "1"),
+            ("wire [8:0] wa; assign #1 wa = {idx[8:1],1'b0};", "01"),
+            (fixed + " assign wa=idx;", "01"), (fixed + " other x(idx,wa);", "01"),
+            ("logic [8:0] wa; always_ff @(posedge a) wa <= {idx[8:1],1'b0};", "01"),
+            ("wire [8:0] wa = d ? idx : {idx[8:1],1'b0};", "01"),
+            ("wire [8:0] wa = {idx[8:1],1'bx};", "01"),
+            ("wire signed [8:0] wa = {idx[8:1],1'b0};", "01"),
+        ):
+            with self.subTest(driver=driver):
+                rows, net = self.run_case(template.replace("DRIVER", driver))
+                expected = ["top.q" + i for i in outputs]
+                self.assertCountEqual([r["dest"] for r in rows if r["source"] == "top.mem"
+                                       and r["rule"] == "Ac_cdc01"], expected)
+                nodes = net["nodes"]
+                self.assertCountEqual([nodes[b]["name"] for a, b, *_ in net["edges"]
+                                       if nodes[a]["name"] == "top.mem"], expected)
+
+    def check_paired_writers(self, aliases):
+        for style, descending, grouped, fixed, reverse, clocks, rtl in ram_writers.paired_cases(aliases):
+            with self.subTest(aliases=aliases, style=style, descending=descending,
+                              grouped=grouped, fixed=fixed, reverse=reverse):
                 rows, net = self.run_case(rtl)
                 nodes = net["nodes"]
                 expected = [(f"top.q{i}", "top." + clk) for i, clk in enumerate(clocks)]

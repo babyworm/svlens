@@ -315,44 +315,6 @@ std::optional<BitRange> constantPart(const slang::ast::Expression& expr) {
     return isSelect(expr) ? selectedBits(expr, selectedBase(expr)) : std::nullopt;
 }
 
-// Each access has its own address and packed field. An unknown field
-// can cover the whole word, but only at an address of this access.
-struct MemoryAccess {
-    svlens::IndexMask rows;
-    BitRange columns;
-};
-
-std::optional<MemoryAccess> memoryAccess(const slang::ast::Expression& expr, const slang::ast::ValueSymbol& symbol) {
-    using namespace slang::ast;
-    const auto& type = symbol.getType();
-    if (!type.isUnpackedArray() || !type.hasFixedRange() || !type.getArrayElementType()->isIntegral())
-        return std::nullopt;
-    const auto stride = widthOf(type.getArrayElementType());
-    BitRange columns{0, widthOf(expr)};
-    const auto* field = &expr;
-    while (isSelect(*field) && selectedBase(*field).type->isIntegral()) {
-        if (const auto part = constantPart(*field); part && columns.hi != kAllBits)
-            columns = shifted(columns, part->lo);
-        else
-            columns = {};
-        field = &selectedBase(*field);
-    }
-    const auto* row = field->as_if<ElementSelectExpression>();
-    if (!row || row->value().kind != ExpressionKind::NamedValue ||
-        &row->value().as<NamedValueExpression>().symbol != &symbol)
-        return std::nullopt;
-    const auto range = type.getFixedRange();
-    svlens::IndexMask mask;
-    if (range.lower() >= 0) {
-        mask = svlens::indexMask(row->selector(), range);
-        if (const auto index = selectedIndices(*row, row->value()))
-            mask = {UINT64_MAX, uint64_t(index->left)};
-    }
-    if (columns.lo < 0 || columns.hi > stride || columns.empty())
-        columns = {0, stride};
-    return MemoryAccess{mask, columns};
-}
-
 // Read projections can fold only arrays whose writers all cover the
 // same storage geometry. Ordinary interval queries still need every row.
 constexpr int kStorageRead = -1;
@@ -375,6 +337,63 @@ svlens::IndexMask addressBits(const slang::ast::Expression& index) {
         return nullptr;
     }};
     return svlens::fixedIndexBits(index, 0, &sources);
+}
+
+struct ResolvedIndex {
+    const slang::ast::Expression& index;
+    svlens::IndexMask known, mask;
+};
+
+ResolvedIndex resolveIndex(const slang::ast::Expression& selector, slang::ConstantRange range, bool followDriver) {
+    const auto& index = followDriver ? addressDriver(selector) : selector;
+    const auto known = followDriver ? addressBits(index) : svlens::fixedIndexBits(index);
+    auto mask = svlens::indexMask(index, range, known);
+    if (&index != &selector && index.getConstant()) {
+        if (known.fixed == (uint64_t{1} << index.type->getBitWidth()) - 1 && int64_t(known.value) >= range.lower() &&
+            int64_t(known.value) <= range.upper())
+            mask = {UINT64_MAX, known.value};
+    }
+    return {index, known, mask};
+}
+
+// Each access has its own address and packed field. An unknown field
+// can cover the whole word, but only at an address of this access.
+struct MemoryAccess {
+    svlens::IndexMask rows;
+    BitRange columns;
+};
+
+std::optional<MemoryAccess> memoryAccess(const slang::ast::Expression& expr, const slang::ast::ValueSymbol& symbol,
+                                         bool write = false) {
+    using namespace slang::ast;
+    const auto& type = symbol.getType();
+    if (!type.isUnpackedArray() || !type.hasFixedRange() || !type.getArrayElementType()->isIntegral())
+        return std::nullopt;
+    const auto stride = widthOf(type.getArrayElementType());
+    BitRange columns{0, widthOf(expr)};
+    const auto* field = &expr;
+    while (isSelect(*field) && selectedBase(*field).type->isIntegral()) {
+        if (const auto part = constantPart(*field); part && columns.hi != kAllBits)
+            columns = shifted(columns, part->lo);
+        else
+            columns = {};
+        field = &selectedBase(*field);
+    }
+    const auto* row = field->as_if<ElementSelectExpression>();
+    if (!row || row->value().kind != ExpressionKind::NamedValue ||
+        &row->value().as<NamedValueExpression>().symbol != &symbol)
+        return std::nullopt;
+    const auto range = type.getFixedRange();
+    svlens::IndexMask mask;
+    if (write && range.lower() >= 0) {
+        if (const auto index = selectedIndices(*row, row->value()))
+            mask = {UINT64_MAX, uint64_t(index->left)};
+        else
+            mask = resolveIndex(row->selector(), range, true).mask;
+    }
+    if (columns.lo < 0 || columns.hi > stride || columns.empty())
+        columns = {0, stride};
+    return MemoryAccess{mask, columns};
 }
 
 // The signal `expr` names, through selects and packed struct members, and
@@ -458,14 +477,7 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
             // Discovery and pin projection must agree on reachable writers.
             // Keep the original selector for address dependencies in both.
             const bool rowRead = read && value.type->isUnpackedArray();
-            const auto& index = rowRead ? addressDriver(selector) : selector;
-            const auto known = rowRead ? addressBits(index) : svlens::fixedIndexBits(index);
-            auto mask = svlens::indexMask(index, range, known);
-            if (&index != &selector && index.getConstant()) {
-                if (known.fixed == (uint64_t{1} << index.type->getBitWidth()) - 1 &&
-                    int64_t(known.value) >= range.lower() && int64_t(known.value) <= range.upper())
-                    mask = {UINT64_MAX, known.value};
-            }
+            const auto [index, known, mask] = resolveIndex(selector, range, rowRead);
             if (memoryRead) {
                 signal->row_mask = uint32_t(mask.fixed);
                 signal->row_value = uint32_t(mask.value);
@@ -5623,6 +5635,39 @@ static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const s
     processScopeForEdges(inst.body, inst_path, output_map, edges);
 }
 
+// Resolve writer masks only after cross-instance drivers have been merged.
+// Before then a wire may appear single-driven or have no known driver.
+static void collectStorage(ExtendedWalk& context, const auto& nodes) {
+    // A fixed writer can split off a row. Disallow folding for the entire
+    // variable then, even if another write covers the full array.
+    for (const auto& ff : nodes) {
+        if (!ff->variable)
+            continue;
+        const auto& type = ff->variable->getType();
+        if (!type.isUnpackedArray() || !type.hasFixedRange() || !type.getArrayElementType()->isIntegral())
+            continue;
+        const auto depth = type.getFixedRange().fullWidth();
+        if (depth <= 1)
+            continue;
+        std::vector<MemoryAccess> writes;
+        const auto stride = widthOf(type.getArrayElementType());
+        for (const auto* target : ff->targets) {
+            const auto write = memoryAccess(*target, *ff->variable, true);
+            if (!write || (!write->rows.fixed && write->columns == BitRange{0, stride})) {
+                // A whole-array reset or a fully unconstrained writer can reach every cell.
+                writes.clear();
+                break;
+            }
+            writes.push_back(*write);
+        }
+        if (stride > 0 && !writes.empty())
+            context.writes.emplace(ff.get(), std::move(writes));
+        auto [it, _] = context.storage_depths.try_emplace(&canonicalSignal(*ff->variable), int(depth));
+        if (!ff->parts.empty() || ff->bitSpan() <= 0 || uint64_t(ff->bitSpan()) != type.getSelectableWidth())
+            it->second = 0;
+    }
+}
+
 void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, FFNode*>& output_map,
                                           std::vector<CrossingReport>* boundaries, std::vector<OutputRoute>* outputs) {
     // Instance facts and resolutions, shared by the whole walk.
@@ -5648,6 +5693,7 @@ void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, 
             instance_facts.emplace(inst, collectInstanceFacts(*inst, &inventory));
         }
         addWrittenDrivers(inventory, instance_facts);
+        collectStorage(*g_extended, ff_nodes_);
     }
     // The elaborated tops only, as in FFClassifier::analyze().
     for (const auto* inst : compilation_.getRoot().topInstances) {
@@ -5717,34 +5763,6 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
         ~Restore() { g_extended = nullptr; }
     } restore;
     const auto drivers = buildFFOutputMap();
-    // A fixed writer can split off a row. Disallow folding for the entire
-    // variable then, even if another write covers the full array.
-    for (const auto& ff : ff_nodes_) {
-        if (!ff->variable)
-            continue;
-        const auto& type = ff->variable->getType();
-        if (!type.isUnpackedArray() || !type.hasFixedRange() || !type.getArrayElementType()->isIntegral())
-            continue;
-        const auto depth = type.getFixedRange().fullWidth();
-        if (depth <= 1)
-            continue;
-        std::vector<MemoryAccess> writes;
-        const auto stride = widthOf(type.getArrayElementType());
-        for (const auto* target : ff->targets) {
-            const auto write = memoryAccess(*target, *ff->variable);
-            if (!write || (!write->rows.fixed && write->columns == BitRange{0, stride})) {
-                // A whole-array reset or a fully unconstrained writer can reach every cell.
-                writes.clear();
-                break;
-            }
-            writes.push_back(*write);
-        }
-        if (stride > 0 && !writes.empty())
-            context.writes.emplace(ff.get(), std::move(writes));
-        auto [it, _] = context.storage_depths.try_emplace(&canonicalSignal(*ff->variable), int(depth));
-        if (!ff->parts.empty() || ff->bitSpan() <= 0 || uint64_t(ff->bitSpan()) != type.getSelectableWidth())
-            it->second = 0;
-    }
     findFFtoFFEdges(drivers, boundaries ? boundaries : &unused, &outputs);
     if (ports && drivers.size() != ff_nodes_.size()) {
         // The graph keeps one representative per path. An alias must have

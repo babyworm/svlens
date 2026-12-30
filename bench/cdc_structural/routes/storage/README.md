@@ -264,3 +264,16 @@ to a smaller row group. A separate test uses either or both halves of
 a 512-row group. Both write orders must keep every reachable source pin.
 Multiple matching writes or a nonuniform intersection can still produce
 a conservative pin map outside this matrix.
+
+Repeat every design with a dynamic write address through one wire and
+through a selected field of a wider wire. The eight designs with only
+literal writes are omitted in each additional run. Each spelling has
+40 designs and 208 receiver FFs, half on the writer clock. Yosys checks
+the original address and enable pins. Icarus verifies 1,792 samples
+per spelling at row offsets 0 through 3. Check all 37,000 source pins
+against the direct form in each run.
+
+The regression also checks delayed assignments, multiple drivers
+including one from a child, registered addresses, a selectable bypass,
+unknown bits and signed wires. A single fixed wire can restrict which
+rows are reachable. The ambiguous cases keep both candidate rows.

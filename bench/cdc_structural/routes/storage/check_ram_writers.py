@@ -142,19 +142,33 @@ endmodule
     assert samples(folder, rtl, bench) == [i >> (2 * int(odd) + int(high)) & 1 for i in range(16)]
 
 
-def paired_cases():
+def paired_cases(aliases=None):
     # The third port in each block makes the classifier group its targets
     # under one FF. Its row class is disjoint from both partial writes.
     for style in ("fixed", "mixed", "masked"):
         for descending, grouped, fixed, reverse in product((False, True), repeat=4):
             shape = "2047:0" if descending else "0:2047"
 
-            def address(bus, row, fixed=fixed, style=style):
+            if aliases and style == "fixed" and not grouped:
+                continue  # All writes use literal indices in this fixture.
+            wires = []
+
+            def address(bus, row, fixed=fixed, style=style, wires=wires):
                 if bus == "idx":
-                    literal = fixed
-                else:
-                    literal = row < 2 and (style == "fixed" or (style == "mixed" and not row))
-                return str(row) if literal else f"{{{bus}[10:2], 2'd{row}}}"
+                    return str(row) if fixed else f"{{{bus}[10:2], 2'd{row}}}"
+                if row < 2 and (style == "fixed" or (style == "mixed" and not row)):
+                    return str(row)
+                index = f"{{{bus}[10:2], 2'd{row}}}"
+                if not aliases:
+                    return index
+                name = f"addr{len(wires)}"
+                if aliases == "slice":
+                    wires.append(f"wire [11:0] {name}_wide = {{{index}, 1'b0}};")
+                    index = f"{name}_wide[11:1]"
+                elif aliases != "wire":
+                    raise ValueError(aliases)
+                wires.append(f"wire [10:0] {name} = {index};")
+                return name
 
             clocks = "abbaab" if grouped else "abba"
             captures = []
@@ -172,6 +186,7 @@ def paired_cases():
             rtl = f"""module top(input logic a,b, input logic [5:0] d,
            input logic [10:0] wa,wb,idx, output logic {outputs});
     logic [3:0] mem [{shape}];
+    {' '.join(wires)}
     always @(posedge a) begin {' '.join(writes['a'])} end
     always @(posedge b) begin {' '.join(writes['b'])} end
     {' '.join(captures)}
@@ -245,9 +260,10 @@ if __name__ == "__main__":
             count += 1
         print(f"Checked {count} split-column designs with Yosys and {count * 16} Icarus samples")
 
-        count = total = 0
-        for *_, clocks, text in paired_cases():
-            verify_pairs(Path(tmp), clocks, text)
-            total += 1 << len(clocks)
-            count += 1
-        print(f"Checked {count} paired writer designs with Yosys and {total} Icarus samples")
+        for aliases in (None, "wire", "slice"):
+            count = total = 0
+            for *_, clocks, text in paired_cases(aliases):
+                verify_pairs(Path(tmp), clocks, text)
+                total += 1 << len(clocks)
+                count += 1
+            print(f"Checked {count} paired writers ({aliases or 'direct'}) with Yosys and {total} Icarus samples")

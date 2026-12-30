@@ -15,6 +15,9 @@ from playwright.sync_api import expect, sync_playwright
 
 BIN = Path(sys.argv.pop(1)).resolve()
 BENCH = Path(__file__).resolve().parents[1] / "bench/agent_review"
+sys.path.insert(0, str(BENCH.parents[1]))
+from bench.data_hold.capture_roles.check_roles import cases as capture_roles
+
 sys.path.insert(0, str(BENCH.parent / "cdc_structural"))
 from routes.bit_maps.check_maps import RTL as mapped_rtl
 from routes.bit_maps.check_maps import with_wires
@@ -1367,6 +1370,21 @@ clock -name aclk -domain D -period 10
         expect(self.page.locator("#trace-path .arrow")).to_have_count(1)
         self.page.locator("#trace-path button").click()
         expect(edges).to_have_count(8)
+
+    def test_capture_role_separates_mux_selection_from_data(self):
+        case = next(c for c in capture_roles() if c.name == "separate_index")
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=case.rtl())
+        for row in report["crossings"]:
+            self.finding(row["id"], row["id"])
+            self.inspector.locator("#nx-evidence-tabs button", has_text="Events").click()
+            marker = self.page.locator("#nx-details .nx-window .nx-capture")
+            if row["source"] == "top.sel":
+                expect(marker).to_contain_text("q[0] uses sel as control")
+                marker.click()
+                expect(self.page.locator("#nx-details li[aria-current=step]")).to_contain_text(
+                    "q[0] depends on control signal sel")
+            else:
+                expect(marker).to_contain_text("q[0] samples data")
 
     def test_long_capture_window_pages_back_to_the_first_step(self):
         src = BENCH.parent / "data_hold/direct/late.sv"

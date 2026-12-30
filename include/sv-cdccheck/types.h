@@ -581,6 +581,7 @@ struct HoldCheck {
         std::string source_bit, receiver_bit, dest_clock;
         bool copy;
         size_t previous_clock_step, change_step; // one-based, zero when absent
+        bool control_only = false;               // the selected bit pair has no data route
     };
     std::shared_ptr<const CaptureWindow> capture_window;
     bool direct_diagnostic = false;

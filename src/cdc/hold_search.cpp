@@ -6358,6 +6358,28 @@ private:
 
     // ── Trace ──
 
+    // Fixed mux arms 0 and 1 make the output equal its selector for one
+    // witness. A selector may also feed a different D pin as data.
+    bool controlOnly(Bit source, Bit reader) const {
+        const auto* edge = query_.witness_edge;
+        if (!edge || edge->bit_mapping_missing || edge->bit_mapping_partial ||
+            std::ssize(query_.payload) != edge->source->bitSpan() ||
+            std::ssize(query_.capture) != edge->dest->bitSpan())
+            return false;
+        const auto src = std::ranges::find(query_.payload, source) - query_.payload.begin();
+        const auto dst = std::ranges::find(query_.capture, reader) - query_.capture.begin();
+        bool control = false;
+        for (const auto& r : edge->bit_routes) {
+            if (src < r.src_lo || src >= r.src_hi || dst < r.dst_lo || dst >= r.dst_hi ||
+                (r.positional && src - r.src_lo != dst - r.dst_lo))
+                continue;
+            if (!r.control)
+                return false;
+            control = true;
+        }
+        return control;
+    }
+
     // The final search predicate is a union of readers. Observe the one
     // enabled by this witness without allocating BDD nodes or spending effort.
     std::pair<Bit, bool> witnessReader(const std::vector<Fn>& values) const {
@@ -6571,13 +6593,16 @@ private:
         if (readsApart())
             findSplit(others, state, picked);
         auto out = Parts(*this, to_, state, picked).text();
-        const auto [reader, copy] = witnessReader(finalValues);
-        late_dependency_ =
-            copy ? "" : (reader ? bitName(reader) : nameOf(capture_)) + " depends on " + bitName(payload_[0]);
+        const auto [reader, identity] = witnessReader(finalValues);
+        const bool control = reader && controlOnly(payload_[0], reader);
+        const bool copy = identity && !control;
+        late_dependency_ = copy ? ""
+                                : (reader ? bitName(reader) : nameOf(capture_)) +
+                                      (control ? " depends on control signal " : " depends on ") + bitName(payload_[0]);
         const auto event =
             copy ? nameOf(reader) + " captures " + bitName(payload_[0]) : "the next value of " + late_dependency_;
         window_ = std::make_shared<HoldCheck::CaptureWindow>(bitName(payload_[0]), reader ? bitName(reader) : "",
-                                                             clockName(to_), copy, previousClock, firstChange);
+                                                             clockName(to_), copy, previousClock, firstChange, control);
         if (!previousClock)
             addPart(out, event + ", which changed before the first " + clockName(to_) + " edge in this trace");
         else

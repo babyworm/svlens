@@ -916,8 +916,14 @@ has the path of that port: `top.bus.tx.valid`.
     * `source_bit` names the selected changing bit. `receiver_bit` is
       present when a particular receiving bit is known. Names use the
       same relative paths as the trace. A `role` of `copy` means the
-      receiver reads the source value directly. For `dependency`, the
-      source contributes to the next value through logic.
+      receiver follows the source for either source value and either
+      previous receiver value under this trace's other inputs. This
+      describes one capture. It does not prove a permanent wire.
+      For `dependency`, the source contributes through logic. Optional
+      `control_only: true` means all known routes for this bit pair are
+      control routes in a complete edge map, such as a MUX selector or
+      read address. A different bit of the same word may carry data.
+      An absent flag leaves that structural role unspecified.
     * `previous_clock_step` is the preceding edge of `dest_clock` or
       `null` before the first such edge in the trace. This is the
       modeled clock edge. A gated receiver may skip that edge.

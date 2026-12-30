@@ -100,7 +100,9 @@ function captureWindow(box, data) {
   }
   marker(w.previous_clock_step,(w.previous_clock_step?'Previous ':'No earlier ')+w.dest_clock+' edge','nx-prior');
   marker(w.change_step,w.source_bit+(w.change_step?' changes':' · change unresolved'),'nx-change');
-  marker(w.capture_step,(w.receiver_bit || 'Receiver')+(w.role==='copy'?' samples data':' depends on input'),'nx-capture');
+  const action = w.control_only ? ' uses '+w.source_bit+' as control' :
+    w.role==='copy' ? ' samples data' : ' depends on input';
+  marker(w.capture_step,(w.receiver_bit || 'Receiver')+action,'nx-capture');
   const pageSize = 40;
   const paging = steps.length>pageSize && add(box,'div',null,'nx-window-pages');
   const list = add(box,'ol',null,'nx-trace nx-replay');

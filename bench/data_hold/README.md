@@ -10,6 +10,25 @@ three CSV files using only Python. The test derives the labels from edge
 timing, checks every expected case exactly once and checks the recorded
 cover status. It does not run the proof engines.
 
+## Capture roles at a MUX
+
+[check_roles.py](capture_roles/check_roles.py) pairs nine two-clock
+designs with local-clock controls. `cases()` yields each source expression,
+`rtl()` emits the SystemVerilog and `roles()` labels the 48 launch and
+capture bit pairs across the two-clock designs. The pin list uses
+least-significant bit first. Each element is a direct input number or a
+tuple of select, low arm and high arm. In `both` and `reverse` the same
+launch bit controls one D pin and supplies data to the other.
+
+Run `python3 -B bench/data_hold/capture_roles/check_roles.py` from the
+project root with Yosys and Icarus Verilog. It checks the mapped DFF and
+MUX pins and replays all 216 binary input words across the nine designs.
+The input sweeps verify the intended digital function. The local-clock
+controls, crossing reports and optional VCD steps are tested separately
+with `python3 -B tests/test_cdc_payload_hold.py build-release/svlens -k capture_role`.
+The capture label concerns the bit pair selected in that trace. Signal
+equality with one fixed pair of MUX arms cannot establish the role.
+
 ## First capture at a known depth
 
 [direct/late.sv](direct/late.sv) increments a counter from reset for

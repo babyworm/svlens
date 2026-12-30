@@ -855,6 +855,8 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
     const auto prepare = [&](BitModel& model, const FFNode& source, const FFNode& dest) {
         query.payload = registerBits(model, source);
         query.capture = registerBits(model, dest);
+        const auto* edge = findEdge(source.hier_path, dest.hier_path);
+        query.witness_edge = edge && edge->source == &source && edge->dest == &dest ? edge : nullptr;
         query.declared_resets = logic.declared_resets;
         query.case_assumptions = logic.case_assumptions;
     };

@@ -10,6 +10,9 @@ from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
 HOLD = Path(__file__).resolve().parent / "cdc/hold"
+sys.path.insert(0, str(HOLD.parents[2]))
+from bench.data_hold.capture_roles.check_roles import cases as role_cases
+
 RTL = [HOLD / "payload_hold.sv", HOLD / "hold_search.sv", HOLD / "hold_rules.sv"]
 STARTUP = HOLD.parents[2] / "bench/opentitan/hold_usb_startup"
 
@@ -616,7 +619,7 @@ endmodule
                                               "the next value of data_b depends on data_a, "
                                               "which changed since the previous clk_b edge")),
                           ("run_opposite_gate", ("clk_b edge: u_on.held still reads data_a=0, "
-                                                "the next value of data_b depends on data_a, "
+                                                "the next value of data_b depends on control signal data_a, "
                                                 "which changed since the previous clk_b edge"))):
             with self.subTest(top=top):
                 _, (row,) = self.payload(top)
@@ -1014,6 +1017,43 @@ endmodule
                         self.assertIsNone(window["previous_clock_step"])
                         self.assertEqual((window["change_step"], window["capture_step"]), (change, capture))
 
+    def test_capture_role_uses_the_selected_source_and_receiver_bits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "design.sv"
+            for case in role_cases():
+                source.write_text(case.rtl(local=True))
+                with self.subTest(case=case.name, mode="local"):
+                    self.assertEqual(self.crossings("top", rtl=[source]), (0, []))
+                source.write_text(case.rtl())
+                for mode, args in (("plain", []), ("graph", ["--network-json"]),
+                                   ("extended", ["--extended-checks", "--network-json",
+                                                 "--data-hold-vcd", tmp])):
+                    code, rows = self.crossings("top", *args, rtl=[source])
+                    with self.subTest(case=case.name, mode=mode):
+                        self.assertEqual(code, 1 + case.separate)
+                        self.assertEqual({r["source"] for r in rows},
+                                         {"top.payload", "top.sel"} if case.separate else {"top.payload"})
+                    for row in rows:
+                        with self.subTest(case=case.name, mode=mode, source=row["source"]):
+                            self.assertEqual((row["rule"], row["severity"]), ("Ac_cdc01", "high"))
+                            self.assertEqual(row["category"], "VIOLATION")
+                            hold = row["hold_check"]
+                            self.assertEqual(hold["status"], "violated")
+                            window = hold["capture_window"]
+                            src, dst = window["source_bit"], window["receiver_bit"]
+                            control = case.roles()[src, dst] == "control"
+                            self.assertEqual(window["role"], "dependency" if control else "copy")
+                            self.assertIs(window.get("control_only", False), control)
+                            if control:
+                                for detail in (hold["reason"], hold["trace"][-1]):
+                                    self.assertIn(f"{dst} depends on control signal {src}", detail)
+                            else:
+                                self.assertIn("q captures " + src, hold["trace"][-1])
+                            if mode == "extended":
+                                self.assertTrue(Path(hold["vcd"]).is_file())
+                                self.assertEqual(hold["vcd_change_step"], window["change_step"])
+                                self.assertEqual(hold["vcd_capture_step"], window["capture_step"])
+
     def test_capture_window_links_the_selected_bits_without_a_waveform(self):
         for top, src, dst, role, prev, change, capture in (
             ("run_bit", "data_a", "data_b[0]", "copy", 3, 4, 5),
@@ -1320,12 +1360,14 @@ endmodule
                 self.assertEqual(check["status"], "violated")
                 self.assertEqual(len(check["trace"]), 2)
                 self.assertIn("aux=1", check["trace"][-1])
+                self.assertIs(check["capture_window"].get("control_only", False), mode == 2)
                 if mode == 1:
                     self.assertIn("data_b captures data_a", check["trace"][-1])
                     self.assertIn("data_b captures it", check["reason"])
                 else:
                     for line in (check["trace"][-1], check["reason"]):
-                        self.assertIn("next value of data_b[1] depends on data_a", line)
+                        source = "control signal data_a" if mode == 2 else "data_a"
+                        self.assertIn("next value of data_b[1] depends on " + source, line)
                         self.assertNotIn("captures", line)
 
     def test_conditional_proof_does_not_clear_a_direct_lane(self):

@@ -2258,6 +2258,8 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                     out << ", \"capture_window\": {\"source_bit\": \"" << jsonEscape(w->source_bit) << "\"";
                     if (!w->receiver_bit.empty())
                         out << ", \"receiver_bit\": \"" << jsonEscape(w->receiver_bit) << "\"";
+                    if (w->control_only)
+                        out << ", \"control_only\": true";
                     out << ", \"role\": \"" << (w->copy ? "copy" : "dependency") << "\", \"dest_clock\": \""
                         << jsonEscape(w->dest_clock) << "\""
                         << ", \"previous_clock_step\": "

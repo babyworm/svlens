@@ -411,16 +411,40 @@ def _blocking_read(row: dict) -> dict | None:
     return read
 
 
-def _with_blocking_read(row: dict, advice: str) -> str:
+_SELECTOR_REVIEW = {
+    "edge": "Check the opposite clock edges and the available timing margin.",
+    "period": "Compare the two declared clock periods.",
+    "waveform": "Compare the two declared clock waveforms.",
+    "domain": "Check whether the selector needs synchronization in the receiving domain.",
+}
+
+
+def _capture_selector(row: dict) -> dict | None:
+    if "capture_selector" not in row:
+        return None
+    sel = row["capture_selector"]
+    keys = ("signal", "clock", "edge", "receiver_clock", "receiver_edge", "reason")
+    if (not isinstance(sel, dict) or not all(isinstance(sel.get(k), str) and sel[k].strip() for k in keys)
+            or any(sel[k] not in ("posedge", "negedge") for k in ("edge", "receiver_edge"))
+            or sel["reason"] not in _SELECTOR_REVIEW):
+        raise ValueError("invalid CDC capture_selector")
+    return {k: sel[k] for k in keys}
+
+
+def _with_capture_evidence(row: dict, advice: str) -> str:
     read = _blocking_read(row)
-    if not read:
-        return advice
-    return (f"The blocking write to {read['signal']} reaches the read on the same edge. "
-            "If a second stage was intended, verify that it samples the previous value. " + advice)
+    if read:
+        advice = (f"The blocking write to {read['signal']} reaches the read on the same edge. "
+                  "If a second stage was intended, verify that it samples the previous value. " + advice)
+    sel = _capture_selector(row)
+    if sel:
+        advice = (f"Selector {sel['signal']} ({sel['edge']} {sel['clock']}) controls capture on "
+                  f"{sel['receiver_edge']} {sel['receiver_clock']}. {_SELECTOR_REVIEW[sel['reason']]} " + advice)
+    return advice
 
 
 def _crossing_detail(crossing: dict) -> str:
-    return _with_blocking_read(crossing, _crossing_guidance(crossing))
+    return _with_capture_evidence(crossing, _crossing_guidance(crossing))
 
 
 def _crossing_guidance(crossing: dict) -> str:
@@ -518,6 +542,11 @@ def _cdc_findings(report: dict, paths: PathMapper, include_info: bool) -> list[d
             cause = _physical_location(context, paths) if isinstance(context, dict) else None
             if cause:
                 related.append(("Expansion cause", cause))
+        selector = _capture_selector(crossing)
+        if selector:
+            driver = _physical_location(_endpoint_site(crossing["capture_selector"], "driver"), paths)
+            if driver:
+                related.append(("Capture selector " + selector["signal"], driver))
         read = _blocking_read(crossing)
         if read:
             for role, label in (("write", "Blocking write"), ("read", "Same-edge read")):
@@ -882,6 +911,14 @@ def _review_evidence(row: dict, limit: int, paths: PathMapper | None = None) -> 
         if key in ("file", "line", "column", "source_file", "source_line", "source_column",
                    "dest_file", "dest_line", "dest_column", "id", "category", "rule"):
             continue
+        if paths is not None and key == "capture_selector":
+            selector = _capture_selector(row)
+            if selector:
+                driver = _review_location(_endpoint_site(value, "driver"), paths)
+                if driver:
+                    selector["driver"] = driver
+                result[key] = selector
+            continue
         if paths is not None and key == "blocking_read":
             read = _blocking_read(row)
             if read:
@@ -944,7 +981,7 @@ def _review_detail(paths: PathMapper, item: tuple, limit: int) -> dict:
               "locations": locations, "evidence": _review_evidence(row, limit, paths if kind == "cdc" else None),
               "review": _review_advice(kind, row)}
     if kind == "cdc":
-        detail["review"] = _with_blocking_read(row, detail["review"])
+        detail["review"] = _with_capture_evidence(row, detail["review"])
         if _review_warning(row):
             detail["review_level"] = "warning"
     if kind == "conn":

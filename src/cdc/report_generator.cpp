@@ -2084,6 +2084,16 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
         out << ", \"sync_type\": \"" << syncTypeToString(c.sync_type) << "\"";
         if (c.sync_stages)
             out << ", \"sync_stages\": " << *c.sync_stages;
+        if (const auto& sel = c.capture_selector; sel && c.sync_type == SyncType::None) {
+            out << ", \"capture_selector\": {\"signal\": \"" << jsonEscape(sel->signal) << "\", \"clock\": \""
+                << jsonEscape(sel->clock) << "\", \"edge\": \"" << edgeName(sel->edge) << "\", \"receiver_clock\": \""
+                << jsonEscape(sel->receiver_clock) << "\", \"receiver_edge\": \"" << edgeName(sel->receiver_edge)
+                << "\", \"reason\": \"" << jsonEscape(sel->reason) << "\"";
+            const auto sites = index.writeSites(sel->signal);
+            if (sites.size() == 1)
+                writeSourceLocation("driver", sel->signal, false, sites.front());
+            out << '}';
+        }
         if (const auto& read = c.blocking_read) {
             out << ", \"blocking_read\": {\"signal\": \"" << jsonEscape(read->signal) << "\"";
             if (read->write.valid())

@@ -339,6 +339,19 @@ function inspect(state) {
         const verdict = hold ? holdLabel(hold) : (check.name || rule(f)) + ' · ' + check.status;
         add(info,'p',verdict + (hold?.periodic ? '  /  periodic ' + hold.periodic.status : ''));
       }
+      if (cdc && f.capture_selector && b && !b.ambiguous) {
+        const selector = names.get(f.capture_selector.signal);
+        if (selector && !selector.ambiguous) {
+          const controls = selector.outputs.filter(e=>e.b===b && !isReview(e));
+          if (controls.length===1) {
+            const link = button(info,'Inspect selector · '+leaf(selector.name)+' → '+leaf(b.name),
+              ()=>visit({edge:controls[0]}));
+            link.title = selector.name+' → '+b.name;
+          } else {
+            jump(info,selector,'Trace selector · '+leaf(selector.name));
+          }
+        }
+      }
       if (compare)
         button(info,'Compare write and read · '+leaf(transfer.signal),()=>compare.click());
       else if (transfer)

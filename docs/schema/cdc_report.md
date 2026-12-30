@@ -422,6 +422,16 @@ has the path of that port: `top.bus.tx.valid`.
 - `severity` -- `high`, `medium`, `low`, `info`, or `none`. A waived crossing
   keeps its severity.
 - `sync_type` -- see [Recognized `sync_type` values](#recognized-sync_type-values)
+- Optional `capture_selector` identifies a control FF that prevents
+  counting an otherwise matching scalar data chain. Its `signal`,
+  `clock` and `edge` describe the selector's driver. The receiver uses
+  `receiver_clock` and `receiver_edge`. The `reason` is `domain` for
+  different capture domains, `edge` for opposite sampling edges,
+  `period` for different period declarations or `waveform` for different
+  SGDC waveforms. A unique write can supply `driver_file`, `driver_line`
+  and `driver_column`. This gives one counterexample to the clock match.
+  The selector may also have its own crossing. A clock mismatch alone
+  does not establish a timing failure.
 - Optional `blocking_read` explains why the intermediate `signal` does
   not add an earlier sample. A blocking write or task output copy reaches
   the destination's nonblocking read on the same edge. The read uses

@@ -841,6 +841,12 @@ struct CrossingReport {
         std::optional<int> other_first_offset, other_reader_offset;
     };
     std::shared_ptr<const StageRead> stage_read;
+    // One traced control which prevents the data path counting as a synchronizer.
+    struct CaptureSelector {
+        std::string signal, clock, receiver_clock, reason;
+        Edge edge, receiver_edge;
+    };
+    std::shared_ptr<const CaptureSelector> capture_selector;
     std::shared_ptr<const BlockingRead> blocking_read;
     std::shared_ptr<const TaskLimit> task_limit;
     uint8_t trace_issues = 0;            // Setup_trace only, grouped by cause

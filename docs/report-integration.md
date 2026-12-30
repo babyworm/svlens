@@ -66,6 +66,13 @@ including sites outside the repository. `source_writes_outside` counts
 that subset. The same counts apply to destination writes. Zero counts
 are omitted. The original CDC JSON retains the full lists.
 
+When `evidence.capture_selector` is present, compare the selector FF
+with the receiving clock and edge before editing the data path. A shared
+SGDC domain still requires matching clock periods and waveforms.
+`driver` gives a unique write location when available. SARIF links
+the same site. In the network view, **Inspect selector** follows the
+control edge into the destination. Use Back to return to the data path.
+
 When `evidence.blocking_read` is present, trace its `signal` from
 `write` to `read`. A blocking assignment or task return has already
 changed the value before the destination samples it on that edge. For

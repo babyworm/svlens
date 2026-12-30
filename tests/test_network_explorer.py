@@ -34,6 +34,7 @@ from tasks.bindings.branch_effects.dynamic_index import nested_write
 from tasks.bindings.effects.check_labels import order_probes
 from tasks.bindings.flow.check_flow import dynamic_loop_cases
 from tasks.bounded.check_labels import cases as bounded_tasks
+from tasks.guard_domains.designs import Sample as GuardedCapture
 from tasks.stage_order.designs import Sample as OrderedStages
 
 
@@ -811,6 +812,24 @@ clock -name aclk -domain D -period 10
         self.assertEqual(self.path_bits("Lane mapping"), ("launch_q[13:10]", "capture_q[1:4]"))
         expect(self.scene.locator('[data-node$=".launch_q"]')).to_contain_text("4 of 8 bits")
         expect(self.scene.locator('[data-node$=".capture_q"]')).to_contain_text("4 of 6 bits")
+
+    def test_capture_selector_navigates_to_the_control_link_and_back(self):
+        for case in (GuardedCapture("task_if", "ctrl_pos", True), GuardedCapture("inline_if", "dst_neg")):
+            with self.subTest(case=case.name):
+                report = self.open_report("cdc", "top", "--rtl-context", rtl=case.rtl)
+                data, = (row for row in report["crossings"] if row["source"] == "top.src")
+                self.finding(data["id"], data["id"])
+                expect(self.inspector).to_contain_text(f"{case.selector_edge} {case.selector_clock}")
+                link = self.inspector.get_by_role("button", name="Inspect selector · sel → stage1")
+                link.click()
+                expect(self.page.locator("#nx-current")).to_have_text("top.sel → top.stage1")
+                expect(self.inspector).to_contain_text("top.sel")
+                self.page.locator("#nx-back").click()
+                expect(self.page.locator("#nx-current")).to_contain_text(data["id"])
+                expect(link).to_be_visible()
+                gate, = (row for row in report["crossings"] if row["source"] == "top.sel")
+                self.finding(gate["id"], gate["id"])
+                expect(link).to_have_count(0)
 
     def test_same_edge_compare_marks_the_written_value_in_both_excerpts(self):
         for form, guard in (("copyout", True), ("blocking", False)):

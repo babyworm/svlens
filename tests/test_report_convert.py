@@ -221,6 +221,40 @@ class AgentReviewTests(unittest.TestCase):
         self.write([row], [])
         self.assertEqual(self.compare()["counts"]["unchanged"], 1)
 
+    def test_capture_selector_links_to_the_controlling_register(self):
+        fields = {"signal": "top.sel", "clock": "ctrl_clk", "edge": "negedge",
+                  "receiver_clock": "dst_clk", "receiver_edge": "posedge", "reason": "domain"}
+        gate = dict(fields, driver_file="sel.sv", driver_line=8, driver_column=5)
+        row = dict(self.row, capture_selector=gate)
+        paths = PathMapper(self.root, self.root / "build")
+        detail = report_convert._review_detail(paths, ("cdc", 0, row["id"], "key", row), 12)
+        self.assertEqual(detail["evidence"]["capture_selector"],
+                         dict(fields, driver={"file": "build/sel.sv", "line": 8, "column": 5}))
+        alert, = to_sarif(None, {"crossings": [row]}, paths)["runs"][0]["results"]
+        for advice in (detail["review"], alert["message"]["text"]):
+            for clue in ("top.sel", "negedge ctrl_clk", "posedge dst_clk", "data-hold"):
+                self.assertIn(clue, advice.lower())
+        link, = alert["relatedLocations"]
+        self.assertIn("selector", link["message"]["text"].lower())
+        site = link["physicalLocation"]
+        self.assertEqual(site["artifactLocation"]["uri"], "build/sel.sv")
+        self.assertEqual(site["region"], {"startLine": 8, "startColumn": 5})
+
+    def test_capture_selector_excludes_external_locations_and_unrecognized_fields(self):
+        outside = str(self.root.parent / "outside.sv")
+        fields = {"signal": "top.en", "clock": "b", "edge": "negedge",
+                  "receiver_clock": "b", "receiver_edge": "posedge", "reason": "edge"}
+        row = dict(self.row, capture_selector=dict(fields, driver_file=outside, driver_line=9, extra=outside))
+        self.write([row], [])
+        detail, = self.run_agent("--finding", row["id"])["findings"]
+        self.assertEqual(detail["evidence"]["capture_selector"], fields)
+        self.assertNotIn("outside.sv", json.dumps(detail))
+        result, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+        self.assertNotIn("relatedLocations", result)
+        for invalid in (None, {}, dict(fields, reason=[]), dict(fields, signal=""), dict(fields, edge="time")):
+            self.write([dict(row, capture_selector=invalid)], [])
+            self.run_agent("--finding", row["id"], error=True)
+
     def test_blocking_read_links_the_write_and_its_same_edge_use(self):
         cwd = self.root / "build"
         read = {"signal": "top.tmp", "write_file": str(self.root / "rtl/d.sv"), "write_line": 18, "write_column": 6,

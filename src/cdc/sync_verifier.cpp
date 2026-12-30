@@ -23,6 +23,33 @@ namespace {
 
 using AliasPredecessors = std::unordered_map<std::string, std::vector<std::pair<std::string, bool>>>;
 
+void explainSelector(CrossingReport& row, const FFNode& gate, const FFNode& dest) {
+    const auto& a = *gate.domain;
+    const auto& b = *dest.domain;
+    const auto* from = a.source;
+    const auto* to = b.source;
+    std::string reason = "domain";
+    const char* detail = "Its clock domain differs from the receiver's.";
+    if (from && to && (from == to || (!from->sgdc_domain.empty() && from->sgdc_domain == to->sgdc_domain))) {
+        if (a.edge != b.edge) {
+            reason = "edge";
+            detail = "The registers use opposite edges.";
+        } else if (from->period_ns != to->period_ns) {
+            reason = "period";
+            detail = "The declared periods do not match.";
+        } else if (from->sgdc_edges != to->sgdc_edges) {
+            reason = "waveform";
+            detail = "The declared clock waveforms do not match.";
+        }
+    }
+    auto sel = std::make_shared<CrossingReport::CaptureSelector>(
+        gate.hier_path, from ? from->name : a.canonical_name, to ? to->name : b.canonical_name, reason, a.edge, b.edge);
+    row.rationale += " Selector " + sel->signal + " (" + edgeName(sel->edge) + " " + sel->clock + ") controls " +
+                     dest.hier_path + " (" + edgeName(sel->receiver_edge) + " " + sel->receiver_clock + "). " + detail +
+                     " A downstream copy cannot synchronize this selector.";
+    row.capture_selector = std::move(sel);
+}
+
 struct ResolvedFFDriver {
     const FFNode* ff;
     bool inverted;
@@ -1420,22 +1447,21 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         // a second launch domain controlling which value is sampled.
         if (stages >= 2 && dest_ff && dest_ff->width == 1 && dest_ff->domain &&
             (dest_ff->plain_capture || selected_gate)) {
-            for (const auto& path : dest_ff->load_condition_reads) {
-                const auto* gate = selected_gate ? selected_gate : controlEdge(path, *dest_ff);
-                if (!gate || !gate->source || !gate->source->domain || gate->dest != dest_ff ||
-                    sameCaptureDomain(gate->source->domain, dest_ff->domain) ||
-                    (!gate->control_only && !std::ranges::any_of(gate->bit_routes, &BitRoute::control)))
-                    continue;
-                auto clock = [](const ClockDomain& domain) {
-                    return std::string(edgeName(domain.edge)) + " " +
-                           (domain.source ? domain.source->name : domain.canonical_name);
-                };
-                crossing.rationale += " Selector " + gate->source->hier_path + " (" + clock(*gate->source->domain) +
-                                      ") controls " + dest_ff->hier_path + " (" + clock(*dest_ff->domain) +
-                                      "). Its capture domain differs from the receiver's. A downstream copy cannot "
-                                      "synchronize this selector.";
+            auto conflicting = [&](const FFEdge* gate) {
+                return gate && gate->source && gate->source->domain && gate->dest == dest_ff &&
+                       !sameCaptureDomain(gate->source->domain, dest_ff->domain) &&
+                       (gate->control_only || std::ranges::any_of(gate->bit_routes, &BitRoute::control));
+            };
+            if (!selected_gate) {
+                for (const auto& path : dest_ff->load_condition_reads) {
+                    selected_gate = controlEdge(path, *dest_ff);
+                    if (conflicting(selected_gate))
+                        break;
+                }
+            }
+            if (conflicting(selected_gate)) {
+                explainSelector(crossing, *selected_gate->source, *dest_ff);
                 stages = 0;
-                break;
             }
         }
         if (stages >= 2) {

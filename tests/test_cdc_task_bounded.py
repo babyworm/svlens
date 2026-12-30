@@ -312,8 +312,19 @@ endmodule"""
                 for name, role in (("src", "data"), ("sel", "control")):
                     route, = connections[("top." + name, "top.stage1")]
                     self.assertEqual((route["role"], route["complete"]), (role, True))
-                if not local:
+                if local:
+                    self.assertNotIn("capture_selector", data)
+                else:
                     gate, = (row for row in rows if row["source"] == "top.sel")
+                    selector = data["capture_selector"]
+                    self.assertEqual((selector["signal"], selector["clock"], selector["edge"]),
+                                     ("top.sel", case.selector_clock, case.selector_edge))
+                    self.assertEqual((selector["receiver_clock"], selector["receiver_edge"]), ("dst_clk", "posedge"))
+                    self.assertEqual(selector["reason"], "edge" if case.domain == "dst_neg" else "domain")
+                    self.assertTrue(selector["driver_file"].endswith("top.sv"))
+                    driver = case.rtl.splitlines()[selector["driver_line"] - 1]
+                    self.assertIn("sel <= sel_i;", driver)
+                    self.assertNotIn("capture_selector", gate)
                     self.assertEqual(gate["category"], "CAUTION" if case.domain == "dst_neg" else "VIOLATION")
                     for clue in ("top.sel", f"{case.selector_edge} {case.selector_clock}", "posedge dst_clk"):
                         self.assertIn(clue, data["rationale"])
@@ -331,8 +342,8 @@ endmodule"""
     def test_guard_domain_requires_matching_sgdc_period_and_waveform(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "guard.sgdc")
-            for ctrl, matched in (("B -period 10 -edge {0 5}", True), ("B -period 10 -edge {1 6}", False),
-                                  ("B -period 11 -edge {0 5}", False), ("C -period 10 -edge {0 5}", False)):
+            for ctrl, mismatch in (("B -period 10 -edge {0 5}", None), ("B -period 10 -edge {1 6}", "waveform"),
+                                   ("B -period 11 -edge {0 5}", "period"), ("C -period 10 -edge {0 5}", "domain")):
                 path.write_text("current_design top\nclock -name src_clk -domain A -period 11\n"
                                 "clock -name dst_clk -domain B -period 10 -edge {0 5}\n"
                                 f"clock -name ctrl_clk -domain {ctrl}\n")
@@ -341,8 +352,9 @@ endmodule"""
                         rtl = guard_domains.Sample(site, "ctrl_pos", via_wire).rtl
                         rows, _ = analyze(BIN, rtl, ("--sgdc", str(path), "--network-json"), graph=True)
                         data, = (row for row in rows if row["source"] == "top.src")
-                        expected = ("INFO", "two_ff") if matched else ("VIOLATION", "none")
+                        expected = ("VIOLATION", "none") if mismatch else ("INFO", "two_ff")
                         self.assertEqual((data["category"], data["sync_type"]), expected)
+                        self.assertEqual(data.get("capture_selector", {}).get("reason"), mismatch)
 
     def test_a_local_mux_does_not_clear_an_unverified_capture_control(self):
         for site in ("mux", "mux_case", "task_if", "task_local", "task_case"):

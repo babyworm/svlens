@@ -27,6 +27,7 @@ from bench.cdc_structural.tasks.bindings.branch_effects import designs as branch
 from bench.cdc_structural.tasks.bindings.branch_effects import (
     dynamic_index,
     overlap,
+    overlay,
     split,
 )
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
@@ -473,6 +474,12 @@ class BoundedTasks(unittest.TestCase):
                     self.assertFalse([pair for pair in observe(net) if pair[1] in ("top.q", "top.snapshot")])
                     self.assertEqual([row["task_limit"] for row in rows if row["rule"] == "Setup_task"],
                                      [{"kind": kind, "signal": signal}])
+
+    def test_packed_reassembly_tracks_every_source_and_role_after_a_partial_write(self):
+        for case in overlay.cases():
+            expected = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels
+                        if role != "absent"}
+            self.check_routes(case, expected)
 
     def test_conditional_function_write_replaces_only_its_selected_lane(self):
         self.check_branch_effects(branch_effects.SITES, branch_effects.lane_cases)

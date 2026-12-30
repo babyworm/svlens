@@ -3141,9 +3141,20 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 }
             }
             const auto* select = self(self, *mux->conditions.front().expr, depth + 1);
+            if (!select)
+                return nullptr;
+            // Evaluate the bound guard per call. An if or case has already
+            // become a case equality, but a raw X/Z mux can still merge bits.
+            EvalContext eval(*sub);
+            const auto choice = select->eval(eval);
+            if (choice.isInteger() && !choice.integer().hasUnknown()) {
+                const auto& arm = choice.isTrue() ? mux->left() : mux->right();
+                if (arm.type->isEquivalent(*e.type))
+                    return self(self, arm, depth + 1);
+            }
             auto* yes = self(self, mux->left(), depth + 1);
             auto* no = self(self, mux->right(), depth + 1);
-            if (!select || !yes || !no)
+            if (!yes || !no)
                 return nullptr;
             if (sameTaskSignal(*yes, *no) && yes->type->isMatching(*e.type))
                 return yes;

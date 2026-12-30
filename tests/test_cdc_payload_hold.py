@@ -576,6 +576,17 @@ endmodule
         self.assertEqual(self.task_routes(dynamic, "choose(other, src, here, q)"), [("dut.q", "VIOLATION")])
         self.assertEqual(self.task_routes(dynamic, "choose(1'b0, src, here, q)"), [])
 
+    def test_task_output_binds_four_state_guards_before_selecting_a_route(self):
+        for select, live in (("if (c) x = a; else x = b;", "1"),
+                             ("case (c) 1'bz: x = a; default: x = b; endcase", "z"),
+                             ("case (1'b1) c: x = a; default: x = b; endcase", "1"),
+                             ("x = c ? a : b;", "1xz")):
+            task = f"task automatic choose(input logic c, a, b, output logic x); {select} endtask"
+            for state in "01xz":
+                with self.subTest(select=select, state=state):
+                    routes = self.task_routes(task, f"choose(1'b{state}, src, here, q)")
+                    self.assertEqual([dest for dest, _ in routes], ["dut.q"] if state in live else [])
+
     def test_task_in_another_instance(self):
         # A hierarchical write to u.data_b must never appear on the parent's data_b.
         design = self.task_capture("send", "box u();", "u.store(data_a)")

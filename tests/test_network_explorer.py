@@ -23,6 +23,7 @@ from routes.bit_maps.check_maps import RTL as mapped_rtl
 from routes.bit_maps.check_maps import with_wires
 from routes.fsm_influence.check_fsm import cases as fsm_influence_cases
 from routes.index_reads.check_reads import cases as indexed_cases
+from routes.storage import check_ram_limits as ram_limits
 from tasks.bindings.boundaries.check_labels import undriven
 from tasks.bindings.effects.check_labels import order_probes
 from tasks.bindings.flow.check_flow import loop_cases
@@ -1060,6 +1061,15 @@ clock -name aclk -domain D -period 10
         expect(self.inspector).to_contain_text("feedback")
         self.inspector.get_by_role("button", name="Trace stopped at", exact=False).click()
         expect(self.inspector.locator('[aria-current=true]').filter(has_text="feedback ^ mask_i")).to_have_count(1)
+
+    def test_ram_limit_opens_the_masked_write_from_the_partial_crossing(self):
+        report = self.open_report("cdc", "top", "--extended-checks", "--rtl-context", rtl=ram_limits.design(17, 256))
+        row, = [r for r in report["crossings"] if r["source"] == "top.d" and r["dest"] == "top.mem"]
+        self.finding(row["id"], row["id"])
+        expect(self.page.locator("#nx-path")).to_contain_text("Partial trace")
+        expect(self.inspector).to_contain_text("memory write projection limit of 4,096")
+        self.inspector.get_by_role("button", name="Trace stopped at", exact=False).click()
+        expect(self.inspector.locator("[aria-current=true]").filter(has_text="mem[idx]")).to_have_count(1)
 
     def test_partial_inputs_distinguish_retained_mappings_from_a_lossy_sibling(self):
         rtl = (BENCH.parent / "cdc_structural/routes/limits.sv").read_text()

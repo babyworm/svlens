@@ -1633,6 +1633,8 @@ static void writeTraceIssues(std::ostream& out, uint8_t issues) {
     issue(TraceGap::feedback, "feedback");
     issue(TraceGap::origins, "origin_limit", TraceGap::maxOrigins);
     issue(TraceGap::traversal, "traversal_limit", TraceGap::maxExpansions);
+    for (auto limit : TraceGap::storageLimits)
+        issue(limit.bit, limit.kind, limit.limit);
     out << ']';
 }
 

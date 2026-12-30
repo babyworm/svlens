@@ -281,6 +281,15 @@ unresolved; a selected bit does not establish timing or mode safety.
   can store multiple control slices per slot, retaining individual ranges
   and RTL paths. Only a complete retry replaces the original sample. This
   budget does not limit the total memory of the analysis.
+
+  For a masked memory write loop, the cause and integer `limit` can
+  also identify a bound on candidate rows per select (`storage_row_limit`,
+  256), loop iterations (`storage_iteration_limit`, 256), index expressions
+  across iterations (`storage_binding_limit`, 4,096), or candidate rows
+  accumulated across iterations (`storage_projection_limit`, 4,096).
+  Exceeding one of these bounds discards the whole expansion. The remaining
+  write dependencies can include unrelated columns. Inspect the address,
+  mask and part select at the reported write.
   These rows describe coverage and make no CDC safety claim.
 - `id` -- `<CATEGORY>-<n>` (for example `VIOLATION-1`, `INFO-3`; clock-mux
   records read `VIOLATION-CLKMUX-<n>`, named req/ack reviews

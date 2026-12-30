@@ -26,6 +26,10 @@ function traceReason(n) {
     if (issue.kind==='feedback') return 'possible combinational feedback';
     if (issue.kind==='origin_limit') return 'bit-route limit of '+number(issue.limit);
     if (issue.kind==='traversal_limit') return 'signal expansion limit of '+number(issue.limit);
+    if (issue.kind==='storage_row_limit') return 'memory row limit of '+number(issue.limit);
+    if (issue.kind==='storage_iteration_limit') return 'memory write iteration limit of '+number(issue.limit);
+    if (issue.kind==='storage_binding_limit') return 'memory index binding limit of '+number(issue.limit);
+    if (issue.kind==='storage_projection_limit') return 'memory write projection limit of '+number(issue.limit);
     return issue.kind;
   }).join(' · ');
 }

@@ -77,3 +77,24 @@ and must be marked partial. The address and enable evidence is complete.
 [Indexed field writes](fields/README.md) cover disjoint memory rows
 and columns feeding two independent two-stage receivers. The labels
 test the identity of storage pins separately from bus coherence.
+
+## Masked writes near the expansion limits
+
+Run `python3 -B check_ram_limits.py` with Yosys and the Slang plugin.
+Each line gives the number of two-bit groups, memory depth, guard repeats,
+present pairs and absent pairs. The nine fixtures contain 254,008 present
+and 4,061,716 absent source-to-storage bit pairs. Repeating a guard leaves
+the intended behavior unchanged. These are correlated stress tests.
+
+Each data bit drives just its column in every selectable word. Mask bit i
+controls columns 2i and 2i+1, and each address bit controls all columns.
+The independent check follows launch FF pins to the active memory write
+ports. Only valid word addresses contribute storage pins.
+
+The route regression checks exact data and control at 4, 8 and 16 groups
+with 256 rows, and at 256 groups with two rows and one or 13 guard terms.
+At 17 groups with 256 rows, 257 rows, 257 groups or 14 guard terms, it
+requires an explicit partial trace, the limiting resource, the write site
+and coverage of every potential source. All nine designs must report
+three asynchronous crossings. Coarse dependencies in the four partial
+cases do not count as exact matches.

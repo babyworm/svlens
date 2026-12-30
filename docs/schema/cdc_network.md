@@ -10,7 +10,11 @@ For index `i`, `edges[i]` starts with launch node, capture node and flags.
 The remaining values, if present, refer to representative RTL paths.
 Flag 16 denotes control only and 32 denotes both data and control. Flag
 64 marks a partial trace for this pair. Missing dependencies in a partial
-trace cannot be counted as absent.
+trace cannot be counted as absent. For a masked write that reaches a
+memory expansion limit, a whole-word dependency may cover unrelated
+columns. Read the destination node's `trace_issues` and optional
+`trace_site` even without `--extended-checks`. The issue kinds match
+[`Setup_trace`](cdc_report.md) in the extended findings.
 
 ## Reading bit mappings
 

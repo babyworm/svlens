@@ -82,7 +82,7 @@ namespace {
 constexpr int64_t kAllBits = std::numeric_limits<int64_t>::max();
 // Larger arrays keep the conservative whole-array dependency to bound
 // the number of candidate drivers per dynamic select.
-constexpr int64_t kMaxIndexedRows = 256;
+constexpr int64_t kMaxIndexedRows = TraceGap::maxRows;
 
 struct BitRange {
     int64_t lo = 0;
@@ -120,6 +120,7 @@ struct SignalBits {
     int64_t stride = 0;
     int64_t count = 1;
     bool below = false; // of an inout port: only what its instance and those inside it drive
+    bool row_limit = false;
     std::vector<int64_t> offsets; // only for non-contiguous dimensions such as a[i].rows[j]
     bool operator==(const SignalBits&) const = default;
 
@@ -195,8 +196,9 @@ struct SignalBits {
     void selectRows(slang::ConstantRange declared, int64_t width, svlens::IndexMask mask, int64_t elements = 1,
                     bool down = false) {
         const int64_t rows = declared.fullWidth() / elements;
-        if (rows <= 0 || rows > kMaxIndexedRows / count || width <= 0 || width >= kAllBits / rows ||
-            declared.fullWidth() % elements || bits.hi - bits.lo != rows * width) {
+        row_limit = rows > kMaxIndexedRows / count;
+        if (rows <= 0 || row_limit || width <= 0 || width >= kAllBits / rows || declared.fullWidth() % elements ||
+            bits.hi - bits.lo != rows * width) {
             exact = false;
             return;
         }
@@ -1142,7 +1144,8 @@ enum class LoopTarget { Driver, Capture, Storage };
 
 // Keep a write to dst[i] paired with the reads for that same iteration.
 // Never install a prefix if the loop runs past the projection budget.
-LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& value, LoopTarget use) {
+LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& value, LoopTarget use,
+                        TraceGap* gap = nullptr) {
     const bool capture = use != LoopTarget::Driver;
     using namespace slang::ast;
     if (write.path.empty() || !write.jumps.empty() || write.target != &write.assignment->left() ||
@@ -1212,7 +1215,11 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
     if (!init)
         return {};
     eval.createLocal(var, std::move(init));
-    constexpr size_t maxBindings = 4096;
+    auto capped = [&](uint8_t issue) -> LoopPasses {
+        if (use == LoopTarget::Storage && gap)
+            gap->merge({issue, write.target->sourceRange.start()});
+        return {};
+    };
     LoopPasses passes;
     size_t rows = 0;
     for (;;) {
@@ -1221,8 +1228,12 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
             return {};
         if (more.isFalse())
             break;
-        if (!more.isTrue() || passes.size() == kMaxIndexedRows || indices.size() > maxBindings / (passes.size() + 1))
+        if (!more.isTrue())
             return {};
+        if (passes.size() == TraceGap::maxIterations)
+            return capped(TraceGap::storageIterations);
+        if (indices.size() > TraceGap::maxBindings / (passes.size() + 1))
+            return capped(TraceGap::storageBindings);
         auto& pass = passes.emplace_back();
         size_t dynamic = 0;
         for (size_t i = 0; i < indices.size(); ++i) {
@@ -1245,13 +1256,20 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
         const auto target = signalBits(*write.target);
         // Keep the storage identity. Only expand writes whose dynamic
         // row selection survives binding the column to this iteration.
+        if (target && target->row_limit)
+            return capped(TraceGap::storageRows);
         if (!target || !target->exact || (use == LoopTarget::Storage && !target->stride) ||
             !loop->steps.front()->eval(eval))
             return {};
-        // addDriver creates one driver with its own bindings for each row.
+        // Memory writes share one set of indices across all candidate rows.
+        // addDriver copies them into each driver and needs the product bound.
         rows += target->count;
-        if (indices.size() > maxBindings / rows)
+        if (use == LoopTarget::Storage) {
+            if (rows > TraceGap::maxProjections)
+                return capped(TraceGap::storageProjections);
+        } else if (indices.size() > TraceGap::maxBindings / rows) {
             return {};
+        }
     }
     return passes;
 }
@@ -4990,9 +5008,13 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
             continue;
         LoopPasses passes;
         if (assign.value && assign.assignment && assign.assignment->isNonBlocking() && localValues.empty() &&
-            assign.target->type->isIntegral())
-            passes =
-                loopBindings(assign, *assign.value, dest->storage_depth ? LoopTarget::Storage : LoopTarget::Capture);
+            assign.target->type->isIntegral()) {
+            TraceGap gap;
+            passes = loopBindings(assign, *assign.value,
+                                  dest->storage_depth ? LoopTarget::Storage : LoopTarget::Capture, &gap);
+            if (gap && g_extended)
+                g_extended->incomplete[dest->hier_path].merge(gap);
+        }
         if (passes.empty()) {
             connect(assign, dest, localValues, nullptr);
             continue;
@@ -5230,6 +5252,17 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
                 " The walk reached the " + std::to_string(TraceGap::maxExpansions) + " signal expansion limit.";
             r.recommendation += " Rerun on the smallest enclosing hierarchy that preserves the clock crossing.";
         }
+        bool coarse = false;
+        for (auto limit : TraceGap::storageLimits) {
+            if (issues & limit.bit) {
+                r.rationale +=
+                    " A memory write exceeded the " + std::to_string(limit.limit) + " " + limit.label + " limit.";
+                coarse = true;
+            }
+        }
+        if (coarse)
+            r.recommendation +=
+                " Check the address, write mask and column selects. Whole-word dependencies may include unrelated bits.";
         boundaries->push_back(std::move(r));
     }
 }

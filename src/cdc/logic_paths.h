@@ -17,6 +17,19 @@ namespace sv_cdccheck {
 struct TraceGap {
     static constexpr uint8_t feedback = 1, origins = 2, traversal = 4;
     static constexpr size_t maxOrigins = 4096, maxExpansions = 100000;
+    static constexpr uint8_t storageRows = 8, storageIterations = 16, storageBindings = 32, storageProjections = 64;
+    static constexpr size_t maxRows = 256, maxIterations = 256, maxBindings = 4096, maxProjections = 4096;
+    static constexpr struct StorageLimit {
+        uint8_t bit;
+        const char* kind;
+        const char* label;
+        size_t limit;
+    } storageLimits[] = {
+        {storageRows, "storage_row_limit", "row", maxRows},
+        {storageIterations, "storage_iteration_limit", "loop iteration", maxIterations},
+        {storageBindings, "storage_binding_limit", "index binding", maxBindings},
+        {storageProjections, "storage_projection_limit", "row projection", maxProjections},
+    };
     uint8_t issues = 0;
     slang::SourceLocation site;
 

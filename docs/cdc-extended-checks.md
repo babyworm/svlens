@@ -46,7 +46,7 @@ Dynamic selections and overlapping writers give no such evidence.
 | `Ac_cdc04` | Multiple bits of one register reach the receiving domain through a bus or split chains. A Gray-like name alone no longer bypasses the check. Review the structural encoding evidence and transfer protocol. |
 | `Setup_clock`, `Setup_port`, `Setup_constraint` | Check SDC targets, ambiguous or cyclic generated masters, period and relationship conflicts, unused YAML outputs, skipped groups, and ineffective or repeated delay constraints. |
 | `Setup_false_path`, `Setup_cell`, `Setup_blackbox` | Check exception direction, uninstantiated or conflicting cell declarations and unresolved module boundaries. A timing exception cannot establish safe transfer. |
-| `Setup_trace` | `path` groups FF inputs and outputs with the same incomplete bit evidence. `trace_issues` identifies possible feedback, a bit-route limit or a walk expansion limit. The HTML inspector can open an example stopping point with `--rtl-context`. |
+| `Setup_trace` | `path` groups FF inputs and outputs with the same incomplete bit evidence. `trace_issues` identifies possible feedback, a bit-route limit, a walk expansion limit or a bounded memory write expansion. The HTML inspector can open an example stopping point with `--rtl-context`. |
 
 ## SGDC review
 

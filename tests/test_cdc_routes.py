@@ -58,6 +58,7 @@ from parity.check_parity import cases as parity_cases
 from parity.check_parity import pressure as parity_pressure
 from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
+from storage import check_ram_limits as ram_limits
 from storage.check_pressure import cases as storage_pressure
 from storage.fields.field_cases import cases as field_writes
 from storage.orientation.check_orientation import cases as column_reads
@@ -295,6 +296,50 @@ class RouteEvidence(unittest.TestCase):
                     key = net["nodes"][a]["name"].removeprefix("top.")
                     self.assertEqual(net["bit_maps"][ref]["count"], counts.pop(key))
                 self.assertFalse(counts)
+
+    def test_ram_limit_exact_columns_or_explicit_conservative_fallback(self):
+        limits = {(2, 257): ("storage_row_limit", 256), (257, 2): ("storage_iteration_limit", 256),
+                  (17, 256): ("storage_projection_limit", 4096)}
+        for n, depth, repeats in ram_limits.cases():
+            rtl = ram_limits.design(n, depth, repeats)
+            reason = ("storage_binding_limit", 4096) if repeats == 14 else limits.get((n, depth))
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(groups=n, depth=depth, repeats=repeats, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    self.assertCountEqual(
+                        [(r["source"], r["dest"], r["rule"]) for r in rows if r["category"] == "VIOLATION"],
+                        [("top." + s, "top.mem", "Ac_cdc01") for s in ("idx", "mask", "d")])
+                    node, = [v for v in net["nodes"] if v["name"] == "top.mem"]
+                    setup = [r for r in rows if r["rule"] == "Setup_trace"]
+                    self.assertEqual(len(setup), int(bool(reason and args)))
+                    if reason:
+                        kind, limit = reason
+                        issues = [{"kind": kind, "limit": limit}]
+                        self.assertEqual(node.get("trace_issues"), issues)
+                        self.assertIn("mem[idx]", rtl.splitlines()[node["trace_site"]["line"] - 1])
+                        if args:
+                            self.assertEqual(setup[0]["trace_issues"], issues)
+                            self.assertEqual(setup[0]["path"], ["top.mem"])
+                            self.assertEqual(setup[0]["category"], "INFO")
+                            self.assertIn(str(limit), setup[0]["rationale"])
+                    else:
+                        self.assertNotIn("trace_issues", node)
+                    actual = set()
+                    for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                        self.assertEqual(net["nodes"][b], node)
+                        self.assertEqual(bool(flags & 64), bool(reason))
+                        source = net["nodes"][a]["name"].removeprefix("top.")
+                        item = net["bit_maps"][ref]
+                        if reason:
+                            # Never retain a prefix of the loop as the complete source.
+                            width = {"d": 2 * n, "mask": n, "idx": (depth - 1).bit_length()}[source]
+                            self.assertEqual(item["primary"]["source"], [0, width])
+                            self.assertEqual(item["primary"]["dest"], [0, 2 * n * depth])
+                        else:
+                            actual.update((source, *p) for p in self.mapping_pins(item))
+                    if not reason:
+                        expected = set(ram_limits.pins(n, depth))
+                        self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
 
     def test_ram_loops_keep_distinct_controls_without_repeating_full_coverage_per_row(self):
         for name, rtl, pins in shared_controls():

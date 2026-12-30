@@ -1,6 +1,7 @@
 #include "hold_waveform.h"
 #include "sv-cdccheck/types.h"
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <ostream>
@@ -64,17 +65,19 @@ void HoldWaveform::write(std::ostream& out, const CrossingReport& row, const std
     for (size_t i = 0; i < trace.size(); ++i)
         out << "$comment Step " << i + 1 << ": " << clean(trace[i]) << " $end\n";
 
-    constexpr std::array events{"source_edge", "dest_edge", "source_changed",
-                                "late_change", "capture",   "hold_violation"};
+    constexpr std::array events{"source_edge", "dest_edge",      "source_changed",    "late_change",
+                                "capture",     "hold_violation", "dest_opposite_edge"};
+    const bool opposite = std::ranges::any_of(steps, &Step::opposite_edge);
+    const size_t eventCount = opposite ? events.size() : events.size() - 1;
     out << "$scope module hold $end\n$var integer 32 n step $end\n";
-    for (size_t i = 0; i < events.size(); ++i)
+    for (size_t i = 0; i < eventCount; ++i)
         out << "$var wire 1 e" << i << " " << events[i] << " $end\n";
     if (divider)
         out << "$var integer 32 c parent_edges $end\n";
     declare(out, "state", 'r', registers);
     declare(out, "inputs", 'p', pins);
     out << "$upscope $end\n$enddefinitions $end\n#0\n$dumpvars\nb0 n\n";
-    for (size_t i = 0; i < events.size(); ++i)
+    for (size_t i = 0; i < eventCount; ++i)
         out << "0e" << i << '\n';
     if (divider)
         out << "b0 c\n";
@@ -89,7 +92,8 @@ void HoldWaveform::write(std::ostream& out, const CrossingReport& row, const std
         const auto& s = steps[i];
         const auto time = 10 * (i + 1);
         const bool last = i + 1 == steps.size();
-        const std::array active{s.source_edge, s.dest_edge, s.changed, i + 1 == change_step, last, last};
+        const std::array active{s.source_edge, s.dest_edge, s.changed,      i + 1 == change_step,
+                                last,          last,        s.opposite_edge};
         out << '#' << time - 2 << '\n';
         update(out, 'p', i ? steps[i - 1].after : unknown, s.inputs);
         out << '#' << time << "\nb" << std::bitset<32>(i + 1) << " n\n";

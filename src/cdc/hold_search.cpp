@@ -1756,6 +1756,9 @@ private:
                                    " edge before a capture and the capture.";
             }
             out.check.assumptions = assumptions();
+            if (opposite_replay_ && out.check.status == HoldCheck::Status::Violated)
+                out.check.assumptions.emplace_back("Opposite edges of the destination clock alternate. The source and "
+                                                   "selector load before the first receiving edge.");
             if (const auto& replay = out.check.divider_replay)
                 out.check.assumptions.push_back("The independent parent clock " + replay->parent_clock +
                                                 " can pause between steps. Divider state starts in reset and settles "
@@ -5758,8 +5761,13 @@ private:
                     // Establish clock feasibility before following untracked
                     // registers for a candidate we could never replay.
                     checkClocks(real.size());
-                    if (clock_replay_)
-                        return Outcome::Changes;
+                    static constexpr std::array<size_t, 5> opposite{0, 2, 1, 2, 0};
+                    std::span<const size_t> order;
+                    if (clock_replay_) {
+                        if (!delays.empty() || !replayOpposite(real, opposite))
+                            return Outcome::Changes;
+                        order = opposite;
+                    }
                     resets_off_.clear();
                     named_resets_.clear();
                     settling_.clear();
@@ -5771,7 +5779,8 @@ private:
                     const auto left = effort_;
                     if (!delays.empty())
                         steps_.swap(exactSteps);
-                    writeTrace(real, known, delays, delays.empty() ? steps_ : exactSteps);
+                    writeTrace(real, known, delays, delays.empty() ? steps_ : exactSteps, order);
+                    opposite_replay_ = !order.empty();
                     if (divider_ && !replayDivider(*divider_)) {
                         clock_replay_ = divider_->blocked;
                         doubt_ = divider_->reason;
@@ -6490,7 +6499,7 @@ private:
     // Follows the registers that the search left out as well, so that the RTL can repeat the
     // trace from its start values: in each step an input is 0 unless the step lists it.
     void writeTrace(const std::vector<Fn>& rings, Fn from, const std::vector<Delay>& delays,
-                    const std::vector<std::vector<Fn>>& searchSteps) {
+                    const std::vector<std::vector<Fn>>& searchSteps, std::span<const size_t> order) {
         trace_.clear();
         edge_order_.clear();
         window_.reset();
@@ -6541,6 +6550,7 @@ private:
         }
         const auto record = [&](Bit clock, bool changed, std::string values) {
             auto& step = waveform_->steps.emplace_back(clock == from_, clock == to_, changed, std::move(values));
+            step.opposite_edge = !order.empty() && clock == (to_ ^ 1);
             for (const auto& [pin, after] : pin_levels) {
                 const Fn value = pin == None ? None : picked[pin];
                 step.inputs += waveValue(value);
@@ -6595,9 +6605,14 @@ private:
                 if (variables_[level].kind == Kind::Input && picked[pinOf(level)] == None)
                     picked[pinOf(level)] = picked[level];
             keepPins(state, others, last, picked);
-            for (uint32_t level = 0; level < variables_.size(); ++level)
-                if (variables_[level].kind == Kind::Input && picked[level] == None)
-                    picked[level] = picked[atEdge(level)];
+            for (uint32_t level = 0; level < variables_.size(); ++level) {
+                if (variables_[level].kind != Kind::Input || picked[level] != None)
+                    continue;
+                picked[level] = picked[atEdge(level)];
+                // Drive the priming edges even when either value works.
+                if (!order.empty() && picked[level] == None)
+                    picked[level] = Fn(last[level] == True);
+            }
             for (const auto level : bdd_->support(bdd_->compose(f, picked)))
                 if (open[level] && (variables_[level].after || !others.contains(variables_[level].leaf)))
                     picked[level] = guess[level];
@@ -6611,13 +6626,13 @@ private:
                     delay.pack(packed);
             }
             const auto& current = delays.empty() ? state : packed;
-            while (k > 0 && bdd_->compose(rings[k - 1], current) == True)
+            while (order.empty() && k > 0 && bdd_->compose(rings[k - 1], current) == True)
                 --k;
             if (k == 0)
                 break;
-            size_t c = 0;
+            size_t c = order.empty() ? 0 : order[order.size() - k];
             while (!pick(stepInto(rings[k - 1], current, searchSteps[c])))
-                if (++c == steps_.size())
+                if (!order.empty() || ++c == steps_.size())
                     throw GiveUp{NoTrace};
             findMissed(steps_[c], others, state, picked);
             checkReads(others, state, c, picked);
@@ -7519,6 +7534,52 @@ private:
         return !divider.evidence->ticks.empty() && (!release || release->parent_edge);
     }
 
+    // A free search can schedule two opposite edges independently. Retry
+    // only a witness, never a proof, on a concrete legal order. Prime the
+    // source and selector, sample once, then select, change and capture.
+    bool replayOpposite(std::vector<Fn>& rings, std::span<const size_t> order) {
+        if (clock_replay_->kind != "related_clocks" || query_.schedule || query_.max_depth <= order.size() ||
+            open_gate_ || divider_ || clocks_.size() != 3 || clocks_[2] != (to_ ^ 1) || from_ >> 1 == to_ >> 1 ||
+            !isInput(from_) || !isInput(to_) || word_.size() != 1 || capture_.size() != 1)
+            return false;
+        const Bit source = word_.front(), receiver = capture_.front(), selector = userOf(clocks_[2]);
+        // Require the actual opposite RTL edges on one input, with no
+        // folded gates, asynchronous controls or substituted clock aliases.
+        for (Bit bit : {source, receiver, selector}) {
+            const auto& clock = model_.clocking(bit);
+            if (!isInput(clock.edge) || clock.edge != clockOf(bit) || clock.problem || clock.gate != BitGraph::True ||
+                clock.runs != BitGraph::True || !clock.controls.empty() || !clock.latches.empty() ||
+                !clock.event_symbol || clock.event_symbol != g_.leafOf(clock.edge).symbol ||
+                clock.negative_event != bool(clock.edge & 1))
+                return false;
+        }
+        for (Bit bit : {source, selector}) {
+            const auto input = model_.ungated(bit) & ~Bit(1);
+            if (!isInput(input) || isFixed(input) || isClock(input) || isNamed(input) || isTest(input))
+                return false;
+        }
+        const auto& pins = leavesOf(model_.ungated(receiver));
+        if (pins.size() != 2 || !contains(pins, source) || !contains(pins, selector))
+            return false;
+
+        // Each layer is an exact predecessor, without the shorter paths
+        // retained by reach(). Reject a trace that needs a lucky power-up.
+        std::vector<Fn> exact{project(withoutLate(must_, true), true)};
+        for (const auto c : order | std::views::reverse) {
+            const auto& step = steps_[c];
+            const auto pre = bdd_->before(exact.back(), step, droppable(step, true), true);
+            exact.push_back(project(withoutLate(pre, true), true));
+            if (exact.back() == False)
+                return false;
+        }
+        if (bdd_->both(start(false), exact.back() ^ 1) != False)
+            return false;
+        peak_rings_ = std::max(peak_rings_, exact.size());
+        rings = std::move(exact);
+        clock_replay_.reset();
+        return true;
+    }
+
     // Input clocks must be independent. A register clock must also
     // reproduce every effective tick, including the first one.
     void checkClocks(size_t rounds) {
@@ -7762,6 +7823,7 @@ private:
     std::shared_ptr<const HoldCheck::CaptureWindow> window_;
     std::shared_ptr<const HoldCheck::ClockReplay> clock_replay_;
     std::optional<Divider> divider_;
+    bool opposite_replay_ = false;
     std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there
     std::map<std::string, Word> unsettled_;          // bits by their variable, or other logic
     std::set<std::string> local_inputs_;

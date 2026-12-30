@@ -13,6 +13,7 @@ struct HoldWaveform {
         bool source_edge, dest_edge;
         bool changed = false;
         std::string state, inputs, after;
+        bool opposite_edge = false;
     };
     std::vector<std::string> registers, pins;
     std::string initial;

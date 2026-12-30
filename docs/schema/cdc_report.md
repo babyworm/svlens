@@ -951,6 +951,13 @@ has the path of that port: `top.bus.tx.valid`.
     remains `unproven`. For `kind` equal to `internal_clock`, the search
     cannot establish when a generated or gated clock ticks. For
     `related_clocks`, two edges cannot be scheduled independently.
+    For a single-bit receiver driven by a source FF and a selector FF
+    on the opposite receiver edge, the search can retry a concrete
+    sequence. Both drivers must sample free inputs on direct clocks.
+    The retry primes both drivers, samples once, then updates the selector
+    and source before the next sample. It checks the sequence from all
+    allowed initial states and needs a depth of at least six. A failed
+    retry leaves the transfer unproven. It cannot prove stability.
     `register` identifies a sampling FF, `clock` gives its named RTL event
     signal (empty for an unnamed expression), `event` gives the RTL
     `posedge` or `negedge`, and `edge` describes the effective edge after
@@ -2321,8 +2328,10 @@ Step N occurs at tick 10 × N. In the example above, `late_change` marks
 step 4 at tick 40 and `hold_violation` marks step 5 at tick 50.
 
 * `source_edge` and `dest_edge` are event pulses. A step can also represent
-  another clock or an asynchronous change between edges. VCD comments
-  give the exact sequence, assumptions and any reader-specific samples.
+  another clock or an asynchronous change between edges. On a replay
+  that alternates both edges of the receiver clock, `dest_opposite_edge`
+  marks the intervening selector updates. VCD comments give the exact
+  sequence, assumptions and any reader-specific samples.
 * `source_changed` marks each identified payload change. `late_change`
   selects the first one in the failing window. `capture` and
   `hold_violation` mark the final receiving event.

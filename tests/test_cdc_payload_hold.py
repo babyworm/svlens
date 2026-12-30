@@ -14,6 +14,7 @@ HOLD = Path(__file__).resolve().parent / "cdc/hold"
 sys.path.insert(0, str(HOLD.parents[2]))
 from bench.data_hold.capture_roles.check_roles import cases as role_cases
 from bench.data_hold.divider_replay import circuits
+from bench.data_hold.opposite_edges import designs as opposite_edges
 
 RTL = [HOLD / "payload_hold.sv", HOLD / "hold_search.sv", HOLD / "hold_rules.sv"]
 STARTUP = HOLD.parents[2] / "bench/opentitan/hold_usb_startup"
@@ -1801,6 +1802,65 @@ reset -name {pin} -value {active} -async
         for top in ("open_high_latch", "open_half_cycle"):
             _, (other,) = self.payload(top)
             self.assertNotIn("driver_register", other["hold_check"]["clock_replay"])
+
+    def test_opposite_edge_selector_replays_both_edge_polarities_after_priming(self):
+        for case in opposite_edges.cases():
+            for options in ((), ("--extended-checks", "--network-json")):
+                with self.subTest(case=case.name, options=options), tempfile.TemporaryDirectory() as tmp:
+                    source = Path(tmp, "top.sv")
+                    source.write_text(case.rtl)
+                    kwargs = {"sgdc": case.sgdc} if case.sgdc else {}
+                    _, rows = self.crossings(case.top, *options, "--data-hold-vcd", tmp, rtl=[source], **kwargs)
+                    row, = (r for r in rows if (r["source"], r["dest"]) == (case.source, case.dest))
+                    check = row["hold_check"]
+                    if not case.late:
+                        self.assertEqual(check["status"], "unproven")
+                        self.assertEqual(check["clock_replay"]["kind"], "related_clocks")
+                        self.assertFalse(check["trace"])
+                        self.assertNotIn("vcd", check)
+                        continue
+                    self.assertEqual(check["status"], "violated")
+                    self.assertNotIn("clock_replay", check)
+                    window = check["capture_window"]
+                    self.assertEqual([window[k] for k in ("previous_clock_step", "change_step", "capture_step")],
+                                     [3, 5, 6])
+                    self.assertEqual(len(check["trace"]), 6)
+                    self.assertEqual(check["vcd_change_step"], 5)
+                    self.assertEqual(check["vcd_capture_step"], 6)
+                    self.assertTrue(any("alternate" in a for a in check["assumptions"]))
+                    for i, line in enumerate(check["trace"]):
+                        if i in (0, 4):
+                            self.assertTrue(line.startswith("src_clk edge"), line)
+                        else:
+                            self.assertTrue(line.startswith("dst_clk"), line)
+                            self.assertEqual("falling" in line, (i in (1, 3)) != (case.name == "reverse"))
+                    trace = Path(check["vcd"]).read_text()
+                    self.assertIn("dest_opposite_edge", trace)
+                    # The recorded priming edges must actually drive both pins before the first capture.
+                    priming = trace.partition("#30\n")[0]
+                    self.assertCountEqual(re.findall(r"^0(p\d+)$", priming, re.MULTILINE), ["p0", "p1"])
+                    self.assertNotRegex(trace.split("#10\n", 1)[1], r"\nxp[01]\n")
+                    self.assertEqual(re.findall(r"^#(\d+)\n(?:[^#]*?\n)?1e6$", trace, re.MULTILINE), ["20", "40"])
+
+    def test_opposite_edge_replay_needs_the_whole_schedule_and_direct_input_pins(self):
+        case = opposite_edges.Sample("selector")
+        for before, after, args in (
+            ("", "", ("--data-hold-depth", "5")),
+            ("sel <= sel_i", "sel <= 1'b1", ()),
+            ("src <= src_i", "src <= 1'b1", ()),
+            ("negedge dst_clk", "negedge generated", ()),
+            ("sel <= sel_i", "sel <= ~sel", ()),
+        ):
+            with self.subTest(change=after, args=args), tempfile.TemporaryDirectory() as tmp:
+                text = case.rtl.replace(before, after)
+                if "generated" in after:
+                    text = text.replace("logic sel;", "logic sel; wire generated = dst_clk;")
+                source = Path(tmp, "top.sv")
+                source.write_text(text)
+                _, rows = self.crossings(case.top, *args, "--data-hold-vcd", tmp, rtl=[source])
+                goal, = (r["hold_check"] for r in rows if r["source"] == case.source and r["rule"] == "Ac_cdc01")
+                self.assertNotEqual(goal["status"], "violated")
+                self.assertNotIn("vcd", goal)
 
     def test_clock_replay_identifies_a_blocked_candidate_without_a_waveform(self):
         for top, kind, pin, user in (

@@ -1327,6 +1327,10 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
 
 bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& facts) {
     auto passes = loopBindings(write, *source.value, LoopTarget::Driver);
+    // loopBindings has proved these iterations execute and ruled out
+    // early exits. A pass without another guard drives its lane now.
+    if (!passes.empty())
+        source.unconditional = write.path.size() == 1 && write.guards.empty() && !write.assignment->timingControl;
     for (auto& pass : passes) {
         source.indices = std::move(pass);
         const FixedIndices scope(source.indices);
@@ -3368,6 +3372,17 @@ struct WriteConditions {
         return false;
     }
 
+    // Even always_comb can leave a latch when a conditional assignment
+    // has no default. Check that a default covers the entire fragment.
+    static bool current(const Driver& driver, const std::vector<Driver>& drivers) {
+        if (driver.continuous)
+            return true;
+        return driver.block && std::ranges::any_of(drivers, [&](const Driver& d) {
+                   return d.block == driver.block && d.unconditional && d.exact && !d.target_expr &&
+                          d.target.lo <= driver.target.lo && d.target.hi >= driver.target.hi;
+               });
+    }
+
     bool zeroBit(const InstanceFrame& frame, const Symbol& symbol, int64_t bit, int depth, bool required) {
         if (depth > 64 || --budget < 0)
             return false;
@@ -3375,6 +3390,8 @@ struct WriteConditions {
             cache.emplace(&frame.inst, collectInstanceFacts(frame.inst));
         const auto& facts = cache.at(&frame.inst);
         if (facts.inouts.contains(&symbol))
+            return false;
+        if (const auto* net = symbol.as_if<slang::ast::NetSymbol>(); net && net->getDelay())
             return false;
         const auto found = facts.drivers.find(&symbol);
         if (found == facts.drivers.end()) {
@@ -3401,7 +3418,7 @@ struct WriteConditions {
                 const InstanceFrame child{*d.child, from->path + d.child_path, from};
                 return unique && zeroBit(child, *d.port, lane, depth + 1, required);
             }
-            if (!d.value)
+            if (!d.value || !current(d, found->second))
                 return false;
             if (unique && !d.choice && !d.loop)
                 return zero(*from, *d.value, lane, depth + 1, required);
@@ -3457,12 +3474,7 @@ struct WriteConditions {
         if (!driver.choice || driver.loop)
             return false;
         const auto selected = arms.find({frame.path, driver.choice});
-        // Without a default this may be a latch holding an earlier value.
-        return selected != arms.end() && selected->second != driver.arm &&
-               std::ranges::any_of(drivers, [&](const Driver& d) {
-                   return d.block == driver.block && !d.choice && !d.loop && d.exact &&
-                          d.target.lo <= driver.target.lo && d.target.hi >= driver.target.hi;
-               });
+        return selected != arms.end() && selected->second != driver.arm && current(driver, drivers);
     }
 
     // An asserted guard is already traced separately as a control.
@@ -3682,6 +3694,7 @@ private:
         bool variable_target = false;
         bool local_read = false;
         const ReachingStores* stores = nullptr;
+        bool prior_value = false;
     };
 
     // A signal being resolved: what it found so far and what is left.
@@ -3712,7 +3725,7 @@ private:
             if (visited.size() > limit)
                 return false;
             Task task;
-            expand(*here.frame, here.signal, task, here.stores);
+            expand(here, task);
             for (const auto& origin : task.feed.origins)
                 if (origin.ff)
                     found(origin, here.via.inactive);
@@ -3743,6 +3756,8 @@ private:
             key += '-';
         if (signal.word_read)
             key += '*';
+        if (pending.prior_value)
+            key += '~';
         return key;
     }
 
@@ -3880,7 +3895,7 @@ private:
         task.index = memo_[key].index = ++expansions_;
         task.loop = loop_.size();
         task.key = std::move(key);
-        expand(*pending.frame, pending.signal, task, pending.stores);
+        expand(pending, task);
         if (fold) {
             for (auto& step : task.pending) {
                 step.via.output = bits;
@@ -3934,14 +3949,29 @@ private:
         add(bits);
     }
 
+    // A held address can have been selected before the write. Trace it
+    // without the current guard, even if another input uses the same mux now.
+    void expand(const Pending& pending, Task& task) {
+        const auto* write = write_;
+        if (write) {
+            const auto* net = pending.signal.signal()->as_if<slang::ast::NetSymbol>();
+            if (pending.prior_value || (net && net->getDelay()))
+                write = nullptr;
+        }
+        expand(*pending.frame, pending.signal, task, write, pending.stores);
+        if (write_ && !write)
+            for (auto& step : task.pending)
+                step.prior_value = true;
+    }
+
     // The flop `signal` is, or the signals feeding it.
-    void expand(const InstanceFrame& frame, const SignalBits& signal, Task& task,
+    void expand(const InstanceFrame& frame, const SignalBits& signal, Task& task, const WriteConditions* write,
                 const ReachingStores* stores = nullptr) {
         if (!signal.symbol) {
             if (const auto* owner = signal.external ? frameOf(ownerOf(*signal.external), frames()) : nullptr) {
                 auto local = signal;
                 local.symbol = std::exchange(local.external, nullptr);
-                expand(*owner, local, task);
+                expand(*owner, local, task, write);
             }
             return;
         }
@@ -3955,7 +3985,7 @@ private:
         if (declared == facts.scope_paths.end()) {
             // A nested module names the signals of the module around it.
             if (const auto* owner = ownerOf(symbol); owner && owner != &frame.inst)
-                expand(*frameOf(owner, frames()), signal, task);
+                expand(*frameOf(owner, frames()), signal, task, write);
             else
                 task.feed.undriven = {signal.bits}; // a variable of a package
             return;
@@ -4047,7 +4077,7 @@ private:
                 if (scalar)
                     task.feed.scalar = scalarPath(connection);
                 task.feed.logic |= !isWholeSignal(connection);
-                const auto* selected = write_ && frame.parent ? write_->simplify(*frame.parent, connection) : nullptr;
+                const auto* selected = write && frame.parent ? write->simplify(*frame.parent, connection) : nullptr;
                 auto push = [&](SignalBits read, Projection via) {
                     task.pending.push_back({frame.parent, std::move(read), false, via, connection.sourceRange.start(),
                                             via.operation.empty() ? "input port" : via.operation});
@@ -4175,7 +4205,8 @@ private:
                                                                                                   : nullptr;
                 };
                 if (tracing()) {
-                    const bool disabled = write_ && write_->excluded(from, *driver, drivers->second);
+                    const bool disabled = write && write->excluded(from, *driver, drivers->second);
+                    const bool priorValue = write && !WriteConditions::current(*driver, drivers->second);
                     auto* expression = value;
                     auto push = [&](SignalBits read, Projection via) {
                         via.inactive |= disabled;
@@ -4185,7 +4216,7 @@ private:
                         const bool local = driver->block && read.symbol == &symbol && &from == &frame;
                         const auto* prior = reaching(expression, read);
                         task.pending.push_back({&from, std::move(read), logic, via, expression->sourceRange.start(), op,
-                                                driver->target_expr != nullptr, local, prior});
+                                                driver->target_expr != nullptr, local, prior, priorValue});
                     };
                     const auto target = intersect(bits, driver->target);
                     std::vector<BitRange> overwritten;
@@ -4199,12 +4230,12 @@ private:
                                 overwritten.push_back(part);
                         }
                     }
-                    const auto* selected = write_ && driver->continuous ? write_->simplify(from, *value) : nullptr;
+                    const auto* selected = write && driver->continuous ? write->simplify(from, *value) : nullptr;
                     if (selected) {
                         routeReads(*value, value_bits, {target, driver->exact, false, {}, true}, push);
                         routeReads(*selected, value_bits, {target, driver->exact}, push);
-                    } else if (write_ && driver->loop && write_->blockedRows.contains({from.path, driver})) {
-                        const auto& blocked = write_->blockedRows.at({from.path, driver});
+                    } else if (write && driver->loop && write->blockedRows.contains({from.path, driver})) {
+                        const auto& blocked = write->blockedRows.at({from.path, driver});
                         routeReads(*value, value_bits, {target, driver->exact, false, {}, false, true},
                                    [&](SignalBits read, Projection via) {
                                        if (!via.control && read.stride) {

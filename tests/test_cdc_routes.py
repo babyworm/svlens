@@ -345,6 +345,16 @@ class RouteEvidence(unittest.TestCase):
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
 
+    def test_shared_port_keeps_prior_values_across_latches_and_delays(self):
+        for label, path, rtl, source in port_writes.prior_values():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(label=label, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    pair = ("top." + source, "top." + path)
+                    self.assertIn(pair, [(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"])
+                    self.assertIn(pair, [(net["nodes"][a]["name"], net["nodes"][b]["name"])
+                                         for a, b, *_ in net["edges"]])
+
     def test_shared_port_write_excludes_only_the_read_cone(self):
         for label, path, rtl, expected in port_writes.cases():
             for args in ((), ("--extended-checks",)):

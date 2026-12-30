@@ -222,6 +222,44 @@ class BoundedTasks(unittest.TestCase):
                     self.assertEqual([row["task_limit"] for row in rows if row["rule"] == "Setup_task"],
                                      [{"kind": "argument_order", "signal": "top.saved"}])
 
+    def test_task_rhs_effects_reach_the_caller_with_and_without_a_temporary(self):
+        self.check_branch_effects(("inner", "temporary"))
+
+    def test_overwritten_function_result_still_updates_the_shared_signal(self):
+        case = branch_effects.Sample("direct", "inner", "src")
+        expected = {("top.p", "top.q"): "data", ("top.p", "top.snapshot"): "data",
+                    ("top.t", "top.snapshot"): "control"}
+        for statement in ("q <= choose(a, b, c); q <= a;",
+                          "logic tmp; tmp = choose(a, b, c); tmp = a; q <= tmp;"):
+            rtl = case.rtl.replace("q <= choose(a, b, c);", statement)
+            self.check_routes(SimpleNamespace(name=statement, rtl=rtl), expected)
+
+    def test_task_rhs_effects_do_not_change_an_earlier_nonblocking_sample(self):
+        case = branch_effects.Sample("direct", "inner", "src")
+        rtl = case.rtl.replace("        snapshot <= saved;\n", "")
+        rtl = rtl.replace("q <= choose", "snapshot <= saved; q <= choose")
+        expected = {("top.u", "top.q"): "data", ("top.u", "top.snapshot"): "data"}
+        self.check_routes(SimpleNamespace(name=case.name, rtl=rtl), expected)
+
+    def test_task_rhs_does_not_commit_guarded_or_unordered_effects(self):
+        case = branch_effects.Sample("direct", "inner", "src")
+        helper = "function automatic logic pick(input logic x, y); pick = x; endfunction"
+        base = case.rtl.replace("task automatic", helper + "\n    task automatic")
+        base = base.replace("        snapshot <= saved;\n", "").replace("endtask", "snapshot <= saved; endtask")
+        for statement, kind, signal in (
+            ("if (b) q <= choose(a, b, c);", "write_value", "top.q"),
+            ("q <= b ? choose(a, b, c) : c;", "write_value", "top.q"),
+            ("q <= pick(choose(a, b, c), saved);", "argument_order", "top.saved"),
+            ("q <= pick(saved, choose(a, b, c));", "argument_order", "top.saved"),
+        ):
+            rtl = base.replace("q <= choose(a, b, c);", statement)
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(statement=statement, options=options):
+                    rows, net = analyze(BIN, rtl, (*options, "--network-json"), graph=True)
+                    self.assertFalse([pair for pair in observe(net) if pair[1] in ("top.q", "top.snapshot")])
+                    self.assertEqual([row["task_limit"] for row in rows if row["rule"] == "Setup_task"],
+                                     [{"kind": kind, "signal": signal}])
+
     def test_scratch_values_do_not_hide_state_seen_by_a_later_clock(self):
         for name, rtl, scratch, retained in temporary_cases():
             for args in ((), ("--extended-checks",)):

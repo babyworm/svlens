@@ -2892,6 +2892,9 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         if (!write || write->timingControl)
             return nullptr;
         const auto* lhs = write->left().as_if<NamedValueExpression>();
+        // A complete RHS is evaluated here, even for an NBA. Do not hoist a
+        // guarded effect or commit writes in a child frame before rebinding.
+        const bool orderedRhs = !guarded && !level && !singleUse;
         if (!write->isNonBlocking()) {
             // A blocking write replaces this call's binding. Earlier NBAs
             // keep the value that was current when they were scheduled.
@@ -2915,7 +2918,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             if (write->isCompound())
                 write = writtenOut(*write);
             const size_t before = expansion.expressions;
-            auto* value = bind(bind, write->right(), 0);
+            auto* value = bind(bind, write->right(), 0, false, orderedRhs);
             if (!value || !value->type->isEquivalent(*write->left().type))
                 return nullptr;
             Local saved{value, before - expansion.expressions - 1};
@@ -2927,7 +2930,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             }
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
-        auto* value = bind(bind, write->right(), 0);
+        auto* value = bind(bind, write->right(), 0, false, orderedRhs);
         if (!lhs || !instanceSignal(lhs->symbol))
             return nullptr;
         if (!value || (singleUse && uses != 1))

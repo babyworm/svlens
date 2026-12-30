@@ -659,6 +659,59 @@ TEST_CASE("taskRegisterWrites: shared slices keep call order and the untouched b
             }
 }
 
+TEST_CASE("taskRegisterWrites: automatic output defaults differ from inout history", "[cdc][ast_utils][subroutine]") {
+    using namespace slang::ast;
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module dut(input logic clk, p, t, output logic a, b, output bit c);
+            task automatic update(input logic cond, x, output logic o, inout logic io, output bit z);
+                if (cond) begin o = x; io = x; z = 1; end
+            endtask
+            always @(posedge clk) update(p, t, a, b, c);
+            always @(posedge clk) update(p, t, a, a, c);
+        endmodule
+    )",
+                                                    "task_copy_history");
+    REQUIRE(compiled);
+    const auto& top = compiled.compilation->getRoot().topInstances.front()->body;
+    const auto blocks = top.membersOfType<ProceduralBlockSymbol>();
+    size_t index = 0;
+    for (const auto& block : blocks) {
+        const auto& call = block.getBody().as<TimedStatement>().stmt.as<ExpressionStatement>().expr;
+        const auto* body = sv_cdccheck::taskRegisterWrites(call);
+        if (index++) {
+            CHECK_FALSE(body);
+            continue;
+        }
+        REQUIRE(body);
+        std::vector<const AssignmentExpression*> writes;
+        collectAssignmentExprs(*body, writes);
+        REQUIRE(writes.size() == 1);
+        const std::string states = "01xz";
+        for (char cond : states)
+            for (char data : states)
+                for (char old : states) {
+                    CAPTURE(cond, data, old);
+                    EvalContext eval(ASTContext(top, LookupLocation::max), EvalFlags::IsScript);
+                    eval.pushEmptyFrame();
+                    auto init = [&](const char* name, char bit) {
+                        eval.createLocal(&top.find(name)->as<ValueSymbol>(),
+                                         slang::SVInt::fromString(std::string("1'b") + bit));
+                    };
+                    init("p", cond);
+                    init("t", data);
+                    init("a", '1');
+                    init("b", old);
+                    init("c", '1');
+                    auto value = writes.front()->right().eval(eval);
+                    REQUIRE(value.isInteger());
+                    const auto bits =
+                        cond == '1' ? std::string("3'b") + data + data + "1" : std::string("3'bx") + old + "0";
+                    CHECK(exactlyEqual(value.integer(), slang::SVInt::fromString(bits)));
+                }
+    }
+    CHECK(index == 2);
+}
+
 TEST_CASE("taskRegisterWrites: each blocking arm uses the four-state entry guard", "[cdc][ast_utils][subroutine]") {
     using namespace slang::ast;
     auto compiled = testutils::cdc::compileInlineSV(R"(

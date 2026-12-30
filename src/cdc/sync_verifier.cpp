@@ -1,5 +1,6 @@
 #include "sv-cdccheck/sync_verifier.h"
 #include "bit_model.h"
+#include "slang/ast/symbols/VariableSymbols.h"
 #include "sv-cdccheck/sdc_parser.h"
 
 #include <algorithm>
@@ -1380,6 +1381,18 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         // rather than data. A copy downstream cannot resolve that ambiguity.
         const bool unresolved = edge && edge->has_comb_logic && edge->bit_mapping_missing;
         bool multiple = dest_ff && !dest_ff->self_shift && (dest_ff->overlaps || isMixture(*dest_ff));
+        if (dest_ff && dest_ff->selected_copy.selector && edge && !dest_ff->overlaps && dest_ff->width == 1 &&
+            edge->source && edge->source->variable == dest_ff->selected_copy.data) {
+            // Accept a selected copy only with a direct, independent control
+            // edge from a register in the receiving clock domain.
+            const auto* selector = dest_ff->selected_copy.selector;
+            const auto* gate = findEdge(selector->getHierarchicalPath(), dest_ff->hier_path);
+            multiple = !gate || !gate->source || gate->source->variable != selector || gate->dest != dest_ff ||
+                       !gate->source->domain || !dest_ff->domain || gate->bit_mapping_partial ||
+                       gate->bit_mapping_missing || gate->bit_routes.empty() ||
+                       !std::ranges::all_of(gate->bit_routes, &BitRoute::control) ||
+                       !sameCaptureDomain(gate->source->domain, dest_ff->domain);
+        }
         // An intermediate wire can hide multiple inputs from the first
         // flop's syntactic fan-in. Use the bit graph for scalar logic.
         if (const auto it = data_to_.find(dest_ff);

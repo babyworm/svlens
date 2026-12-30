@@ -322,6 +322,7 @@ struct WriteControls {
 
 // Per-variable assignment info for FF classification (LHS variable + RHS fanin)
 struct FFAssignInfo {
+    FFNode::SelectedCopy selected_copy;
     const slang::ast::Expression* target = nullptr;
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
@@ -410,6 +411,33 @@ static bool hasSequentialEdgeEvent(const std::vector<EventInfo>& events) {
     });
 }
 
+static std::optional<bool> constantBit(const slang::ast::Expression& expr);
+
+static FFNode::SelectedCopy selectedCopy(const slang::ast::ConditionalExpression& mux) {
+    using namespace slang::ast;
+    if (mux.conditions.size() != 1 || mux.conditions.front().pattern)
+        return {};
+    const auto* data = constantBit(mux.right()) ? &mux.left() : constantBit(mux.left()) ? &mux.right() : nullptr;
+    if (!data)
+        return {};
+    const auto& bit = data->unwrapImplicitConversions();
+    if (bit.type->getBitWidth() != 1 || !namedSignal(bit))
+        return {};
+    const auto* guard = &mux.conditions.front().expr->unwrapImplicitConversions();
+    if (const auto* compare = guard->as_if<BinaryExpression>();
+        compare && (compare->op == BinaryOperator::Equality || compare->op == BinaryOperator::CaseEquality)) {
+        const auto& key = compare->right().unwrapImplicitConversions();
+        if (const auto* value = key.getConstant()) {
+            if (!value->isInteger() || value->integer().hasUnknown())
+                return {};
+        } else if (const auto* literal = key.as_if<IntegerLiteral>(); !literal || literal->getValue().hasUnknown())
+            return {};
+        guard = &compare->left().unwrapImplicitConversions();
+    }
+    const auto* selector = namedSignal(*guard);
+    return selector ? FFNode::SelectedCopy{namedSignal(bit), selector} : FFNode::SelectedCopy{};
+}
+
 // Collect the assignments that an expression makes
 static void collectAssignedVars(const slang::ast::Expression& expr, std::vector<FFAssignInfo>& assign_infos,
                                 const WriteControls& controls) {
@@ -444,13 +472,24 @@ static void collectAssignedVars(const slang::ast::Expression& expr, std::vector<
             value = &withoutConversions(gate ? select->left() : select->right());
         }
         splitAssignmentTargets(assignment, [&](std::string lhs_name, std::vector<std::string> rhs_signals,
-                                               const slang::ast::Expression& leaf, const slang::ast::Expression*) {
+                                               const slang::ast::Expression& leaf, const slang::ast::Expression* rhs) {
             FFAssignInfo info;
             info.target = &leaf;
             info.lhs_name = std::move(lhs_name);
             info.rhs_signals = std::move(rhs_signals);
             info.guard_signals = controls.guards;
             info.condition_reads = reads;
+            if (rhs && controls.guards.empty() && !assignment.isCompound() && leaf.type->isIntegral() &&
+                leaf.type->getBitWidth() == 1) {
+                if (const auto* mux = rhs->unwrapImplicitConversions().as_if<slang::ast::ConditionalExpression>()) {
+                    info.selected_copy = selectedCopy(*mux);
+                    if (info.selected_copy.selector) {
+                        const auto& select = *mux->conditions.front().expr;
+                        collectReferencedSignals(select, info.guard_signals);
+                        info.condition_reads.add(select);
+                    }
+                }
+            }
             info.gates = gates;
             info.hold = hold;
             info.declared_path = memberPath;
@@ -3898,6 +3937,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         ff->async_guard = {guard->path, guard->asserted_level};
                     const bool declaredGuard = !asyncReset && guardWrites && clock_db.declaredReset(*ff);
                     const auto& var_infos = infos_by_var[var_name];
+                    if (var_infos.size() == 1)
+                        ff->selected_copy = var_infos.front()->selected_copy;
                     if (ff->storage_depth == 0) {
                         // A memory written from a generate scope has no
                         // varSymbol above; the write target still names

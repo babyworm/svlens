@@ -41,6 +41,9 @@ from bench.cdc_structural.tasks.bindings.branch_effects.shared_updates import (
     designs as shared_updates,
 )
 from bench.cdc_structural.tasks.bindings.branch_effects.words import designs as words
+from bench.cdc_structural.tasks.bindings.branch_effects.words.copyout import (
+    designs as copyout,
+)
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -60,6 +63,7 @@ from bench.cdc_structural.tasks.bindings.temporaries.check_labels import (
     cases as temporary_cases,
 )
 from bench.cdc_structural.tasks.bounded.check_labels import cases
+from bench.cdc_structural.tasks.guarded_capture import designs as guarded
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
 
@@ -95,6 +99,67 @@ class BoundedTasks(unittest.TestCase):
     def test_task_writes_distinct_words_before_the_two_captures(self):
         self.check_word_sites("shared", "full", "case", "binary", "old_guard", "old_rhs",
                               "input", "local", "inline", "same", "nba")
+
+    def test_task_and_inline_gates_have_the_same_capture_role(self):
+        template = """module top(input logic s, d, a, b, output logic q2);
+    logic q1, src, sel;
+    task automatic cap(input logic c, x, output logic r);
+        if (c) r = x; else r = 0;
+    endtask
+    always_ff @(posedge s) src <= a;
+    always_ff @(posedge d) sel <= b;
+    always_ff @(posedge d) STMT
+    always_ff @(posedge d) q2 <= q1;
+endmodule"""
+        for stmt in ("if (sel) q1 <= src; else q1 <= 0;", "cap(sel, src, q1);", "q1 <= sel ? src : 1'b0;",
+                     "q1 <= sel ? src : 0;", "q1 <= sel ? 1'b1 : src;"):
+            with self.subTest(stmt=stmt):
+                rows, net = analyze(BIN, template.replace("STMT", stmt), ("--network-json",), graph=True)
+                row, = rows
+                self.assertEqual((row["category"], row["sync_type"], row["capture_conditions"]),
+                                 ("INFO", "two_ff", ["sel"]))
+                self.assertNotIn("hold_check", row)
+                paths = observe(net)
+                self.assertEqual(paths[("top.src", "top.q1")][0]["role"], "data")
+                self.assertEqual(paths[("top.sel", "top.q1")][0]["role"], "control")
+
+    def test_guarded_capture_requires_the_selector_in_the_sampling_domain(self):
+        for case in guarded.cases():
+            with self.subTest(site=case.site):
+                rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+                expected = {"top.src"}
+                if case.selector_clock != "dst_clk":
+                    expected.add("top.sel")
+                if "other" in case.roles:
+                    expected.add("top.other")
+                self.assertEqual({r["source"] for r in rows}, expected)
+                self.assertEqual(len(rows), len(expected))
+                for row in rows:
+                    result = row["category"], row["sync_type"]
+                    self.assertEqual(result, ("INFO", "two_ff") if case.candidate else ("VIOLATION", "none"))
+                actual = {src[4:]: paths[0]["role"] for (src, dst), paths in observe(net).items()
+                          if dst == "top.stage1"}
+                self.assertEqual(actual, case.roles)
+
+    def test_a_local_mux_does_not_clear_an_unverified_capture_control(self):
+        for site in ("mux", "mux_case", "task_if", "task_local", "task_case"):
+            rtl = guarded.Sample(site).rtl
+            for reason, text in (
+                ("primary", rtl.replace("always_ff @(posedge dst_clk) sel <= sel_i;", "assign sel = sel_i;")),
+                ("other_edge", rtl.replace("posedge dst_clk) sel", "negedge dst_clk) sel")),
+                ("outer", rtl.replace("stage2 <= stage1;", "stage2 <= stage1; if (src_i)")),
+            ):
+                with self.subTest(site=site, reason=reason):
+                    rows, _ = analyze(BIN, text, ("--network-json",), graph=True)
+                    row, = (r for r in rows if r["source"] == "top.src")
+                    self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+
+    def test_task_copyout_keeps_caller_reads_distinct_from_previous_output_writes(self):
+        self.check_word_sites("output", "output_seed", "inout")
+        for case in copyout.cases():
+            expected = {("top." + src, "top." + dst): role for dst, pins in case.pin_roles.items()
+                        for src, role in pins.items() if role != "absent"}
+            self.check_routes(case, expected)
 
     def test_task_blocks_read_their_own_earlier_writes(self):
         self.check_word_sites("double", "double_copy")

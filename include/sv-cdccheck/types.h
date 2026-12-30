@@ -216,6 +216,12 @@ struct FFNode {
     // Owning module instance, excluding generate scopes. Needed to keep
     // leaf-name clock checks from resolving into an unrelated parent module.
     std::string module_path;
+    // A scalar mux can select one FF or a known constant. The selector
+    // must be checked against the clock graph before accepting the copy.
+    struct SelectedCopy {
+        const slang::ast::ValueSymbol* data = nullptr;
+        const slang::ast::ValueSymbol* selector = nullptr;
+    } selected_copy;
     // Signals used in conditions guarding assignments to this FF. These are
     // review clues, not proof that the capture enable is synchronized.
     std::vector<std::string> capture_conditions;

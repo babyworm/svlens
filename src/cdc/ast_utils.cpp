@@ -2626,11 +2626,32 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         return name && name->type->isSimpleBitVector() && port.getType().isMatching(*name->type) &&
                references.emplace(&port, name).second;
     };
+    struct CopyOut {
+        const FormalArgumentSymbol* port;
+        const NamedValueExpression* actual;
+    };
+    std::vector<CopyOut> results;
     std::vector<size_t> pending;
     for (size_t i = 0; !destination && i < args.size(); ++i) {
         // An actual is evaluated once, before the task. Never duplicate
         // side effects or move them inside a branch.
-        if (!args[i] || (formals[i]->direction != ArgumentDirection::In && !addReference(*formals[i], *args[i])))
+        if (!args[i])
+            return nullptr;
+        const auto* port = formals[i];
+        if (port->direction == ArgumentDirection::Out || port->direction == ArgumentDirection::InOut) {
+            const auto* wrapper = args[i]->as_if<AssignmentExpression>();
+            const auto* actual =
+                wrapper && wrapper->isLValueArg() ? wrapper->left().as_if<NamedValueExpression>() : nullptr;
+            if (level || !actual || !actual->type->isSimpleBitVector() ||
+                !(instanceSignal(actual->symbol) || isBlockLocal(actual->symbol)) ||
+                !port->getType().isMatching(*actual->type) || actual->type->getBitWidth() > taskBudget().expressions ||
+                std::ranges::any_of(results,
+                                    [&](const auto& other) { return &other.actual->symbol == &actual->symbol; }))
+                return nullptr;
+            results.push_back({port, actual});
+            continue;
+        }
+        if (port->direction != ArgumentDirection::In && !addReference(*port, *args[i]))
             return nullptr;
         bool needsBinding = false;
         args[i]->visit(makeVisitor([&](auto&, const AssignmentExpression&) { needsBinding = true; },
@@ -2649,11 +2670,14 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             pending.push_back(i);
     }
 
+    if (!results.empty() && (!references.empty() || !pending.empty()))
+        return nullptr;
+
     // Compose permutations of input formals before expanding the first
     // task that does actual work. Keep the call site for diagnostics.
     std::vector<const Expression*> forwarded;
     std::unordered_set<const SubroutineSymbol*> wrappers;
-    while (!destination && references.empty() && pending.empty() && expansion.remaining &&
+    while (!destination && results.empty() && references.empty() && pending.empty() && expansion.remaining &&
            args.size() <= expansion.expressions) {
         const auto& body = sub->getBody();
         const auto* block = body.as_if<BlockStatement>();
@@ -2723,6 +2747,17 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         size_t children = 0;
     };
     std::unordered_map<const ValueSymbol*, Local> locals;
+    // An automatic output starts at its type default, even if the caller
+    // initialized the actual. Only inout copies the incoming value.
+    for (const auto& [port, actual] : results) {
+        Expression* initial = const_cast<NamedValueExpression*>(actual);
+        if (port->direction == ArgumentDirection::Out) {
+            const auto& type = port->getType();
+            initial =
+                nodes.emplace<IntegerLiteral>(nodes, type, type.getDefaultValue().integer(), false, expr.sourceRange);
+        }
+        locals.emplace(port, Local{initial});
+    }
     std::vector<const NamedValueExpression*> effects;
     auto save = [&](const NamedValueExpression& lhs, Local value) {
         if (instanceSignal(lhs.symbol) && !locals.contains(&lhs.symbol))
@@ -3405,7 +3440,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return body ? self(self, *body, guarded) : nullptr;
         }
         const auto* write = effect ? effect->expr.as_if<AssignmentExpression>() : nullptr;
-        if (!write || write->timingControl)
+        if (!write || write->timingControl || (!results.empty() && write->isNonBlocking()))
             return nullptr;
         const auto* lhs = write->left().as_if<NamedValueExpression>();
         // A complete RHS is evaluated here, even for an NBA. Do not hoist a
@@ -3501,8 +3536,21 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
     } else {
         body = expand(expand, sub->getBody(), false);
-        if (!body || effects.empty())
+        if (!body || (effects.empty() && results.empty()))
             return body;
+        if (!effects.empty() && !results.empty())
+            return nullptr;
+        // Snapshot every result before writing any actual. A later formal
+        // may still refer to the caller's pre-call value of an earlier one.
+        for (const auto& [port, actual] : results) {
+            auto* formal = nodes.emplace<NamedValueExpression>(*port, expr.sourceRange);
+            auto* value = reassemble(bind, *formal, 0);
+            if (!value)
+                return nullptr;
+            left.push_back(const_cast<NamedValueExpression*>(actual));
+            right.push_back(value);
+            width += actual->type->getBitWidth();
+        }
     }
     // Bound expressions refer to the call-entry state. Commit all blocking
     // results together so first = exchange(first) can still read old first.

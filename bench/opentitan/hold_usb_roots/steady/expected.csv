@@ -1,0 +1,11 @@
+proof,query,result
+controls,scan_off_writes_disabled,sat
+controls,wrong_clock_reset_gate_csr_or_vbus_equation,unsat
+timing,consistent_periods,sat
+timing,fewer_than_two_main_rises,unsat
+timing,gate_delay_over_18_io_periods,unsat
+timing,previous_before_or_at_u13_or_capture_at_or_after_u17,unsat
+six,local_usb_schedule,sat
+six,nonzero_u13_or_u14_or_wrong_u15_or_zero_u16,unsat
+five,local_usb_schedule,sat
+five,any_nonzero_u13_to_u16,unsat

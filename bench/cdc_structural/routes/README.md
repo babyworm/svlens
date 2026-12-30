@@ -186,10 +186,18 @@ on PATH. Eight sizes from 4,094 to 32,768 selectors each drive a parity
 tree followed by a repeated capture, two different aliases or a capture
 with two direct taps. Three more designs use 5,000, 8,193 and 17,500
 selectors. Each combines a direct branch and a gated copy at an OR gate.
-Check both RTL paths even when they share a pin mapping. The 27 designs
-have 639,909 structural combinations of source bit, destination bit and
-role. The script checks clocks, D pins, both reconverging branches,
+Check both RTL paths even when they share a pin mapping. These 27 control
+designs have 639,909 structural combinations of source bit, destination
+bit and role. The script checks clocks, D pins, both reconverging branches,
 mux arms and selectors, then every reduction input before optimization.
+
+Four more designs exchange one mux arm with the selector. In the mixed
+case alternating bits of the same register drive DATA and control.
+The tap, alias and fork cases must retain all 31,402 pin roles and their
+individual RTL paths. The fanout case sends 4,097 mux results through
+eight independent capture positions. It has 32,792 pin roles. With the
+current storage budget the partial flag and `origin_limit` must remain
+visible for this case.
 
 Each full group of 64 selects skips bit 32. The tap layout also samples
 that bit of the first register as data and uses bit 0 in both roles.

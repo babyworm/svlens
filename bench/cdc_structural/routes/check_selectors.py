@@ -13,15 +13,20 @@ def columns(width):
     return [j + (j >= width // 2) for j in range(width)]
 
 
-def design(n, layout):
+def data_input(mode, j):
+    return mode == "data" or (mode == "mixed" and j % 2 == 0)
+
+
+def design(n, layout, mode="control"):
     outputs = {
         "repeat": "{d2, d2}",
         "tap": "{a0[32], d2, a0[0]}",
         "aliases": "{d1, d2}",
         "forks": "{d2, d2}",
+        "fanout": "{d2, d2, d2, d2, d2, d2, d2, d2}",
     }
     last = 66 * len(list(groups(n))) - 1
-    hi = 2 if layout == "tap" else 1
+    hi = {"tap": 2, "fanout": 7}.get(layout, 1)
     declarations, loads, muxes, terms = [], [], [], []
     for i, width in groups(n):
         declarations.append(f"    logic [{width + 1}:0] a{i};")
@@ -29,7 +34,10 @@ def design(n, layout):
         wires = []
         for j, bit in enumerate(columns(width)):
             wire = f"s{i}_{j}"
-            muxes.append(f"    wire {wire} = a{i}[{bit}] ? l : r;")
+            sel, data = f"a{i}[{bit}]", "l"
+            if data_input(mode, j):
+                sel, data = data, sel
+            muxes.append(f"    wire {wire} = {sel} ? {data} : r;")
             wires.append(wire)
         muxes.append(f"    wire t{i} = ^{{{', '.join(wires)}}};")
         terms.append(f"t{i}")
@@ -61,21 +69,24 @@ def design(n, layout):
     )
 
 
-def labels(n, layout):
+def labels(n, layout, mode="control"):
     """Each source bit, capture bit and role follows from the mux wiring."""
-    for dst in [1] if layout == "tap" else [0, 1]:
+    for dst in [1] if layout == "tap" else range(8 if layout == "fanout" else 2):
         for i, width in groups(n):
-            for bit in columns(width):
-                yield f"a{i}", bit, dst, "control"
-        for data in ("l", "r"):
-            yield data, 0, dst, "data"
+            for j, bit in enumerate(columns(width)):
+                yield f"a{i}", bit, dst, "data" if data_input(mode, j) else "control"
+        yield "r", 0, dst, "data"
+        if mode != "data" or layout == "forks":
+            yield "l", 0, dst, "data"
+        if mode != "control":
+            yield "l", 0, dst, "control"
     if layout == "tap":
         yield "a0", 0, 0, "data"
         yield "a0", 32, 2, "data"
 
 
-def check(n, layout):
-    wires, ffs, cells = read_pins(design(n, layout))
+def check(n, layout, mode="control"):
+    wires, ffs, cells = read_pins(design(n, layout, mode))
 
     def d(name, clock="src_clk"):
         flop = ffs[tuple(wires[name])]
@@ -108,7 +119,7 @@ def check(n, layout):
     if layout == "tap":
         assert capture == [wires["a0"][0], wires["d"][0], wires["a0"][32]]
     else:
-        assert capture == wires["d2"] * 2
+        assert capture == wires["d2"] * (8 if layout == "fanout" else 2)
     assert sorted(parity[wires["d"][0]]) == sorted(
         wires[f"t{i}"][0] for i, _ in groups(n)
     )
@@ -117,14 +128,28 @@ def check(n, layout):
         term = wires[f"t{i}"]
         leaves = [wires[f"s{i}_{j}"][0] for j in range(width)]
         assert sorted(parity.get(term[0], term)) == sorted(leaves)
-        for bit, wire in zip(columns(width), leaves, strict=True):
+        for j, (bit, wire) in enumerate(zip(columns(width), leaves, strict=True)):
             gate = mux[wire]
-            assert gate["A"] == wires["r"] and gate["B"] == wires["l"]
-            assert gate["S"] == [wires[f"a{i}"][bit]]
-    return sum(1 for _ in labels(n, layout))
+            pin = [wires[f"a{i}"][bit]]
+            assert gate["A"] == wires["r"]
+            if data_input(mode, j):
+                assert gate["S"] == wires["l"] and gate["B"] == pin
+            else:
+                assert gate["S"] == pin and gate["B"] == wires["l"]
+    return sum(1 for _ in labels(n, layout, mode))
+
+
+DATA_CASES = (
+    (5000, "tap", "data"),
+    (8193, "aliases", "mixed"),
+    (5000, "forks", "data"),
+    (4097, "fanout", "data"),
+)
 
 
 if __name__ == "__main__":
+    for n, layout, mode in DATA_CASES:
+        print(layout, n, mode, check(n, layout, mode), "pin roles", flush=True)
     for n in (5000, 8193, 17500):
         print("forks", n, check(n, "forks"), "pin roles", flush=True)
     for layout in ("repeat", "tap", "aliases"):

@@ -2864,13 +2864,13 @@ void mergeOrigin(Origin& prior, const Origin& origin, LogicPaths* evidence) {
         prior.operation = origin.operation;
 }
 
-// Mux selectors often share every field except the source range and RTL
-// path. Charge each extra slice by size and retain its exact pin mapping.
+// Mux selectors and reduced data lanes can share every field except the
+// source range and RTL path. Never group a selector with a data operand.
 void packSelectors(Feed& feed) {
     auto& paths = feed.origins;
     auto key = [](const Origin& o) {
-        return std::tuple(o.output.lo, o.output.hi, bool(o.guard), bool(o.logic), bool(o.repeated), o.operation,
-                          o.word_read);
+        return std::tuple(o.control, o.output.lo, o.output.hi, bool(o.guard), bool(o.logic), bool(o.repeated),
+                          o.operation, o.word_read);
     };
     std::map<decltype(key(paths.front())), uint16_t> heads;
     Feed::SelectorRows rows;
@@ -2879,8 +2879,8 @@ void packSelectors(Feed& feed) {
     FFNode* ff = nullptr;
     for (size_t i = 0; i < paths.size(); ++i) {
         const auto& o = paths[i];
-        if (o.ff && !o.port && !o.inactive && o.control && !o.positional && !o.broadcast &&
-            o.loss == Origin::Loss::None && o.source.lo >= 0 && !o.source.empty() && o.source.hi <= UINT16_MAX) {
+        if (o.ff && !o.port && !o.inactive && !o.positional && !o.broadcast && o.loss == Origin::Loss::None &&
+            o.source.lo >= 0 && !o.source.empty() && o.source.hi <= UINT16_MAX) {
             if (ff != o.ff) {
                 heads.clear();
                 ff = o.ff;

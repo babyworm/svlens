@@ -33,6 +33,7 @@ from check_project import (
 from check_project import expected as projection_labels
 from check_readers import readers
 from check_sampled_select import cases as sampled_selects
+from check_selectors import DATA_CASES as selector_data_cases
 from check_selectors import columns as selector_columns
 from check_selectors import design as selector_design
 from check_selectors import labels as selector_pins
@@ -1117,11 +1118,12 @@ endmodule""")
             self.check_projection(f"{name}[{offset}]", rtl, inputs, "top.rx.q")
 
     def test_selector_projection_preserves_gaps_roles_and_individual_paths(self):
-        for count, layout in ((5000, "tap"), (8193, "aliases"), (17500, "repeat"), (19456, "tap"),
-                              (19456, "repeat"), (24577, "tap"), (32768, "tap")):
-            with self.subTest(count=count, layout=layout):
-                rows, net = self.run_case(selector_design(count, layout), "--extended-checks")
-                expected = set(selector_pins(count, layout))
+        controls = ((5000, "tap"), (8193, "aliases"), (17500, "repeat"), (19456, "tap"),
+                    (19456, "repeat"), (24577, "tap"), (32768, "tap"))
+        for count, layout, mode in chain(((n, k, "control") for n, k in controls), selector_data_cases):
+            with self.subTest(count=count, layout=layout, mode=mode):
+                rows, net = self.run_case(selector_design(count, layout, mode), "--extended-checks")
+                expected = set(selector_pins(count, layout, mode))
                 actual, partial = set(), set()
                 for i, (a, b, flags, *path) in enumerate(net["edges"]):
                     name = net["nodes"][a]["name"].removeprefix("top.")
@@ -1130,28 +1132,38 @@ endmodule""")
                         partial.add(name)
                     item = net["bit_maps"][net["edge_bits"][i]]
                     actual.update((name, *p) for p in self.mapping_pins(item))
-                    lanes = [item[k] for k in ("primary", "alternate") if k in item] + item.get("more", [])
+                    if not name.startswith("a"):
+                        continue
+                    examples = [item[k] for k in ("primary", "alternate") if k in item]
                     refs = net.get("more_paths", {}).get(str(i), [])
-                    for j, lane in enumerate(lanes):
-                        if lane["kind"] != "control":
+                    for j, lane in enumerate(examples + item.get("more", [])):
+                        if layout == "tap" and lane["dest"] != [1, 2]:
                             continue
                         src, hi = lane["source"]
                         self.assertEqual(hi, src + 1)
                         index = int(name[1:])
                         position = selector_columns(min(64, count - 64 * index)).index(src)
-                        if j < 2:
+                        if j < len(examples):
                             steps = self.path_names(net, *(path if j else path[:1]))
                         else:
-                            ref = refs if isinstance(refs, int) else refs[j - 2] if refs else path[0]
+                            ref = refs if isinstance(refs, int) else refs[j - len(examples)] if refs else path[0]
                             steps = self.path_names(net, ref)
                         alias = layout == "aliases" and lane["dest"] == [1, 2]
-                        self.assertEqual(steps, [f"top.s{index}_{position}", f"top.t{index}", "top.d", "top.d1",
-                                                 *([] if alias else ["top.d2"]), "top.q"])
+                        prefix = [f"top.s{index}_{position}", f"top.t{index}", "top.d"]
+                        suffix = ["top.d1", *([] if alias else ["top.d2"]), "top.q"]
+                        branch = ["top.first"] if layout == "forks" else []
+                        self.assertEqual(steps, prefix + branch + suffix)
+                        if layout == "forks" and j == 0:
+                            self.assertEqual(self.path_names(net, *path), prefix + ["top.second"] + suffix)
                 self.assertFalse(actual - expected, next(iter(actual - expected), None))
                 missing = expected - actual
                 self.assertTrue({p[0] for p in missing} <= partial)
                 self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), bool(partial))
-                if count <= 24577:
+                if layout == "fanout":
+                    self.assertTrue(missing)
+                    dest, = [n for n in net["nodes"] if n["name"] == "top.q"]
+                    self.assertEqual(dest["trace_issues"], [{"kind": "origin_limit", "limit": 4096}])
+                elif count <= 24577:
                     self.assertEqual(len(missing), 0)
                     self.assertFalse(partial)
 
@@ -1599,22 +1611,19 @@ endmodule"""
                     self.assertCountEqual([r["source"] for r in rows
                                            if r["rule"] == "Ac_cdc01" and r["category"] == "VIOLATION"],
                                           expected.keys())
-                    limited = group is syndrome_pressure
-                    self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), limited)
+                    self.assertFalse(any(r["rule"] == "Setup_trace" for r in rows))
                     for (a, b, flags, *steps), ref in zip(net["edges"], net["edge_bits"], strict=True):
                         self.assertTrue(steps)
                         src = net["nodes"][a]["name"]
                         role, positions = expected.pop(src)
                         self.assertEqual(net["nodes"][b]["name"], "top.q")
-                        self.assertEqual(bool(flags & 64), limited)
+                        self.assertFalse(flags & 64)
                         self.assertEqual(bool(flags & 16), role == "control")
                         bits = net["bit_maps"][ref]
                         kind = "control" if role == "control" else "aligned" if src == "top.payload" else "dependency"
                         self.assertEqual(bits["primary"]["kind"], kind)
-                        if limited:
-                            self.assertTrue(0 < bits["count"] <= len(positions))
-                        else:
-                            self.assertEqual(bits["count"], len(positions))
+                        self.assertEqual(bits["count"], len(positions))
+                        self.assertEqual(set(self.mapping_pins(bits)), {(i, 0, role) for i in positions})
                         for key in ("primary", "alternate"):
                             if key in bits:
                                 lo, hi = bits[key]["source"]
@@ -1691,8 +1700,7 @@ endmodule"""
                     self.assertCountEqual([r["source"] for r in rows
                                            if r["rule"] == "Ac_cdc01" and r["category"] == "VIOLATION"],
                                           expected.keys())
-                    limited = name in {"wide_live", "wide_all"}
-                    self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), limited)
+                    self.assertFalse(any(r["rule"] == "Setup_trace" for r in rows))
                     for (a, b, flags, *steps), ref in zip(net["edges"], net["edge_bits"], strict=True):
                         self.assertEqual(net["nodes"][b]["name"], "top.q")
                         self.assertTrue(steps)
@@ -1700,14 +1708,9 @@ endmodule"""
                         pairs = expected.pop(src)
                         self.assertFalse(flags & 16)
                         bits = net["bit_maps"][ref]
-                        self.assertEqual(bool(flags & 64), bits["count"] < len(pairs), src)
-                        self.assertTrue(0 < bits["count"] <= len(pairs))
-                        if not limited:
-                            self.assertEqual(bits["count"], len(pairs))
-                        elif name == "wide_all":
-                            # Only bit 15 needs sampling. The first 15 bits
-                            # retain all their routes, plus a last-bit example.
-                            self.assertGreater(bits["count"], sum(1 for _, j in pairs if j < 15))
+                        self.assertFalse(flags & 64, src)
+                        self.assertEqual(bits["count"], len(pairs))
+                        self.assertEqual(set(self.mapping_pins(bits)), {(i, j, "data") for i, j in pairs})
                         for key in ("primary", "alternate"):
                             if key not in bits:
                                 continue

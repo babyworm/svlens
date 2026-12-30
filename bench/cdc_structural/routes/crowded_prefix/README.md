@@ -37,8 +37,8 @@ ranges is valid only if it represents the same set of bit pairs.
 `offset_all` shifts the whole capture by eight and writes zeros below it.
 `deep_all` uses 128 launch words and needs more than one partition to
 resolve all 17,422 pairs. The 256-word `wide_all` has 34,830 pairs.
-Only bit 15 exceeds the single-bit limit. The lower 15 capture bits
-must retain all 120 pairs per producer, plus 13 from the extra FF.
+Only bit 15 needs more than 4,096 sources. Compact records for its
+reduction inputs must preserve every pin pair, including that last bit.
 
 ## Single-bit pressure controls
 
@@ -47,8 +47,8 @@ must retain all 120 pairs per producer, plus 13 from the extra FF.
 * `wide_mask` and `wide_clip` omit column 2. Both depend on 3,840 source
   bits. Counting one blocked marker per FF alongside the live bits adds
   257 entries and crosses the 4,096 limit even though the active bits fit.
-* `wide_live` includes all 4,097 source bits at one receiver. Sampled
-  evidence must remain marked partial unless all those bits are represented.
+* `wide_live` includes all 4,097 source bits at one receiver. Every
+  dependency must fit with compact source slices for this same output.
 
 Each active FF is an unprotected data input to the receiver. Expect one
 `Ac_cdc01` violation per active FF. An unchanged alert count cannot prove

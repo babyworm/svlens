@@ -21,9 +21,10 @@ would cancel. The separate `spare` FF drives only the omitted column.
 Each count refers to one design. The first two groups fit a 4,096-entry
 budget after projection to the capture bit. Tracing each check separately
 and combining its contributions at the receiver can recover all evidence.
-For the last group even the final bit pairs exceed that budget. A tool
-that samples them must keep the partial flag. Finding all 66 launch FFs
-does not establish that it kept all 4,158 bit pairs.
+The last group exceeds 4,096 final pairs. Its non-positional inputs share
+a capture bit, so their source offsets and paths can use compact records.
+All 4,158 pairs must remain present, including every active bit of all 66
+launch FFs.
 
 ## Cases and fixed labels
 

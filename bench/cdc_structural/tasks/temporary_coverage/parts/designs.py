@@ -76,7 +76,11 @@ class Sample:
         elif self.name in RETAINED:
             read = f"a[{hi}:1]"
         late = "        a[2] = u;\n" if self.name == "early" else ""
-        return f"""module top(input logic src_clk, dst_clk, p_i, t_i, u_i,
+        return receiver(hi, lo, write, read, late)
+
+
+def receiver(hi, lo, write, read, late=""):
+    return f"""module top(input logic src_clk, dst_clk, p_i, t_i, u_i,
            output logic p, t, u, q, snapshot);
     logic [{hi}:{lo}] a;
     always_ff @(posedge src_clk) begin

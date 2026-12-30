@@ -55,3 +55,22 @@ after synthesis. The SAT checks leave a initially free for covered
 reads and enumerate all eight prior words for the others. The verifier
 also checks the parity inputs, snapshot D and retained high bit at
 proc, opt and synth. Stage-specific FF counts are in inventory.json.
+
+## Exhaustive three-bit reads
+
+Run `python3 -B sweep.py --save masks` for a separate set of 546 cases.
+Each generated SV file is a standalone top module. The CSV marks which
+bits q reads from the previous and current words. Bit 0 of a mask always
+means the rightmost declared bit, including in ascending ranges.
+
+The sweep takes every nonempty read and write mask, both directions and
+right bounds 0, -2 and 5. Each read uses a concatenation. The two
+adjacent two-bit masks also use a fixed range and both indexed forms.
+Of these designs 360 need prior state and 186 do not.
+
+The combined Icarus replay launches all eight previous words followed
+by all eight current words in each design. After 34,944 captures the
+script requires the parity of the selected old and new bits to match
+the RTL. Run `python3 -B test_sweep.py` for the mask and replay tests.
+Many forms describe the same circuit. Keep this sweep separate from
+the 12 manually paired designs and from real-design detection rates.

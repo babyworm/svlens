@@ -73,6 +73,7 @@ from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 from bench.cdc_structural.tasks.stage_order import designs as order
 from bench.cdc_structural.tasks.stage_order import readers
 from bench.cdc_structural.tasks.temporary_coverage import designs as coverage
+from bench.cdc_structural.tasks.temporary_coverage.parts import designs as parts
 
 
 class BoundedTasks(unittest.TestCase):
@@ -156,6 +157,27 @@ class BoundedTasks(unittest.TestCase):
                                           [("top.u", "top.q", "VIOLATION"), ("top.t", "top.snapshot", "VIOLATION")])
                 else:
                     self.assertIn(("top.p", "top.a"), observe(net))
+
+    def test_partial_reads_only_keep_bits_needed_from_a_prior_edge(self):
+        for case in parts.cases():
+            pins = {("top." + src, "top." + dst): "data" for dst, sources in case.pins.items() for src in sources}
+            self.check_routes(case, pins, alert_pairs=[pair for pair in pins if pair[0] != "top.a"])
+
+    def test_partial_reads_respect_fixed_ranges_and_unwritten_indices(self):
+        sample = parts.Sample("split").rtl
+        for fragment, replacement, held in (
+            ("a[1:0]", "a[0 +: 2]", False), ("a[1:0]", "a[1 -: 2]", False),
+            ("a[1:0]", "a[1:0] ^ a[2]", True), ("a[1:0]", "a", True),
+            ("a[1:0]", "a[{p,t}]", True), ("a[1:0]", "a[a[2]]", True),
+            ("a[1] = t;", "if (p) a[1] = t;", True), ("a[1] = t;", "a[p] = t;", True),
+            ("a[1] = t;", "a[1] ^= t;", True), ("a[1] = t;", "a[1] <= t;", True),
+        ):
+            with self.subTest(replacement=replacement):
+                rtl = sample.replace(fragment, replacement)
+                self.assertNotEqual(rtl, sample)
+                _, net = analyze(BIN, rtl, ("--network-json",), graph=True)
+                self.assertEqual("top.a" in net.names, held)
+                self.assertEqual(("top.a", "top.q") in observe(net), held)
 
     def test_an_earlier_blocking_value_reaches_a_read_without_reaching_final_q(self):
         template = """module top(input logic s, r, d, e, en, output logic q, snapshot);

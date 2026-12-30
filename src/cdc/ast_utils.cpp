@@ -30,6 +30,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <ranges>
 #include <string_view>
@@ -1762,14 +1763,13 @@ const slang::ast::Statement* loopBody(const slang::ast::Statement& stmt) {
     }
 }
 
-// The run-time variables that `read` names, and those that the functions it calls read. An expression
-// that is equivalent to `part` does not count.
-static std::unordered_set<const slang::ast::ValueSymbol*> variablesIn(const BlockRead& read,
-                                                                      const slang::ast::Expression* part = nullptr) {
+// Include variables read by callees. A covered select no longer depends on prior storage.
+static std::unordered_set<const slang::ast::ValueSymbol*>
+variablesIn(const BlockRead& read, const std::function<bool(const slang::ast::Expression&)>& covered = {}) {
     using namespace slang::ast;
     std::unordered_set<const ValueSymbol*> found;
     auto select = [&](auto& self, const auto& e) {
-        if (!part || !e.isEquivalentTo(*part))
+        if (!covered || !covered(e))
             self.visitDefault(e);
     };
     auto visitor =
@@ -4045,7 +4045,8 @@ static bool takesKnownPart(const AssignInfo& write) {
 // Whether `read` takes nothing of the variable but the part that `write` names, and the same part
 // if both are in one pass of the loops around them.
 static bool readsOnlyPart(const AssignInfo& write, const BlockRead& read) {
-    return !variablesIn(read, write.target).contains(writtenVariable(*write.target)) && takesKnownPart(write);
+    auto same = [&](const auto& part) { return part.isEquivalentTo(*write.target); };
+    return !variablesIn(read, same).contains(writtenVariable(*write.target)) && takesKnownPart(write);
 }
 
 Reach reaches(const AssignInfo& write, const BlockRead& read) {
@@ -4099,30 +4100,45 @@ bool isBlockLocal(const slang::ast::ValueSymbol& symbol) {
     return scope && scope->asSymbol().kind == slang::ast::SymbolKind::StatementBlock;
 }
 
-// Several fixed blocking stores can overwrite an entire word even though
-// none alone covers the read. Never count the current exchange as a prior store.
+// Reads can use disjoint slices of a word. Only a bit read before its
+// first definite store can require a value from the previous clock edge.
 static bool filledBeforeRead(const slang::ast::ValueSymbol& symbol, std::span<const AssignInfo* const> stores,
                              const BlockRead& read) {
+    using EK = slang::ast::ExpressionKind;
     if (stores.empty() || !symbol.getType().isSimpleBitVector())
         return false;
-    const auto width = symbol.getType().getBitWidth();
-    std::vector<BitSpan> spans;
+    auto part = [&](const slang::ast::Expression& e) -> std::optional<slang::ConstantRange> {
+        if ((e.kind != EK::ElementSelect && e.kind != EK::RangeSelect) || namedSignal(selectedBase(e)) != &symbol)
+            return std::nullopt;
+        return selectedIndices(e, selectedBase(e));
+    };
+    std::vector<slang::ConstantRange> spans;
     for (const auto* store : stores) {
         if (store->statement == read.statement || store->in_loop || store->assignment->isNonBlocking() ||
             store->assignment->timingControl || !fillsPart(*store, read))
             continue;
-        const auto span = constantBitSpan(*store->target);
-        if (span && span->total == width)
+        if (const auto span = part(*store->target))
             spans.push_back(*span);
     }
-    std::ranges::sort(spans, {}, &BitSpan::lsb);
-    int64_t end = 0;
-    for (const auto& span : spans) {
-        if (span.lsb > end)
-            break;
-        end = std::max(end, span.lsb + span.width);
+    if (spans.empty())
+        return false;
+    std::ranges::sort(spans, {}, &slang::ConstantRange::lower);
+    size_t count = 0;
+    for (const auto span : spans) {
+        if (count && span.lower() <= int64_t(spans[count - 1].upper()) + 1) {
+            auto& last = spans[count - 1];
+            last = {last.lower(), std::max(last.upper(), span.upper())};
+        } else
+            spans[count++] = span;
     }
-    return end == width;
+    spans.resize(count);
+    if (spans.front().width() == symbol.getType().getBitWidth())
+        return true;
+    auto covered = [&](const auto& select) {
+        const auto need = part(select);
+        return need && std::ranges::any_of(spans, [&](auto span) { return span.contains(*need); });
+    };
+    return !variablesIn(read, covered).contains(&symbol);
 }
 
 BlockTemporaries blockTemporaries(std::span<const AssignInfo> writes) {

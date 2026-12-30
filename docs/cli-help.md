@@ -1357,6 +1357,13 @@ active edges against the RTL. Increasing
 the search budget cannot establish a missing clock relationship. The
 reported candidate rounds do not describe a confirmed data-hold violation.
 
+For a confirmed `hold_check.divider_replay`, start at the indicated
+reset level. Release it and follow the parent-edge counts in `ticks`
+or the VCD `parent_edges` signal. Each count starts at the previous
+generated event. An optional `release.parent_edge` counts from primary
+reset release and includes the last edge spent in local reset. The
+parent clock may pause. Check fixed timing separately.
+
 ### Synchronizer and clock-mux cells
 
 - `--sync-cell <module>` (repeatable) and the cdc-config `sync_cells` list

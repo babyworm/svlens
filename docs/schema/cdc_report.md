@@ -932,8 +932,9 @@ has the path of that port: `top.bus.tx.valid`.
     An optional `blocker` distinguishes a parent timed against the
     opposite clock (`related_parent`), an exhausted parent-edge budget
     (`parent_depth`) and a divider that reaches a fixed point
-    (`stationary_driver`). The latter two include `failed_step` in the
-    candidate order and cumulative `parent_edges` tried from reset.
+    (`stationary_driver`). An internal control that asserts again during
+    replay gives `control_reasserted`. These last three include `failed_step`
+    in the candidate order and cumulative `parent_edges` tried from reset.
     Increasing `--data-hold-depth` can help with `parent_depth`.
     Other blockers include additional participating clocks
     (`additional_clocks`), an internal asynchronous control of the divider
@@ -957,6 +958,12 @@ has the path of that port: `top.bus.tx.valid`.
     latch gates. `parent_clock` and `parent_event` identify the independent
     input clock and its active edge. `reset` and `reset_active` initialize
     the `state_bits` generator bits. The reset is then released.
+    A divider held in reset by another register can also have `release`.
+    Its `register` and `active` identify the internal asynchronous control
+    and its asserted level. The control deasserts after the one-based
+    `parent_edge` counted from primary reset release. All divider registers
+    sample the old control on that edge. For a two-stage release and a
+    rising toggle, release after edge 2 allows the first rise on edge 3.
     Each entry in `ticks` gives a one-based trace `step` and the number of
     additional `parent_edges` needed since the previous generated event
     or reset. For example a toggle starting at zero needs 1, 2 and 2

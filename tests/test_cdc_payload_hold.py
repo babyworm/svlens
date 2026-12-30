@@ -1572,8 +1572,87 @@ set_case_analysis -name enable -value 1
         self.assertEqual(replay["generated_clock"], "clock_driver.div_q[3]")
         self.assertEqual(replay["folded_gates"], 2)
 
+    def release_case(self, *args, rtl=None, mode: int | None = 0, active=0, aux="AUX", two=True):
+        pin = "rst" if active else "rst_n"
+        sgdc = f"""current_design clock_controls
+clock -name s -domain DATA -period 10
+clock -name p -domain PARENT -period 10
+clock -name aux -domain {aux} -period 10
+reset -name {pin} -value {active} -async
+"""
+        if mode is not None:
+            sgdc += f"set_case_analysis -name mode -value {mode}\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = HOLD / "clock_controls.sv"
+            if rtl is not None:
+                path = Path(tmp) / "controls.sv"
+                path.write_text(rtl)
+            options = ("-D", "TWO") if two else ()
+            _, rows = self.crossings("clock_controls", *options, *args,
+                                     "--data-hold-direct", "clock_controls.stage1",
+                                     "--data-hold-vcd", tmp, rtl=[path], sgdc=sgdc)
+            hold, = [r["hold_check"] for r in rows if r["rule"] == "Ac_cdc04"
+                     and r["source"] == "clock_controls.payload"]
+            if "vcd" in hold:
+                hold["wave"] = Path(hold["vcd"]).read_text()
+            return hold
+
+    def test_divider_release_uses_old_synchronous_state_and_both_reset_polarities(self):
+        base = (HOLD / "clock_controls.sv").read_text()
+        for active in (0, 1):
+            rtl = base
+            if active:
+                rtl = rtl.replace("!rst_n", "rst").replace("negedge rst_n", "posedge rst").replace("rst_n", "rst")
+                rtl = rtl.replace("sync1 <= 1;", "sync1 <= 0;")
+                rtl = rtl.replace("sync1 <= 0; sync2 <= 0;", "sync1 <= 1; sync2 <= 1;")
+                rtl = rtl.replace("negedge sync2", "posedge sync2").replace("!sync2", "sync2")
+            with self.subTest(active=active):
+                hold = self.release_case(rtl=rtl, active=active)
+                self.assertEqual(hold["status"], "violated")
+                replay = hold["divider_replay"]
+                self.assertEqual(replay["reset_active"], active)
+                self.assertEqual(replay["state_bits"], 5)
+                self.assertEqual(replay["release"], {"register": "clock_controls.sync2", "active": active,
+                                                     "parent_edge": 2})
+                self.assertEqual(replay["ticks"], [{"step": 2, "parent_edges": 3}])
+                self.assertIn("clock_controls.sync2", hold["wave"])
+                self.assertIn("b00000000000000000000000000000011 c", hold["wave"])
+
+    def test_divider_release_rejects_a_missing_or_reasserted_reset_and_a_short_budget(self):
+        base = (HOLD / "clock_controls.sv").read_text()
+        for value, blocker in (("0", "stationary_driver"), ("~sync1", "control_reasserted")):
+            with self.subTest(value=value):
+                hold = self.release_case(rtl=base.replace("sync1 <= 1;", f"sync1 <= {value};"))
+                self.assertEqual(hold["status"], "unproven")
+                self.assertEqual(hold["clock_replay"]["blocker"], blocker)
+                self.assertFalse(hold["trace"])
+                self.assertNotIn("vcd", hold)
+        short = self.release_case("--data-hold-depth", "2")
+        self.assertEqual(short["status"], "unproven")
+        self.assertEqual(short["clock_replay"]["blocker"], "parent_depth")
+        free = self.release_case(mode=None)
+        self.assertEqual(free["status"], "unproven")
+        self.assertEqual(free["clock_replay"]["blocker"], "driver_input")
+        self.assertIn("clock_controls.mode", free["reason"])
+        combined = base.replace("negedge sync2", "negedge (sync2 & rst_n)").replace("!sync2", "!(sync2 & rst_n)")
+        self.assertEqual(self.release_case(rtl=combined)["clock_replay"]["blocker"], "internal_control")
+
+    def test_divider_release_precedes_only_the_first_tick_and_respects_the_input_mode(self):
+        base = (HOLD / "clock_controls.sv").read_text()
+        rtl = base.replace("logic [1:0] payload, stage1;", """logic [1:0] armed;
+    always_ff @(posedge div or negedge rst_n)
+        if (!rst_n) armed <= 0;
+        else armed <= armed + 1'b1;
+    logic [1:0] payload, stage1;""").replace("begin stage1 <= payload;", "begin if (armed == 2) stage1 <= payload;")
+        replay = self.release_case(rtl=rtl)["divider_replay"]
+        self.assertEqual([t["parent_edges"] for t in replay["ticks"]], [3, 2, 2])
+        stalled = self.release_case(rtl=rtl, mode=1)
+        self.assertEqual(stalled["status"], "unproven")
+        self.assertEqual(stalled["clock_replay"]["blocker"], "stationary_driver")
+        self.assertNotIn("vcd", stalled)
+
     def test_clock_replay_traces_the_actual_parent_async_control_and_extra_clocks(self):
-        for defs, blocker in (((), "additional_clocks"), (("-D", "TWO"), "internal_control"),
+        for defs, blocker in (((), "additional_clocks"), (("-D", "TWO"), "driver_input"),
                               (("-D", "WIDE"), "additional_clocks")):
             with self.subTest(defs=defs):
                 _, rows = self.crossings("clock_controls", *defs, "--data-hold-direct", "clock_controls.stage1",

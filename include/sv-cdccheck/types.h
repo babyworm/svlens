@@ -605,6 +605,12 @@ struct HoldCheck {
         std::string parent_clock, parent_event, reset;
         int reset_active = 0;
         size_t state_bits = 0, folded_gates = 0;
+        struct Release {
+            std::string reg;
+            int active;
+            size_t parent_edge = 0;
+        };
+        std::optional<Release> release;
         struct Tick {
             size_t step, parent_edges;
         };

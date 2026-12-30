@@ -624,6 +624,8 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
         out << prefix << "Divider replay from " << escape(d->reset) << "=" << d->reset_active << " to "
             << d->generated_event << " " << escape(d->generated_clock) << " on " << d->parent_event << " "
             << escape(d->parent_clock) << ".\n";
+        if (const auto& release = d->release)
+            out << indent << escape(release->reg) << " releases after parent edge " << release->parent_edge << ".\n";
         for (const auto& tick : d->ticks)
             out << indent << "Step " << tick.step << " needs " << tick.parent_edges << " parent edge(s).\n";
     }
@@ -1608,6 +1610,8 @@ std::filesystem::path ReportGenerator::generateHoldVcd(const std::filesystem::pa
                 list << "Parent clock " << d->parent_event << " " << d->parent_clock
                      << " may pause between steps. The VCD parent_edges count restarts at each step.\n\n"
                      << "    Reset  " << d->reset << " active " << d->reset_active << "\n";
+                if (const auto& release = d->release)
+                    list << "    " << release->reg << " releases after parent edge " << release->parent_edge << ".\n";
                 for (const auto& tick : d->ticks)
                     list << "    Step " << tick.step << "  parent_edges=" << tick.parent_edges << "  "
                          << d->generated_event << " " << d->generated_clock << "\n";
@@ -2363,7 +2367,12 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                     << "\", \"parent_clock\": \"" << jsonEscape(d->parent_clock) << "\", \"parent_event\": \""
                     << d->parent_event << "\", \"reset\": \"" << jsonEscape(d->reset)
                     << "\", \"reset_active\": " << d->reset_active << ", \"state_bits\": " << d->state_bits
-                    << ", \"folded_gates\": " << d->folded_gates << ", \"ticks\": [";
+                    << ", \"folded_gates\": " << d->folded_gates;
+                if (const auto& release = d->release)
+                    out << ", \"release\": {\"register\": \"" << jsonEscape(release->reg)
+                        << "\", \"active\": " << release->active << ", \"parent_edge\": " << release->parent_edge
+                        << "}";
+                out << ", \"ticks\": [";
                 for (size_t i = 0; i < d->ticks.size(); ++i)
                     out << (i ? ", " : "") << "{\"step\": " << d->ticks[i].step
                         << ", \"parent_edges\": " << d->ticks[i].parent_edges << "}";

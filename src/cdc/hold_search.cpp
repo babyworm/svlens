@@ -7154,6 +7154,7 @@ private:
         Held released;
         Values state;
         std::shared_ptr<HoldCheck::DividerReplay> evidence;
+        Bit release_bit = 0;
         std::shared_ptr<HoldCheck::ClockReplay> blocked{};
         std::string reason{};
     };
@@ -7302,7 +7303,17 @@ private:
         }
         if (isClock(parent))
             return {};
-        const auto reset = driver.controls.front();
+        const auto control = driver.controls.front();
+        Bit reset = control;
+        if (isRegister(control)) {
+            const auto pin = control & ~Bit(1);
+            if (pin == output || !canTrack(pin))
+                return {};
+            const auto& chain = model_.clocking(pin);
+            if (chain.controls.size() != 1)
+                return {};
+            reset = chain.controls.front();
+        }
         const auto off = bool(reset & 1);
         if (!isInput(reset) || !held_in_reset_.contains(reset >> 1) || held_in_reset_.at(reset >> 1) == off ||
             !running_.contains(reset & ~Bit(1)) || running_.at(reset & ~Bit(1)) != off)
@@ -7310,16 +7321,26 @@ private:
 
         Divider divider{edge, {{reset >> 1, off}}, {}, std::make_shared<HoldCheck::DividerReplay>()};
         Word bits{output};
+        if (isRegister(control)) {
+            divider.release_bit = control & ~Bit(1);
+            bits.push_back(divider.release_bit);
+            divider.evidence->release.emplace(clockPath(control), int(!(control & 1)));
+        }
         for (size_t i = 0; i < bits.size(); ++i) {
             const auto bit = bits[i];
             if (!canTrack(bit) || running_nodes_.contains(bit >> 1))
                 return {};
             const auto info = model_.clocking(bit);
             if (info.edge != parent || info.gate != BitGraph::True || !info.latches.empty() ||
-                info.runs != BitGraph::True || info.controls != driver.controls)
+                info.runs != BitGraph::True || info.controls.size() != 1)
+                return {};
+            const auto clear = info.controls.front();
+            if (clear != control && clear != reset)
                 return {};
             const auto d = model_.ungated(bit);
-            const auto start = constantOf(d, {{reset >> 1, !off}}, {});
+            // Each load must be fixed by its own asserted control alone.
+            // The primary reset must in turn establish the internal one.
+            const auto start = constantOf(d, {{clear >> 1, !(clear & 1)}}, {});
             if (!start)
                 return {};
             divider.state.emplace(bit, *start);
@@ -7340,6 +7361,9 @@ private:
                 }
             }
         }
+        if (const auto& release = divider.evidence->release;
+            release && divider.state.at(divider.release_bit) != release->active)
+            return {};
         if (divider.state.at(output) != bool(edge & 1) || !separateData(divider, parent))
             return {};
         auto& result = *divider.evidence;
@@ -7384,6 +7408,17 @@ private:
                         return false;
                     value = *loaded;
                 }
+                if (auto& release = divider.evidence->release) {
+                    // All flops sampled the old reset. Its release reaches
+                    // the divider after this edge. An assertion could instead
+                    // trigger another load during the settling phase.
+                    if (next.at(divider.release_bit) != release->active) {
+                        if (!release->parent_edge)
+                            release->parent_edge = query_.max_depth - left;
+                    } else if (release->parent_edge) {
+                        return block("control_reasserted", "the internal divider control asserted again.");
+                    }
+                }
                 if (state == next)
                     return block("stationary_driver", "the divider state stopped changing. Check the clock driver.");
                 state.swap(next);
@@ -7393,7 +7428,8 @@ private:
                 }
             }
         }
-        return !divider.evidence->ticks.empty();
+        const auto& release = divider.evidence->release;
+        return !divider.evidence->ticks.empty() && (!release || release->parent_edge);
     }
 
     // Input clocks must be independent. A register clock must also

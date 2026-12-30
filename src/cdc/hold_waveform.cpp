@@ -54,6 +54,9 @@ void HoldWaveform::write(std::ostream& out, const CrossingReport& row, const std
         out << "$comment parent_edges counts " << divider->parent_event << " " << clean(divider->parent_clock)
             << " events to generate " << divider->generated_event << " " << clean(divider->generated_clock)
             << " at each step, starting from " << clean(divider->reset) << "=" << divider->reset_active << ". $end\n";
+    if (divider && divider->release)
+        out << "$comment " << clean(divider->release->reg) << " releases after parent edge "
+            << divider->release->parent_edge << ". $end\n";
     if (periodic)
         out << "$comment Scheduled edges " << p->edges << " $end\n";
     for (const auto& assumption : periodic ? p->assumptions : hold.assumptions)

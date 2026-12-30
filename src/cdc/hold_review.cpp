@@ -852,7 +852,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
             }
             return matched;
         };
-        query.is_quasi_static = [this, match, &query](const BitGraph& graph, const Word& payload) {
+        query.is_quasi_static = [this, match, &query](const BitGraph& graph, const Word& payload, bool record) {
             // A partial match cannot discharge the dependency. Keep the
             // unused declarations independent of bit traversal order.
             std::unordered_set<std::string> patterns;
@@ -861,7 +861,7 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
                 if (!leaf.symbol || !match(*leaf.symbol, leaf.bit, patterns))
                     return false;
             }
-            if (!query.diagnose_direct)
+            if (record && !query.diagnose_direct)
                 auxiliary_patterns_.merge(patterns);
             return true;
         };

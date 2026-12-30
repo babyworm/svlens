@@ -1,6 +1,7 @@
 """Check automatic task expansion against independently simulated FF-pair labels."""
 
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from itertools import chain
@@ -33,6 +34,9 @@ from bench.cdc_structural.tasks.bindings.branch_effects import (
     split,
 )
 from bench.cdc_structural.tasks.bindings.branch_effects import designs as branch_effects
+from bench.cdc_structural.tasks.bindings.branch_effects.correlated import (
+    designs as correlated,
+)
 from bench.cdc_structural.tasks.bindings.branch_effects.shared_updates import (
     designs as shared_updates,
 )
@@ -360,6 +364,76 @@ class BoundedTasks(unittest.TestCase):
                     self.assertIn("glitch", row["recommendation"])
                     role = "data" if name in ("gap", "overlap") else "control"
                     self.assertEqual(observe(net)[pair][0]["role"], role)
+
+    def test_arrival_probe_separates_a_pulse_trigger_from_its_enabling_inputs(self):
+        for mode, pins in (("closed_high", ("a1", "a0", "d", "p")), ("closed_low", ("a1", "a0", "d", "p")),
+                           ("guard", ("a1", "a0", "d", "p")), ("then_only", ("a1",)), ("else_only", ("a0",))):
+            case = correlated.Sample("inline", mode)
+            rows, _ = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+            target = {r["source"].split(".")[-1]: r for r in rows if r["dest"] == "top.snapshot"}
+            for pin in pins:
+                with self.subTest(mode=mode, pin=pin):
+                    row = target[pin]
+                    h = row["hold_check"]
+                    self.assertEqual((row["category"], h["status"], h["trace"]), ("VIOLATION", "unproven", []))
+                    self.assertTrue(h["settled_data_independent"])
+                    self.assertNotIn("vcd", h)
+                    a = h["arrival_probe"]
+                    self.assertEqual((a["trigger"], a["source_bit"], a["dest_bit"]),
+                                     ("top.p", row["source"], row["dest"]))
+                    self.assertEqual(a["role"], "trigger" if pin == "p" else "condition")
+                    self.assertIn("top.p", row["recommendation"])
+                    self.assertIn("arrival", row["recommendation"])
+                    self.assertIn("fixed input" if pin != "p" else "fanout", row["recommendation"])
+                    order = a["order"]
+                    self.assertEqual(sorted(order), list(range(1, 5 if mode == "guard" else 3)))
+                    for i in order:
+                        self.assertEqual(a["expression"].count(f"@{i}"), 1)
+                    d = a["d"]
+                    self.assertEqual(len(d), len(order) + 1)
+                    self.assertEqual(d[0], d[-1])
+                    self.assertEqual(set(d), {"0", "1"})
+                    fixed = {p["signal"]: p["value"] for p in a["fixed_inputs"]}
+                    self.assertNotIn("top.p", fixed)
+                    self.assertNotEqual(fixed["top.d"], fixed["top.u"])
+                    if pin == "p":
+                        self.assertNotIn("flipped_d", a)
+                    else:
+                        self.assertIn(row["source"], fixed)
+                        self.assertEqual(a["flipped_d"], d[0] * len(d))
+            for pin in target.keys() - set(pins):
+                self.assertNotIn("arrival_probe", target[pin].get("hold_check", {}))
+
+    def test_arrival_probe_obeys_quasi_static_and_mode_constraints(self):
+        case = correlated.Sample("inline", "closed_high")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mode.sgdc"
+            for extra, expected in (("quasi_static -name p", None), ("set_case_analysis -name p -value 1", None),
+                                    ("set_case_analysis -name a0 -value 0", None),
+                                    ("set_case_analysis -name u -value 0", "010"),
+                                    ("set_case_analysis -name u -value 1", "101")):
+                with self.subTest(mode=extra):
+                    path.write_text("current_design top\nclock -name src_clk -domain A -period 10\n"
+                                    f"clock -name dst_clk -domain B -period 11\n{extra}\n")
+                    rows, _ = analyze(BIN, case.rtl, ("--network-json", "--sgdc", str(path)), graph=True)
+                    check, = [r["hold_check"] for r in rows if r["source"] == "top.d" and r["dest"] == "top.snapshot"]
+                    self.assertEqual(check.get("arrival_probe", {}).get("d"), expected)
+
+    def test_arrival_probe_requires_an_explicit_binary_pulse_and_complete_operands(self):
+        for name, rtl in arrival_cases():
+            if name not in ("gap", "overlap", "complementary_if"):
+                continue
+            with self.subTest(name=name):
+                rows, _ = analyze(BIN, rtl, ("--network-json",), graph=True)
+                check, = [r["hold_check"] for r in rows if r["source"] == "top.t"]
+                self.assertEqual(check["status"], "unproven")
+                if name == "complementary_if":
+                    self.assertNotIn("arrival_probe", check)
+                    continue
+                a = check["arrival_probe"]
+                self.assertEqual((a["role"], a["trigger"], a["dest_bit"]), ("trigger", "top.t", "top.q"))
+                self.assertEqual(a["d"], "101" if name == "gap" else "010")
+                self.assertEqual(a["fixed_inputs"], [{"signal": "top.p", "value": int(name == "gap")}])
 
     def test_complementary_branches_cover_both_binary_values_without_hiding_gaps(self):
         self.check_branch_cases("complementary_branches")

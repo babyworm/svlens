@@ -526,6 +526,13 @@ std::string unprovenGuidance(const sv_cdccheck::HoldCheck& check) {
     if (check.clock_replay)
         return "Data-hold remains unproven. Verify the clock source and active edges at " +
                check.clock_replay->sampling.reg + ". ";
+    if (const auto& pulse = check.arrival_probe) {
+        std::string note = "Data-hold remains unproven. Check the fanout of " + pulse->trigger +
+                           " and arrival skew at " + pulse->dest_bit + ". ";
+        if (!pulse->flipped_d.empty())
+            note += pulse->source_bit + " is a fixed input that enables this modelled glitch. ";
+        return note + "Verify the glitch in the synthesized logic before changing the crossing. ";
+    }
     if (check.settled_data_independent)
         return "Data-hold remains unproven. Review arrival skew where the paths reconverge and check for a glitch "
                "at the receiving FF. ";

@@ -68,7 +68,7 @@ struct HoldQuery {
     std::vector<DeclaredReset> declared_resets;
     std::vector<CaseAssumption> case_assumptions;
     /// Record SGDC usage only when every bit of this auxiliary transfer is covered.
-    std::function<bool(const BitGraph&, const Word&)> is_quasi_static;
+    std::function<bool(const BitGraph&, const Word&, bool record)> is_quasi_static;
     bool collect_order = false;
     std::optional<HoldSchedule> schedule;
     bool collect_waveform = false;
@@ -79,6 +79,18 @@ struct HoldQuery {
     const FFEdge* witness_edge = nullptr; // explain a replay, never constrain the search
     std::function<const FFNode*(const slang::ast::ValueSymbol&, uint32_t)> clock_driver;
 };
+
+struct ArrivalInput {
+    Bit bit;
+    std::string name;
+    std::optional<bool> level;
+    bool source, trigger;
+};
+
+/// Look for a transient by letting the direct uses of one FF output switch in order.
+std::shared_ptr<HoldCheck::ArrivalProbe> probeArrivals(const BitGraph& graph, Bit root,
+                                                       const std::vector<uint32_t>& cone,
+                                                       const std::vector<ArrivalInput>& inputs);
 
 struct HoldResult {
     HoldCheck check;

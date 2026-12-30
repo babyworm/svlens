@@ -815,6 +815,26 @@ has the path of that port: `top.bus.tx.valid`.
     arrival times at reconvergence. A transient can still reach D. The
     [serial controller cases](../../bench/cdc_structural/routes/fsm_influence/README.md)
     include such an example. This flag never waives a crossing.
+  * An optional `arrival_probe` accompanies `settled_data_independent`.
+    It describes a pulse in a reduced Boolean model with one FF output
+    rising at different times at its direct loads. `trigger` names that
+    bit and `dest_bit` identifies the receiving D input. The reported
+    sender bit `source_bit` may be the trigger (`role: trigger`) or
+    one of the `fixed_inputs` (`role: condition`). Each entry in
+    `fixed_inputs` provides a `signal` and a binary `value`.
+    In `expression`, all numbered copies such as `@1` start at zero.
+    Set them to one in the indicated `order`, one at a time. `d` gives
+    the initial D value followed by one digit after each change.
+    For a condition, `flipped_d` repeats the order with only that bit
+    inverted. For example `101` and `111` show a low pulse disappearing.
+    The diagnostic tries up to four direct uses, seven other input bits
+    and 32 nodes per cone. A missing probe does not establish glitch
+    freedom. The expression describes the reduced graph. Synthesis can
+    move or eliminate its loads. Inspect the netlist, reachable states,
+    arrival delays and the sampling aperture separately. This evidence
+    creates no data-hold violation, event trace or VCD. The
+    [address cases](../../bench/cdc_structural/tasks/bindings/branch_effects/correlated/arrivals/README.md)
+    compare the same experiment across synthesis stages.
   * `mode_masked: true` means an independent SGDC selection prevents
     this sender from affecting any modeled receiver data bit in the
     selected mode. Other inputs can still update the receiver. A mode

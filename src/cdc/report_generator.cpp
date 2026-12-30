@@ -588,6 +588,20 @@ static std::string periodText(double ns) {
 
 static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const char* prefix, const char* indent,
                               const auto& escape) {
+    if (const auto& pulse = hold.arrival_probe) {
+        out << prefix << "Arrival probe (Boolean model only, data-hold unproven)\n"
+            << indent << "Raise " << escape(pulse->trigger) << " at inputs";
+        for (auto pin : pulse->order)
+            out << " @" << pin;
+        out << ". " << escape(pulse->dest_bit) << " D = " << pulse->d << ".\n"
+            << indent << escape(pulse->expression) << "\n";
+        for (const auto& input : pulse->fixed_inputs)
+            out << indent << escape(input.signal) << "=" << int(input.value) << "\n";
+        if (!pulse->flipped_d.empty())
+            out << indent << "Flipping only " << escape(pulse->source_bit) << " gives D = " << pulse->flipped_d
+                << ".\n";
+        out << indent << "Verify the synthesized fanout, launch conditions and actual delays.\n";
+    }
     const auto& fan = hold.fanout_check;
     if (fan) {
         out << prefix << "Fanout Sensitivity\n"
@@ -2511,6 +2525,24 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                 out << ", \"path_exclusion\": \"" << jsonEscape(hold.path_exclusion) << "\"";
             if (hold.settled_data_independent)
                 out << ", \"settled_data_independent\": true";
+            if (const auto& a = hold.arrival_probe) {
+                out << ", \"arrival_probe\": {\"role\": \"" << a->role() << "\", \"trigger\": \""
+                    << jsonEscape(a->trigger) << "\", \"source_bit\": \"" << jsonEscape(a->source_bit)
+                    << "\", \"dest_bit\": \"" << jsonEscape(a->dest_bit) << "\", \"expression\": \""
+                    << jsonEscape(a->expression) << "\", \"d\": \"" << a->d << "\"";
+                if (!a->flipped_d.empty())
+                    out << ", \"flipped_d\": \"" << a->flipped_d << "\"";
+                out << ", \"order\": [";
+                for (size_t i = 0; i < a->order.size(); ++i)
+                    out << (i ? ", " : "") << a->order[i];
+                out << "], \"fixed_inputs\": [";
+                for (size_t i = 0; i < a->fixed_inputs.size(); ++i) {
+                    const auto& input = a->fixed_inputs[i];
+                    out << (i ? ", " : "") << "{\"signal\": \"" << jsonEscape(input.signal)
+                        << "\", \"value\": " << int(input.value) << "}";
+                }
+                out << "]}";
+            }
             if (!hold.copy_lanes.empty()) {
                 out << ", \"copy_lanes\": [";
                 bool first = true;

@@ -1699,6 +1699,7 @@ private:
                     out.check.reason = unused_ + inactivePins("search");
                     if (unreachable_capture_ && independentAtSettledD()) {
                         out.check.settled_data_independent = true;
+                        out.check.arrival_probe = inspectArrivals();
                         out.check.reason += " In this binary model, changing only " + nameOf(query_.payload) +
                                             " cannot change the settled D input of " + nameOf(query_.capture) +
                                             ". Unequal path delays can still cause a glitch.";
@@ -1904,6 +1905,54 @@ private:
             return false;
         }
     }
+    // This diagnostic is independent of the reachability budget. Keep
+    // the operating levels, but do not infer that a launch is reachable.
+    std::shared_ptr<const HoldCheck::ArrivalProbe> inspectArrivals() {
+        if (query_.schedule)
+            return {};
+        try {
+            Effort work{128, false};
+            for (Bit bit : query_.capture) {
+                const Bit root = model_.ungated(bit);
+                const auto& cone = coneOf({&root, 1}, work);
+                if (cone.size() > 32)
+                    continue;
+                std::vector<ArrivalInput> inputs;
+                for (const auto id : cone) {
+                    Bit pin = id << 1;
+                    if (!BitGraph::isLeaf(g_.node(pin))) {
+                        if (case_nodes_.contains(id) || running_nodes_.contains(id))
+                            return {};
+                        continue;
+                    }
+                    if ((!isInput(pin) && !isRegister(pin)) || !g_.leafOf(pin).symbol || selects_.contains(pin))
+                        return {};
+                    std::optional<bool> level;
+                    if (running_.contains(pin))
+                        level = running_.at(pin);
+                    for (const Held* fixed : {&case_nodes_, &running_nodes_})
+                        if (const auto it = fixed->find(id); it != fixed->end()) {
+                            if (level && *level != it->second)
+                                return {};
+                            level = it->second;
+                        }
+                    const bool split = !level && isRegister(pin) && model_.clocking(pin).edge == from_ &&
+                                       !(query_.is_quasi_static && query_.is_quasi_static(g_, {pin}, false));
+                    inputs.push_back({pin, clockPath(pin), level, contains(query_.payload, pin), split});
+                }
+                if (auto probe = probeArrivals(g_, root, cone, inputs)) {
+                    probe->dest_bit = clockPath(bit);
+                    return probe;
+                }
+            }
+        } catch (const GiveUp&) {
+            return {};
+        } catch (const std::exception&) {
+            return {};
+        }
+        return {};
+    }
+
     bool isOpaque(Bit x) const { return g_.node(x).kind == BitGraph::Kind::Opaque; }
     bool isTracked(Bit leaf) const { return tracked_set_.contains(leaf); }
     // Input clocks that are declared to tick together count as one.
@@ -6315,7 +6364,7 @@ private:
                                         return isRegister(bit) && !contains(query_.payload, bit) &&
                                                !contains(query_.capture, bit);
                                     }) &&
-                query_.is_quasi_static(g_, transfer.payload)) {
+                query_.is_quasi_static(g_, transfer.payload, true)) {
                 // One clock pair can group several independent CSR symbols.
                 for (const Bit bit : transfer.payload) {
                     const auto& symbol = *g_.leafOf(bit).symbol;

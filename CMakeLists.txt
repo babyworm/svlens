@@ -254,6 +254,7 @@ add_library(svlens-cdc-lib OBJECT
     src/cdc/fifo_pointer_review.cpp
     src/cdc/fifo_review.cpp
     src/cdc/gray_proof.cpp
+    src/cdc/hold_arrival.cpp
     src/cdc/hold_review.cpp
     src/cdc/hold_search.cpp
     src/cdc/hold_waveform.cpp

@@ -683,6 +683,20 @@ struct HoldCheck {
     bool source_invariant = false; // retains any starting value throughout the declared mode
     bool capture_interval = false; // temporal search closed the interval before capture
     bool settled_data_independent = false; // stable logic only, reconverging paths may still glitch
+    // A split arrival in the reduced Boolean cone does not establish
+    // physical delay, a reachable launch state or a data-hold violation.
+    struct ArrivalProbe {
+        struct Input {
+            std::string signal;
+            bool value;
+        };
+        std::string trigger, source_bit, dest_bit, expression;
+        std::vector<Input> fixed_inputs;
+        std::vector<unsigned> order;
+        std::string d, flipped_d;
+        const char* role() const { return flipped_d.empty() ? "trigger" : "condition"; }
+    };
+    std::shared_ptr<const ArrivalProbe> arrival_probe;
     const char* path_exclusion = nullptr;  // proven absence in this model, no transfer to time
 };
 

@@ -82,8 +82,23 @@ requires `--include-info`.
 
 The agent reports `review_level: "warning"` on these groups, findings and
 comparison entries. It keeps the original `level`, category counts and
-finding key. Warning groups expose `hold_status` and separate each
-data-hold outcome from the others and from ordinary INFO.
+finding key. These data-hold groups expose `hold_status` and separate
+each outcome from the others and from ordinary INFO.
+
+A `Setup_task` INFO row with a `task_limit` kind also gets
+`review_level: "warning"` by default. Expansion of an automatic task
+stopped. Register writes and CDC paths can be missing even when the
+analyzer exits with status zero. This warning preserves the original
+category, counts, finding key and analyzer exit status.
+
+Use `--finding ID` to see the task call in `locations.source`, the stop
+in `locations.dest` and the underlying operation in `locations.task_context`
+when available. Read `evidence.task_limit` for the kind and signal or
+numeric limit. Optional `evidence.task_context` identifies the target
+kind and cause. Only a [default task budget](schema/cdc_report.md#crossings)
+produces `evidence.retry_args` with `["--deep-tasks"]`. Repeat the CDC
+check with that flag and inspect remaining stops and new findings.
+For signal-based stops, inspect the sampling order or unresolved value.
 
 For an `unproven` row with `evidence.hold_check.clock_replay`, inspect the
 reported effective clock. If a register drives this edge, follow
@@ -244,8 +259,11 @@ with a report-local ID and pointer for each unique match.
   different coverage or a renamed endpoint can also hide it.
 * `changed` means the same key has different reported evidence. Compare the
   level, native rule, synchronizer type and stages, declaration and formal
-  check verdicts, including periodic and liveness results. Connectivity
-  comparisons include port widths, driver overlap and issue detail.
+  check verdicts, including periodic and liveness results. For `Setup_task`
+  the comparison tracks the stop kind, limit, signal, target kind and
+  cause. Moving the call, stop or underlying operation alone leaves the
+  evidence unchanged. Connectivity comparisons include port widths,
+  driver overlap and issue detail.
 * `ambiguous` gives the two counts if either side has duplicate keys. Use
   `--match KEY --include-info` on each report separately to inspect them.
 
@@ -369,9 +387,14 @@ names the directory that `--svlens-cwd` resolved to.
 ## What SARIF and PR summaries include
 
 Conn issues of every severity, and VIOLATION, CAUTION and CONVENTION CDC
-crossings, are emitted. INFO with violated or conditional data-hold and
-declared INFO with unproven data-hold produce SARIF warnings with
-`properties.category` set to `INFO`.
+crossings, are emitted. INFO with violated or conditional data-hold,
+declared INFO with unproven data-hold and `Setup_task` stops with a
+`task_limit` kind produce SARIF warnings with `properties.category` set
+to `INFO`. For a task stop, SARIF also puts `task_limit` and any
+`task_context` and `retry_args` in `properties`. The primary location
+points to the stop, falling back to the call. Available call and cause
+sites appear in `relatedLocations`, omitting a call used as the primary site.
+
 The PR views also retain the warning text and original category. Other
 INFO crossings are omitted unless `--include-info` is given, and the
 Markdown summary states how many were omitted. SARIF and PR messages

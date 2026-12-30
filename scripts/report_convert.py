@@ -56,8 +56,8 @@ paths:
 CDC categories:
   VIOLATION, CAUTION, and CONVENTION crossings are emitted. INFO crossings
   with violated or conditional data-hold are review warnings, as are
-  declared INFO crossings with unproven data-hold. Other INFO requires
-  --include-info. WAIVED crossings are never emitted.
+  declared INFO crossings with unproven data-hold and Setup_task stops.
+  Other INFO requires --include-info. WAIVED crossings are never emitted.
 
 Agent review:
   --format agent groups active CDC and connectivity rows. By default this
@@ -133,13 +133,12 @@ def _crossing_endpoint(crossing: dict) -> str:
     return "dest" if crossing.get("dest_file") and crossing.get("dest_line") else "source"
 
 
+def _endpoint_site(row: dict, endpoint: str) -> dict:
+    return {k: row.get(f"{endpoint}_{k}") for k in ("file", "line", "column")}
+
+
 def _crossing_location(crossing: dict, paths: PathMapper) -> dict | None:
-    endpoint = _crossing_endpoint(crossing)
-    return _physical_location({
-        "file": crossing.get(f"{endpoint}_file"),
-        "line": crossing.get(f"{endpoint}_line"),
-        "column": crossing.get(f"{endpoint}_column"),
-    }, paths)
+    return _physical_location(_endpoint_site(crossing, _crossing_endpoint(crossing)), paths)
 
 
 def _hold_warning(row: dict) -> bool:
@@ -151,6 +150,54 @@ def _hold_warning(row: dict) -> bool:
     declaration = row.get("declaration")
     return (hold.get("status") == "unproven" and isinstance(declaration, dict)
             and isinstance(declaration.get("id"), str) and bool(declaration["id"].strip()))
+
+
+def _task_warning(row: dict) -> bool:
+    stop = row.get("task_limit")
+    return (row.get("rule") == "Setup_task" and row.get("category") == "INFO" and isinstance(stop, dict)
+            and isinstance(stop.get("kind"), str) and bool(stop["kind"].strip()))
+
+
+def _review_warning(row: dict) -> bool:
+    return _hold_warning(row) or _task_warning(row)
+
+
+# Only the documented normal budgets have a known larger --deep-tasks setting.
+_TASK_DEFAULTS = {"call_depth": 8, "forwarding": 128, "statements": 128,
+                  "expression_depth": 8, "expressions": 16384}
+
+
+def _task_fields(row: dict) -> dict:
+    # Keep source coordinates out of comparison state and raw paths out of exports.
+    stop = row["task_limit"]
+    fields: dict = {"task_limit": {k: stop[k] for k in ("kind", "limit", "signal") if k in stop}}
+    context = row.get("task_context")
+    if isinstance(context, dict) and ("target_kind" in context or "cause" in context):
+        fields["task_context"] = {k: context[k] for k in ("target_kind", "cause") if k in context}
+    if ("signal" not in stop and type(stop.get("limit")) is int
+            and stop["limit"] == _TASK_DEFAULTS.get(stop["kind"])):
+        fields["retry_args"] = ["--deep-tasks"]
+    return fields
+
+
+def _task_advice(row: dict) -> str:
+    fields = _task_fields(row)
+    stop = fields["task_limit"]
+    reason = stop["kind"]
+    if stop.get("signal"):
+        reason += f" for {stop['signal']}"
+    elif "limit" in stop:
+        reason += f" limit {stop['limit']}"
+    context = fields.get("task_context", {})
+    if context.get("cause"):
+        reason += f" ({context.get('target_kind', 'value')}, {context['cause']})"
+    advice = str(row.get("recommendation") or "").removeprefix("[Setup_task] ").strip()
+    if "retry_args" in fields:
+        advice = "Repeat the same CDC check with --deep-tasks and inspect any remaining stops."
+    elif not advice or "--deep-tasks" in advice:
+        advice = "Inspect the call and trace the sampled values and register writes in a smaller example."
+    return (f"Expansion of {row.get('source', 'the task')} stopped at {reason}. "
+            f"Register writes and CDC paths may be missing. {advice}")
 
 
 _HOLD_SCOPE_REVIEW = {
@@ -245,6 +292,8 @@ def _hold_advice(row: dict) -> str:
 def _crossing_detail(crossing: dict) -> str:
     """Actionable text for a crossing, never 'synchronization is required'
     for a crossing svlens already recognized as synchronized."""
+    if _task_warning(crossing):
+        return _task_advice(crossing)
     advice = _hold_advice(crossing)
     recommendation = crossing.get("recommendation") or ""
     if advice and "--declare" in recommendation:
@@ -263,7 +312,7 @@ def _emitted_crossings(cdc: dict, include_info: bool) -> list[dict]:
     emitted = []
     for crossing in cdc.get("crossings", []):
         category = crossing.get("category", "")
-        if category not in CDC_LEVEL or (category == "INFO" and not include_info and not _hold_warning(crossing)):
+        if category not in CDC_LEVEL or (category == "INFO" and not include_info and not _review_warning(crossing)):
             continue
         emitted.append(crossing)
     return emitted
@@ -273,7 +322,7 @@ def _omitted_info(cdc: dict | None, include_info: bool) -> int:
     if not cdc or include_info:
         return 0
     return sum(1 for crossing in cdc.get("crossings", [])
-               if crossing.get("category") == "INFO" and not _hold_warning(crossing))
+               if crossing.get("category") == "INFO" and not _review_warning(crossing))
 
 
 def _conn_findings(report: dict, paths: PathMapper) -> list[dict]:
@@ -305,20 +354,39 @@ def _cdc_findings(report: dict, paths: PathMapper, include_info: bool) -> list[d
         rule = "CDC/" + (crossing.get("rule") or "UNKNOWN")
         source = crossing.get("source", "<unknown source>")
         dest = crossing.get("dest", "<unknown destination>")
+        # A task stop has no source-to-destination register pair.
+        task = _task_warning(crossing)
         endpoint = _crossing_endpoint(crossing)
-        location: dict = {"logicalLocations": [{"fullyQualifiedName":
-                    dest if endpoint == "dest" else source}]}
+        name = source if task or endpoint == "source" else dest
+        location: dict = {"logicalLocations": [{"fullyQualifiedName": name}]}
         physical = _crossing_location(crossing, paths)
         if physical:
             location["physicalLocation"] = physical
+        prefix = "" if task else f"{source} -> {dest}: "
         result: dict = {
             "ruleId": rule,
             "level": CDC_LEVEL[crossing["category"]],
-            "message": {"text": f"{source} -> {dest}: {_crossing_detail(crossing)}"},
+            "message": {"text": prefix + _crossing_detail(crossing)},
             "locations": [location],
         }
-        if _hold_warning(crossing):
+        if _review_warning(crossing):
             result.update(level="warning", properties={"category": crossing["category"]})
+        if task:
+            result["properties"].update(_task_fields(crossing))
+            related = []
+            if endpoint == "dest":
+                call = _physical_location(_endpoint_site(crossing, "source"), paths)
+                if call and not physical:
+                    location["physicalLocation"] = call
+                elif call:
+                    related.append(("Task call", call))
+            context = crossing.get("task_context")
+            cause = _physical_location(context, paths) if isinstance(context, dict) else None
+            if cause:
+                related.append(("Expansion cause", cause))
+            if related:
+                result["relatedLocations"] = [{"id": i, "message": {"text": label}, "physicalLocation": site}
+                                              for i, (label, site) in enumerate(related, 1)]
         findings.append(result)
     return findings
 
@@ -430,14 +498,13 @@ def to_pr_comments(conn: dict | None, cdc: dict | None,
             physical = _crossing_location(crossing, paths)
             if not physical:
                 continue
+            pair = "" if _task_warning(crossing) else f"{crossing.get('source', '?')} → {crossing.get('dest', '?')}. "
             comments.append({
                 "path": physical["artifactLocation"]["uri"],
                 "line": physical["region"]["startLine"],
                 "side": "RIGHT",
                 "body": f"svlens {crossing.get('rule') or 'CDC'} "
-                        f"({crossing.get('category', 'INFO')}): "
-                        f"{crossing.get('source', '?')} → {crossing.get('dest', '?')}. "
-                        f"{_crossing_detail(crossing)}",
+                        f"({crossing.get('category', 'INFO')}): {pair}{_crossing_detail(crossing)}",
             })
     return comments[:max_items]
 
@@ -611,6 +678,8 @@ def _review_advice(kind: str, row: dict) -> str:
         if row["type"] in ("EXPECT_MISSING", "EXPECT_FORBIDDEN"):
             return "Check both endpoint bindings and verify the intended bit dependencies against the interface spec."
         return "Trace the named port to its driver and consumers. Check the parent instance before changing shared RTL."
+    if _task_warning(row):
+        return _task_advice(row)
     if "ready_check" in row:
         return _source_advice(row["ready_check"], True)
     if "accept_check" in row:
@@ -662,6 +731,12 @@ def _review_location(site: dict, paths: PathMapper) -> dict | None:
 def _review_evidence(row: dict, limit: int, paths: PathMapper | None = None) -> dict:
     # Keep both ends of a witness, especially the failure edge. Offsets inside
     # this excerpt are not cycle numbers. The JSON pointer locates the full row.
+    if paths is not None and _task_warning(row):
+        fields = _task_fields(row)
+        row = {k: v for k, v in row.items() if k not in ("task_limit", "task_context", "retry_args")}
+        row.update(fields)
+        if "retry_args" not in row and "--deep-tasks" in str(row.get("recommendation") or ""):
+            row.pop("recommendation")
     result = {}
     for key, value in row.items():
         if key in ("file", "line", "column", "source_file", "source_line", "source_column",
@@ -700,8 +775,9 @@ def _review_detail(paths: PathMapper, item: tuple, limit: int) -> dict:
     kind, index, finding, key, row = item
     locations = {}
     if kind == "cdc":
-        sites = {role: {k: row.get(role + "_" + k) for k in ("file", "line", "column")}
-                 for role in ("source", "dest")}
+        sites = {role: _endpoint_site(row, role) for role in ("source", "dest")}
+        if _task_warning(row) and isinstance(row.get("task_context"), dict):
+            sites["task_context"] = row["task_context"]
     else:
         sites = {"issue": row}
         for role in ("source_binding", "dest_binding"):
@@ -717,7 +793,7 @@ def _review_detail(paths: PathMapper, item: tuple, limit: int) -> dict:
               "rule": row["rule"] if kind == "cdc" else _conn_rule(row),
               "locations": locations, "evidence": _review_evidence(row, limit, paths if kind == "cdc" else None),
               "review": _review_advice(kind, row)}
-    if kind == "cdc" and _hold_warning(row):
+    if kind == "cdc" and _review_warning(row):
         detail["review_level"] = "warning"
     if kind == "conn":
         port = _recheck_port(row)
@@ -1005,7 +1081,7 @@ def _review_rows(kind: str, report: dict, include_info: bool):
             continue
         if not isinstance(level, str) or level not in (CDC_LEVEL if cdc else CONN_LEVEL):
             raise ValueError(f"invalid {kind} level at row {i}")
-        if level == "INFO" and not include_info and not (cdc and _hold_warning(row)):
+        if level == "INFO" and not include_info and not (cdc and _review_warning(row)):
             continue
         if cdc:
             finding = row.get("id")
@@ -1105,8 +1181,10 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
         if not isinstance(row["declaration"], dict):
             raise ValueError("invalid CDC declaration")
         state["declaration"] = {k: v for k, v in row["declaration"].items() if k != "original_id"}
-    if _hold_warning(row):
+    if _review_warning(row):
         state["review_level"] = "warning"
+    if _task_warning(row):
+        state.update(_task_fields(row))
     for name in ("source", "dest", "sync_type", "sync_stages"):
         if name in row:
             state[name] = row[name]
@@ -1275,6 +1353,8 @@ def _agent_review(conn: dict | None, cdc: dict | None, paths: PathMapper, args: 
                                     "source": source, "count": 0, "example_id": finding}
                 if status:
                     groups[group_id].update(review_level="warning", hold_status=status)
+                elif kind == "cdc" and _task_warning(row):
+                    groups[group_id]["review_level"] = "warning"
                 if domains:
                     groups[group_id].update(source_domain=domains[0], dest_domain=domains[1])
             groups[group_id]["count"] += 1

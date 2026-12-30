@@ -75,6 +75,136 @@ class AgentReviewTests(unittest.TestCase):
         shutil.copy(self.cdc, self.root / "old-cdc.json")
         shutil.copy(self.conn, self.root / "old-conn.json")
 
+    def task_notice(self, **fields):
+        notice = {"id": "INFO-SETUP-1", "category": "INFO", "rule": "Setup_task",
+                  "source": "top.receive", "dest": "top.q", "source_domain": "", "dest_domain": "",
+                  "source_file": "top.sv", "source_line": 11, "source_column": 34,
+                  "dest_file": "top.sv", "dest_line": 9, "dest_column": 14,
+                  "task_limit": {"kind": "write_value", "signal": "top.q"}}
+        return {**notice, **fields}
+
+    def test_task_review_keeps_native_level_keys_and_three_distinct_sites(self):
+        context = {"target_kind": "register", "cause": "loop_step", "file": "helper.sv", "line": 6, "column": 32}
+        row = self.task_notice(task_context=context)
+        other = [SYNCHRONIZED, dict(row, category="WAIVED"), dict(row, rule="Setup_trace"),
+                 dict(row, task_limit=None)]
+        self.write([row, *other], [])
+        report = self.run_agent()
+        self.assertEqual((report["active"], report["counts"]), (1, {"INFO": 1}))
+        group, = report["groups"]
+        self.assertEqual((group["level"], group["review_level"]), ("INFO", "warning"))
+        self.assertNotIn("hold_status", group)
+        # IDs from this same report with --include-info before promotion.
+        self.assertEqual(group["group"], "b8611cc29bc12c9fce0f3531")
+        member, = self.run_agent("--group", group["group"])["members"]
+        self.assertEqual(member["key"], "1ba8d5437b138e405468e8d5")
+        cwd = self.root / "rtl"
+        item, = self.run_agent("--finding", member["id"], "--svlens-cwd", cwd)["findings"]
+        self.assertEqual((item["level"], item["review_level"]), ("INFO", "warning"))
+        self.assertEqual(item["locations"], {
+            "source": {"file": "rtl/top.sv", "line": 11, "column": 34},
+            "dest": {"file": "rtl/top.sv", "line": 9, "column": 14},
+            "task_context": {"file": "rtl/helper.sv", "line": 6, "column": 32}})
+        self.assertEqual(item["evidence"]["task_limit"], row["task_limit"])
+        self.assertEqual(item["evidence"]["task_context"], {"target_kind": "register", "cause": "loop_step"})
+        self.assertIn("loop_step", item["review"])
+        self.assertIn("top.q", item["review"])
+        self.assertIn("missing", item["review"])
+        self.assertNotIn("--deep-tasks", json.dumps(item))
+        self.assertEqual(self.run_agent("--match", item["key"], "--svlens-cwd", cwd)["findings"], [item])
+
+        cdc = {"crossings": [row, *other]}
+        finding, = to_sarif(None, cdc, PathMapper(self.root, cwd))["runs"][0]["results"]
+        self.assertEqual((finding["ruleId"], finding["level"]), ("CDC/Setup_task", "warning"))
+        self.assertEqual(finding["properties"]["category"], "INFO")
+        self.assertEqual(finding["properties"]["task_limit"], row["task_limit"])
+        self.assertEqual(finding["properties"]["task_context"], item["evidence"]["task_context"])
+        self.assertEqual(finding["message"]["text"], item["review"])
+        physical = [x["physicalLocation"] for x in finding["locations"] + finding["relatedLocations"]]
+        self.assertEqual([(p["artifactLocation"]["uri"], p["region"]) for p in physical], [
+            ("rtl/top.sv", {"startLine": 9, "startColumn": 14}),
+            ("rtl/top.sv", {"startLine": 11, "startColumn": 34}),
+            ("rtl/helper.sv", {"startLine": 6, "startColumn": 32})])
+        self.assertEqual(context["file"], "helper.sv")
+        summary = to_pr_comment(None, cdc, repo_root=self.root)
+        self.assertIn("3 informational CDC crossings", summary)
+        self.assertIn("Setup_task", summary)
+        self.assertIn("loop_step", summary)
+        comment, = to_pr_comments(None, cdc, self.root)
+        self.assertEqual((comment["path"], comment["line"]), ("top.sv", 9))
+        self.assertIn("loop_step", comment["body"])
+        self.assertNotIn("→", comment["body"])
+
+    def test_task_context_outside_repo_never_leaks_as_evidence(self):
+        external = str(self.root.parent / "vendor.sv")
+        row = self.task_notice(task_context={"target_kind": "argument", "cause": "indexed_write",
+                                             "file": external, "line": 5, "column": 9})
+        self.write([row], [])
+        for fmt, args in (("agent", ("--finding", row["id"])), ("sarif", ())):
+            code, out, err = run_main("--cdc", self.cdc, "--format", fmt, "--repo-root", self.root, *args)
+            self.assertEqual(code, 0, err)
+            self.assertIn("1 finding location(s) are outside", err)
+            self.assertNotIn("vendor.sv", out)
+            self.assertIn("indexed_write", out)
+
+    def test_task_call_is_the_fallback_when_the_stop_is_unmapped(self):
+        row = self.task_notice(dest_file=str(self.root.parent / "vendor.sv"), retry_args=["--deep-tasks"])
+        self.baseline([row])
+        report = {"crossings": [row]}
+        finding, = to_sarif(None, report, self.root)["runs"][0]["results"]
+        site, = finding["locations"]
+        self.assertEqual(site["physicalLocation"]["region"], {"startLine": 11, "startColumn": 34})
+        self.assertNotIn("relatedLocations", finding)
+        self.assertNotIn("retry_args", self.run_agent("--finding", row["id"])["findings"][0]["evidence"])
+        self.write([dict(row, task_context={"file": "extra.sv", "line": 7})], [])
+        self.assertEqual(self.compare()["counts"]["unchanged"], 1)
+
+    def test_task_retry_is_only_for_known_default_budgets(self):
+        defaults = (("call_depth", 8, 16), ("forwarding", 128, 512), ("statements", 128, 512),
+                    ("expression_depth", 8, 32), ("expressions", 16384, 524288))
+        examples = [({"kind": k, "limit": n}, n == default) for k, default, deep in defaults for n in (default, deep)]
+        examples.extend(({"kind": k, "signal": "top.s"}, False)
+                        for k in ("local_value", "write_value", "argument_order"))
+        examples.extend(({"kind": k, "limit": n}, False)
+                        for k, n in (("unknown", 8), ("expressions", 9), ("call_depth", "8")))
+        for stop, can_retry in examples:
+            with self.subTest(stop=stop):
+                row = self.task_notice(task_limit=stop, dest=stop.get("signal", "task expansion"),
+                                       recommendation="Retry with --deep-tasks.")
+                self.write([row], [])
+                item, = self.run_agent("--finding", row["id"])["findings"]
+                finding, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+                for text in (item["review"], finding["message"]["text"]):
+                    self.assertIn(stop["kind"], text)
+                    self.assertEqual("--deep-tasks" in text, can_retry)
+                for fields in (item["evidence"], finding["properties"]):
+                    self.assertEqual(fields.get("retry_args"), ["--deep-tasks"] if can_retry else None)
+                    self.assertEqual("--deep-tasks" in json.dumps(fields), can_retry)
+
+    def test_task_changes_follow_only_the_stop_reason_and_target(self):
+        context = {"target_kind": "register", "cause": "loop_step", "file": "helper.sv", "line": 6, "column": 32}
+        old = self.task_notice(task_context=context)
+        self.baseline([old])
+        moved = dict(old, id="INFO-SETUP-2", source_line=21, dest_line=19,
+                     task_context=dict(context, file="new.sv", line=16, column=14))
+        self.write([moved], [])
+        self.assertEqual(self.compare()["counts"]["unchanged"], 1)
+        for fields in ({"cause": "loop_condition"}, {"target_kind": "local"}):
+            self.write([dict(moved, task_context=dict(context, **fields))], [])
+            changed, = self.compare()["changes"]
+            self.assertEqual(changed["change"], "changed")
+            self.assertEqual(changed["before"]["review_level"], "warning")
+            self.assertEqual(changed["after"]["task_context"],
+                             {"target_kind": "register", "cause": "loop_step", **fields})
+            self.assertNotIn("helper.sv", json.dumps(changed))
+        base = self.task_notice(task_limit={"kind": "statements", "limit": 128}, dest="task expansion")
+        self.baseline([base])
+        for limit in ({"kind": "statements", "limit": 512}, {"kind": "forwarding", "limit": 128}):
+            self.write([dict(base, task_limit=limit)], [])
+            changed, = self.compare()["changes"]
+            self.assertEqual(changed["change"], "changed")
+            self.assertEqual(changed["after"]["task_limit"], limit)
+
     def test_cdc_write_sites_use_the_same_paths_as_declarations_without_mutating_rows(self):
         run = self.root / "build"
         source = str(self.root / "rtl" / "src.sv")

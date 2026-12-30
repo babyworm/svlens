@@ -40,6 +40,7 @@ struct CdcCliOptions {
     bool verbose = false;
     bool ignoreGated = false;
     bool extendedChecks = false;
+    bool deepTasks = false;
     bool autoClocks = false;
     bool showHelp = false;
     bool showVersion = false;

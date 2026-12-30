@@ -504,6 +504,7 @@ struct BoundTask {
 };
 
 struct SubroutineReadsCacheData {
+    bool deepTasks = false;
     std::unordered_map<const slang::ast::SubroutineSymbol*, BodySummary> summaries;
     std::unordered_map<const slang::ast::CallExpression*, std::vector<BodyRead>> calls;
     std::unordered_map<const slang::ast::Expression*, BoundTask> task_writes;
@@ -643,8 +644,9 @@ FixedIndices::~FixedIndices() {
     g_fixed_indices = saved_;
 }
 
-SubroutineReadsCache::SubroutineReadsCache()
+SubroutineReadsCache::SubroutineReadsCache(bool deepTasks)
     : data_(std::make_unique<SubroutineReadsCacheData>()), saved_(g_subroutine_cache) {
+    data_->deepTasks = deepTasks;
     g_subroutine_cache = data_.get();
 }
 SubroutineReadsCache::~SubroutineReadsCache() {
@@ -1835,14 +1837,24 @@ static const slang::ast::AssignmentExpression* assignmentOf(const slang::ast::Ex
 
 namespace {
 
+// All consumers of a cached expansion must use the same limits.
+struct TaskBudget {
+    size_t calls, statements, forwarding, depth, expressions;
+};
+constexpr TaskBudget normalTasks{8, 128, 128, 8, 16384};
+constexpr TaskBudget deepTasks{16, 512, 512, 32, 524288};
+
+const TaskBudget& taskBudget() {
+    return g_subroutine_cache && g_subroutine_cache->deepTasks ? deepTasks : normalTasks;
+}
+
 struct TaskExpansion {
-    std::array<const slang::ast::SubroutineSymbol*, 8> active{};
-    static constexpr size_t maxStatements = 128, maxForwarding = 128, maxExpressions = 16384, maxDepth = 8;
-    size_t remaining = maxStatements;
-    size_t forwarding = maxForwarding;
+    std::array<const slang::ast::SubroutineSymbol*, deepTasks.calls> active{};
+    size_t remaining = taskBudget().statements;
+    size_t forwarding = taskBudget().forwarding;
     // Visitors follow every occurrence of a shared expression. Charge
     // substitutions as well as statements to bound repeated t = t + t.
-    size_t expressions = maxExpressions;
+    size_t expressions = taskBudget().expressions;
     const char* kind = nullptr;
     size_t limit = 0;
 
@@ -1867,7 +1879,7 @@ struct TaskExpansion {
 // unrecognized guards and calls. Bound the scan even for an oversized task.
 std::vector<bool> redundantTaskWrites(const slang::ast::StatementList& list) {
     using namespace slang::ast;
-    if (list.list.size() < 2 || list.list.size() > TaskExpansion::maxStatements)
+    if (list.list.size() < 2 || list.list.size() > taskBudget().statements)
         return {};
     const auto signal = [](const Expression& expr) -> const ValueSymbol* {
         const auto* ref = expr.as_if<NamedValueExpression>();
@@ -2081,7 +2093,7 @@ const slang::ast::Statement* singleArm(const slang::ast::Statement* arm, TaskExp
         else
             return arm;
         if (!remaining)
-            return expansion.stop("statements", TaskExpansion::maxStatements, arm->sourceRange.start());
+            return expansion.stop("statements", taskBudget().statements, arm->sourceRange.start());
         --remaining;
         arm = inner;
     }
@@ -2200,7 +2212,7 @@ template <typename Visit>
 bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansion, Visit&& visit, bool last = true) {
     using namespace slang::ast;
     if (!expansion.remaining) {
-        expansion.stop("statements", TaskExpansion::maxStatements, stmt.sourceRange.start());
+        expansion.stop("statements", taskBudget().statements, stmt.sourceRange.start());
         return false;
     }
     --expansion.remaining;
@@ -2217,7 +2229,7 @@ bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansio
                     const auto* arm = singleArm(&branch->ifTrue, expansion, remaining);
                     if (arm && arm->kind == StatementKind::Return) {
                         if (expansion.remaining < 2) {
-                            expansion.stop("statements", TaskExpansion::maxStatements, item.sourceRange.start());
+                            expansion.stop("statements", taskBudget().statements, item.sourceRange.start());
                             return false;
                         }
                         expansion.remaining -= 2;
@@ -2243,8 +2255,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         call ? localAutomaticRoutine(*call, destination ? SubroutineKind::Function : SubroutineKind::Task) : nullptr;
     if (!sub)
         return nullptr;
-    if (level >= expansion.active.size())
-        return expansion.stop("call_depth", expansion.active.size(), expr.sourceRange.start());
+    if (level >= taskBudget().calls)
+        return expansion.stop("call_depth", taskBudget().calls, expr.sourceRange.start());
     auto enter = [&](const SubroutineSymbol* next) {
         for (size_t i = 0; i < level; ++i)
             if (expansion.active[i] == next)
@@ -2349,7 +2361,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         // A forwarding wrapper contributes no statement to the rebuilt body.
         // Charge it once across the call tree, including begin/end wrappers.
         if (!expansion.forwarding)
-            return expansion.stop("forwarding", TaskExpansion::maxForwarding, stmt->sourceRange.start());
+            return expansion.stop("forwarding", taskBudget().forwarding, stmt->sourceRange.start());
         --expansion.forwarding;
         expansion.expressions -= work;
         sub = inner;
@@ -2380,7 +2392,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     auto initialLocal = [&](const Expression& lhs, slang::SourceRange range) -> Expression* {
         const auto* name = lhs.as_if<NamedValueExpression>();
         if (!name || name->symbol.kind != SymbolKind::Variable || !lhs.type->isSimpleBitVector() ||
-            lhs.type->getBitWidth() > TaskExpansion::maxExpressions)
+            lhs.type->getBitWidth() > taskBudget().expressions)
             return nullptr;
         const auto it = locals.find(&name->symbol);
         if (it == locals.end() || it->second.value || parts.contains(&name->symbol))
@@ -2389,7 +2401,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     };
     auto reuse = [&](const Local& saved, const Expression& e) -> Expression* {
         if (saved.children > expansion.expressions)
-            return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
+            return expansion.stop("expressions", taskBudget().expressions, e.sourceRange.start());
         expansion.expressions -= saved.children;
         return saved.value;
     };
@@ -2427,10 +2439,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     };
     auto bind = [&](auto&& self, const Expression& e, unsigned depth, bool underlying = false,
                     bool allowWrites = false) -> Expression* {
-        if (depth > TaskExpansion::maxDepth)
-            return expansion.stop("expression_depth", TaskExpansion::maxDepth, e.sourceRange.start());
+        if (depth > taskBudget().depth)
+            return expansion.stop("expression_depth", taskBudget().depth, e.sourceRange.start());
         if (!expansion.expressions)
-            return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
+            return expansion.stop("expressions", taskBudget().expressions, e.sourceRange.start());
         --expansion.expressions;
         const auto* ref = e.as_if<NamedValueExpression>();
         const auto* base = ref ? ref : packedTaskBase(e);
@@ -2465,7 +2477,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     const bool slice = hi - lo != piece->type->getBitWidth();
                     const size_t cost = (slice ? 3 : 0) + (pieces.empty() && lo == read->lsb ? 0 : 1);
                     if (cost > expansion.expressions)
-                        return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
+                        return expansion.stop("expressions", taskBudget().expressions, e.sourceRange.start());
                     expansion.expressions -= cost;
                     if (slice) {
                         const ASTContext context(*sub, LookupLocation::max);
@@ -2796,7 +2808,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         if (!expansion.remaining) {
             // A synthetic statement list can have no location of its own.
             const auto site = stmt.sourceRange.start();
-            return expansion.stop("statements", TaskExpansion::maxStatements, site ? site : sub->location);
+            return expansion.stop("statements", taskBudget().statements, site ? site : sub->location);
         }
         --expansion.remaining;
         if (const auto* block = stmt.as_if<BlockStatement>())
@@ -3234,7 +3246,7 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
                 collect(*child, assignments);
             const auto* expr = child ? child->as_if<slang::ast::ExpressionStatement>() : nullptr;
             const auto count = assignments.size() - before;
-            const bool group = expr && count && count <= TaskExpansion::maxStatements &&
+            const bool group = expr && count && count <= taskBudget().statements &&
                                (count == 1 || expr->expr.kind == slang::ast::ExpressionKind::Call);
             if (previous && group) {
                 // The last unconditional NBA wins per register, even if a

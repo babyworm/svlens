@@ -1,0 +1,10 @@
+name,form,count,value,snapshot,second,limit
+calls_last,branched,15,guarded,,0,
+calls_stop,branched,16,guarded,,0,call_depth
+forward_last,swap,512,p,,0,
+forward_stop,swap,513,t,,0,forwarding
+writes_last,scheduled,254,scheduled,,0,
+writes_stop,scheduled,255,scheduled,,0,statements
+xor_fit,xor_chain,30,xor,,0,
+xor_stop,xor_chain,34,xor,,0,expression_depth
+visits_stop,branch_tree,15,and,,0,expressions

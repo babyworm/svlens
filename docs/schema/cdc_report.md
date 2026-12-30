@@ -259,10 +259,17 @@ unresolved; a selected bit does not establish timing or mode safety.
   written by a nonblocking assignment whose value could not be resolved.
   The destination location points to the expression being sampled.
   These signal-based notices omit `limit`. Budget failures include a numeric `limit` and one
-  of these kinds, `call_depth` (8 nested calls),
-  `forwarding` (128 pure forwarding calls per expansion), `statements` (128
-  including blocks), `expression_depth` (8 levels) and `expressions`
-  (16,384 expression visits including substituted local values).
+  of the kinds below. `--deep-tasks` increases all five limits for each
+  expansion. The report gives the limit that actually stopped the call.
+
+  | Kind | Default | With `--deep-tasks` | Counted work |
+  |---|---:|---:|---|
+  | `call_depth` | 8 | 16 | Nested task calls |
+  | `forwarding` | 128 | 512 | Pure forwarding calls |
+  | `statements` | 128 | 512 | Statements including blocks |
+  | `expression_depth` | 8 | 32 | Expression nesting |
+  | `expressions` | 16,384 | 524,288 | Expression visits including substituted locals |
+
   `source` names the outer task, and `source_file`, `source_line` and
   `source_column` identify its call. The corresponding `dest_*` location
   points to the statement or expression where expansion stopped. These

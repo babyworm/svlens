@@ -137,3 +137,7 @@ The [arrival experiment](arrivals/README.md) checks the intermediate
 muxes separately. All eight discarded sources disappear during synthesis.
 Three can cause pulses in the unoptimized cone when select pins arrive
 at different times. Keep that evidence separate from the settled labels.
+
+Use `--deep-tasks` to recover all eight active pairs in the four
+default pressure cases. [The boundary controls](../bounded/README.md#higher-limits)
+check each larger limit separately.

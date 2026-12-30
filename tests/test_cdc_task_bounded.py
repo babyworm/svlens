@@ -41,13 +41,13 @@ from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 
 
 class BoundedTasks(unittest.TestCase):
-    def check_routes(self, case, expected, local=False, *, alert_pairs=None):
+    def check_routes(self, case, expected, local=False, *, alert_pairs=None, extra=()):
         if alert_pairs is None:
             alert_pairs = () if local else expected
         alerts = [(*key, "Ac_cdc01", "VIOLATION") for key in alert_pairs]
         for args in ((), ("--extended-checks",)):
             with self.subTest(name=case.name, args=args):
-                rows, net = analyze(BIN, case.rtl, (*args, "--network-json"), graph=True)
+                rows, net = analyze(BIN, case.rtl, (*args, *extra, "--network-json"), graph=True)
                 self.assertCountEqual([(r["source"], r["dest"], r["rule"], r["category"]) for r in rows], alerts)
                 found = observe(net)
                 self.assertEqual(set(found), set(expected))
@@ -369,6 +369,26 @@ class BoundedTasks(unittest.TestCase):
                         self.assertCountEqual(route["lanes"], [
                             {"kind": k, "source": [0, 1], "dest": [0, 1]} for k in kinds[role]])
 
+    def test_deep_tasks_recovers_the_independent_pressure_labels(self):
+        pressure = (c for c in chain(cases(), cases(boundaries=True), priority()) if c.limit)
+        for case in chain(pressure, (c for c in cases(deep=True) if not c.limit)):
+            expected = {("top." + s, "top." + d): role for d, reads in case.roles.items()
+                        for s, role in reads.items() if role != "absent"}
+            self.check_routes(case, expected, extra=("--deep-tasks",))
+
+    def test_deep_tasks_still_bounds_each_kind_of_work(self):
+        for case in cases(deep=True):
+            if not case.limit:
+                continue
+            with self.subTest(case=case.name):
+                kind, maximum = case.limit
+                rows, net = analyze(BIN, case.rtl, ("--deep-tasks", "--network-json"), graph=True)
+                notice, = rows
+                self.assertEqual((notice["rule"], notice["source"]), ("Setup_task", "top." + case.task))
+                self.assertEqual(notice["task_limit"], {"kind": kind, "limit": maximum})
+                self.assertNotIn("--deep-tasks", notice["recommendation"])
+                self.assertFalse(net.edges)
+
     def test_unreduced_work_still_warns_without_returning_a_prefix(self):
         for case in chain(cases(), cases(boundaries=True), priority()):
             if not case.limit:
@@ -381,6 +401,7 @@ class BoundedTasks(unittest.TestCase):
                     self.assertEqual((row["rule"], row["category"], row["source"]),
                                      ("Setup_task", "INFO", "top." + case.task))
                     self.assertEqual(row["task_limit"], {"kind": kind, "limit": limit})
+                    self.assertIn("--deep-tasks", row["recommendation"])
                     self.assertIn(case.task + "(p, t)", case.rtl.splitlines()[row["source_line"] - 1])
                     self.assertEqual(Path(row["dest_file"]).name, "top.sv")
                     self.assertGreater(row["dest_line"], 0)

@@ -110,7 +110,7 @@ struct TaskLimit;
 /// every call walks its subroutine bodies again.
 class SubroutineReadsCache {
 public:
-    SubroutineReadsCache();
+    explicit SubroutineReadsCache(bool deepTasks = false);
     ~SubroutineReadsCache();
     SubroutineReadsCache(const SubroutineReadsCache&) = delete;
     SubroutineReadsCache& operator=(const SubroutineReadsCache&) = delete;

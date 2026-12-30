@@ -277,3 +277,8 @@ class RouteScores(unittest.TestCase):
                 score.add_route(result, sample, seen, routes.Network(report))
                 self.assertEqual(result["coverage"][sample.name]["match"], wanted)
                 self.assertTrue(result["alerts"]["fn"])
+                deep = score.route_empty()
+                score.add_route(deep, sample, seen, routes.Network(report), deep_tasks=True)
+                self.assertEqual(deep["coverage"][sample.name]["match"], not seen)
+                self.assertEqual(deep["alerts"], result["alerts"])
+                self.assertEqual(deep["graph"], result["graph"])

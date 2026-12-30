@@ -9,6 +9,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LIMITS = {"call_depth": 8, "forwarding": 128, "statements": 128, "expression_depth": 8, "expressions": 16384}
+DEEP_LIMITS = {"call_depth": 16, "forwarding": 512, "statements": 512, "expression_depth": 32, "expressions": 524288}
 # Four-state reference expressions independent of task-local substitution.
 VALUES = {
     "p": "p_i",
@@ -108,9 +109,11 @@ def design(row):
     return task, "\n".join(lines + ["endmodule", ""])
 
 
-def cases(*, boundaries=False):
+def cases(*, boundaries=False, deep=False):
     names = set()
-    with (HERE / ("boundaries.csv" if boundaries else "labels.csv")).open() as stream:
+    path = "deep.csv" if deep else "boundaries.csv" if boundaries else "labels.csv"
+    limits = DEEP_LIMITS if deep else LIMITS
+    with (HERE / path).open() as stream:
         for row in csv.DictReader(stream):
             if row["name"] in names or row["second"] not in ("0", "1"):
                 raise ValueError(f"Duplicate or invalid case: {row}")
@@ -132,7 +135,7 @@ def cases(*, boundaries=False):
                 rtl,
                 task,
                 sources,
-                (limit, LIMITS[limit]) if limit else None,
+                (limit, limits[limit]) if limit else None,
                 row["second"] == "1",
                 row["value"] not in ("p", "t"),
                 values,
@@ -217,10 +220,12 @@ def check_sat(case, observed, tmp):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sat", action="store_true", help="also check binary launch states with Yosys")
-    parser.add_argument("--boundaries", action="store_true", help="replay the forwarding boundary set")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--boundaries", action="store_true", help="replay the forwarding boundary set")
+    group.add_argument("--deep", action="store_true", help="replay the larger task budget boundary set")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        for example in cases(boundaries=args.boundaries):
+        for example in cases(boundaries=args.boundaries, deep=args.deep):
             observed = replay(example, tmp)
             if args.sat:
                 check_sat(example, observed, tmp)

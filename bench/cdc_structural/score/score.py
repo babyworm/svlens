@@ -92,12 +92,12 @@ def route_empty():
     return {"alerts": {**empty(), "wrong_severity": [], "observed": Counter()}, "graph": route_pairs.empty()}
 
 
-def add_route(result, case, rows, net):
+def add_route(result, case, rows, net, *, deep_tasks=False):
     add(result["alerts"], case.name, case.alerts, rows)
     route_pairs.add(result["graph"], case, rows, net)
     if case.notice:
         task, kind, limit = case.notice
-        expected = [("top." + task, "INFO", {"kind": kind, "limit": limit})] if limit else []
+        expected = [("top." + task, "INFO", {"kind": kind, "limit": limit})] if limit and not deep_tasks else []
         seen = [(r["source"], r["category"], r.get("task_limit")) for r in rows if r["rule"] == "Setup_task"]
         result.setdefault("coverage", {})[case.name] = {
             "expected": expected,
@@ -199,10 +199,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("svlens", type=Path)
     parser.add_argument("--extended-checks", action="store_true")
+    parser.add_argument("--deep-tasks", action="store_true", help="Use larger automatic task expansion limits")
     parser.add_argument("--network-json", action="store_true", help="Read the standalone graph for route cases")
     parser.add_argument("--json", type=Path, help="write JSON here instead of stdout")
     args = parser.parse_args()
     binary = args.svlens.resolve(strict=True)
+    profile = ["--extended-checks"] if args.extended_checks else []
+    if args.deep_tasks:
+        profile.append("--deep-tasks")
     datasets = defaultdict(empty)
     seen = set()
     for family, case, rtl, options, labels in cases():
@@ -210,7 +214,7 @@ def main():
             raise ValueError(f"Repeated design {family}/{case}")
         seen.add((family, case))
         try:
-            rows = analyze(binary, rtl, [*options, "--extended-checks"] if args.extended_checks else options)
+            rows = analyze(binary, rtl, [*options, *profile])
             add(datasets[family], case, labels, rows)
         except Exception as error:
             raise RuntimeError(f"{family}/{case}: {error}") from error
@@ -221,7 +225,7 @@ def main():
         print(family, *(data[k] for k in ("labels", "tp", "fn", "fp", "tn")),
               len(data["wrong_rule"]), len(data["omitted"]), file=summary)
     routes = defaultdict(route_empty)
-    options = ["--extended-checks"] if args.extended_checks else []
+    options = profile.copy()
     if args.network_json:
         options.append("--network-json")
     for case in route_pairs.cases():
@@ -230,7 +234,7 @@ def main():
         seen.add((case.family, case.name))
         try:
             rows, net = analyze(binary, case.rtl, options, graph=True)
-            add_route(routes[case.family], case, rows, net)
+            add_route(routes[case.family], case, rows, net, deep_tasks=args.deep_tasks)
         except Exception as error:
             raise RuntimeError(f"{case.family}/{case.name}: {error}") from error
     print("dataset alerts TP FN FP TN graph TP FN FP TN verified wrong_role", file=summary)
@@ -245,6 +249,7 @@ def main():
             "tool": binary.name,
             "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
             "extended_checks": args.extended_checks,
+            "deep_tasks": args.deep_tasks,
             "datasets": datasets,
             "routes": routes,
         },

@@ -605,7 +605,12 @@ blocking assignments in the intended order before calling the task.
 For a **Local value unknown** notice, click **Local value** to find a
 read or a conditional update that needs a previous value. Check every
 read slice and every branch, including the path that skips the update.
-For an expansion limit, inspect the reported call depth or work budget.
+For a numeric expansion limit, rerun `svlens cdc` with `--deep-tasks`
+(or `svlens all --cdc-deep-tasks`). This raises [five per-call
+limits](schema/cdc_report.md#crossings) and may cost more memory and time.
+It leaves the CDC rules and formal data-hold depth unchanged. Check for
+remaining `Setup_task` entries before relying on the list of crossings.
+A larger budget cannot resolve an ambiguous evaluation order or an unknown value.
 
 When branches reach the same FF, use the route selector next to
 **Example path** or **Partial trace**. The selector starts with up to two

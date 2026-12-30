@@ -7,6 +7,7 @@ repository root, run the same command with each build.
 ```sh
 python3 -B bench/cdc_structural/score/score.py build-release/svlens --json scores.json
 python3 -B bench/cdc_structural/score/score.py build-release/svlens --extended-checks > extended.json
+python3 -B bench/cdc_structural/score/score.py build-release/svlens --network-json --deep-tasks --json deep.json
 python3 -B -m unittest discover -s bench/cdc_structural/score -v
 ```
 
@@ -163,7 +164,12 @@ python3 -B "$d/tasks/bindings/references/check_labels.py" --sat
   complete without a stop. Each pressure case expects one `Setup_task`
   notice with the correct task name, category and limit. Identical
   limits in different cases count separately. A correct notice still
-  leaves any missing active pair as an FN.
+  leaves any missing active pair as an FN. With `--deep-tasks`, all nine
+  default pressure designs (bounded and priority) should complete without
+  a notice. The alert labels and graph labels are identical in both runs.
+  The JSON records `deep_tasks` separately from `extended_checks`. Larger
+  [boundary controls](../tasks/bounded/deep.csv) run separately so the
+  comparison uses the same population for each build.
 * [Task input and local bindings](../tasks/bindings/README.md) use
   structural pin roles, including the three repeated guard circuits.
   The same set carries separate labels for the sampled value after all

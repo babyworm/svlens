@@ -762,7 +762,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     compilation.getRoot();
     compilation.getAllDiagnostics();
     // Function bodies are summarized once for the whole analysis.
-    const sv_cdccheck::SubroutineReadsCache subroutineReads;
+    const sv_cdccheck::SubroutineReadsCache subroutineReads(opts.deepTasks);
 
     if (!opts.quiet)
         std::cout << "svlens cdc: Design elaborated successfully.\n";
@@ -1069,7 +1069,11 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                                                             : "nested task calls";
         row.rationale = "Task expansion reached the limit of " + std::to_string(stop.limit) + " " + unit +
                         ". Register writes and crossings through this call may be missing.";
-        row.recommendation = "[Setup_task] Inspect the call site and check its register writes in a smaller example.";
+        row.recommendation =
+            opts.deepTasks
+                ? "[Setup_task] Inspect the call site and check its register writes in a smaller example."
+                : "[Setup_task] Retry with --deep-tasks for a larger expansion budget. Check the register writes if the "
+                  "call still exceeds the limit.";
     }
 
     // Record the clock boundary of a named req/ack primitive even when its

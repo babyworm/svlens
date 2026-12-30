@@ -93,3 +93,19 @@ even when an even number of inversions leaves binary values unchanged.
   through 13 calls. All three keep a logical operation at the receiver.
 * `receiver_limit` forwards unchanged inputs and stops at the original
   bound on expression nesting inside the final receiver.
+
+## Higher limits
+
+Use `svlens cdc --deep-tasks` to retry the five calls that reached the
+standard limits. Each should recover all active pairs without a notice.
+The four pressure examples in [priority](../priority/README.md) use the
+same option. A larger budget can increase time and memory at each call.
+
+[deep.csv](deep.csv) adds nine independent controls. Run
+`python3 -B bench/cdc_structural/tasks/bounded/check_labels.py --deep --sat`.
+The fit cases exercise 15 nested wrappers plus the receiver, 512 pure
+forwarders, 254 pairs of scheduled writes and 30 XOR operands. The five
+stop cases must give a numeric `Setup_task` and no partial result. The
+14-step `expanding_reads` case in the main table is the passing control
+for the 15-step `visits_stop`. Both XOR lengths use odd multiplicities
+of each source to keep their binary influence observable.

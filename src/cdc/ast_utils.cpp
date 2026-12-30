@@ -2066,10 +2066,32 @@ const slang::ast::AssignmentExpression* blockingWrite(const slang::ast::Statemen
     return write && !write->isNonBlocking() && !write->isCompound() && !write->timingControl ? write : nullptr;
 }
 
+// A named block can introduce its own declarations or multiple writes.
+// Only remove single-statement sequential wrappers. Charge them when
+// the rewrite succeeds, since a fallback walk pays for them itself.
+const slang::ast::Statement* singleArm(const slang::ast::Statement* arm, TaskExpansion& expansion, size_t& remaining) {
+    using namespace slang::ast;
+    while (arm) {
+        const Statement* inner;
+        if (const auto* block = arm->as_if<BlockStatement>();
+            block && block->blockKind == StatementBlockKind::Sequential)
+            inner = &block->body;
+        else if (const auto* list = arm->as_if<StatementList>(); list && list->list.size() == 1)
+            inner = list->list.front();
+        else
+            return arm;
+        if (!remaining)
+            return expansion.stop("statements", TaskExpansion::maxStatements, arm->sourceRange.start());
+        --remaining;
+        arm = inner;
+    }
+    return nullptr;
+}
+
 // A local blocking update changes the substitution at this point. Both
 // alternatives must use the old binding, including an implicit else.
 const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const slang::ast::Statement& stmt,
-                                         const slang::ast::SubroutineSymbol& sub,
+                                         const slang::ast::SubroutineSymbol& sub, TaskExpansion& expansion,
                                          const slang::ast::Expression* prior = nullptr) {
     using namespace slang::ast;
     const auto* branch = stmt.as_if<ConditionalStatement>();
@@ -2082,9 +2104,12 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
                match->condition != CaseStatementCondition::Normal || match->items.size() != 1 ||
                match->items.front().expressions.size() != 1)
         return nullptr;
-    const auto* yes = blockingWrite(branch ? branch->ifTrue : *match->items.front().stmt);
+    size_t remaining = expansion.remaining;
+    const auto* first = singleArm(branch ? &branch->ifTrue : &*match->items.front().stmt, expansion, remaining);
     const auto* other = branch ? branch->ifFalse : match->defaultCase;
-    const auto* no = other ? blockingWrite(*other) : nullptr;
+    const auto* last = singleArm(other, expansion, remaining);
+    const auto* yes = first ? blockingWrite(*first) : nullptr;
+    const auto* no = last ? blockingWrite(*last) : nullptr;
     if (!yes || (other && !no))
         return nullptr;
     auto target = [](const Expression& e) {
@@ -2125,6 +2150,7 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
     auto* value = nodes.emplace<ConditionalExpression>(
         *lhs.type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}), range.start(),
         const_cast<Expression&>(yes->right()), const_cast<Expression&>(prior ? *prior : lhs), range, false, false);
+    expansion.remaining = remaining;
     auto* write = nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs.type, lhs, *value, nullptr, range);
     return nodes.emplace<ExpressionStatement>(*write, range);
 }
@@ -2525,7 +2551,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 // Reuse the task's four-state if semantics. The synthesized
                 // choice binds each arm without allowing conditional effects.
                 const auto* branch = stmt.as_if<ConditionalStatement>();
-                const auto* update = branch && branch->ifFalse ? localChoice(nodes, stmt, *callee) : &stmt;
+                const auto* update = branch && branch->ifFalse ? localChoice(nodes, stmt, *callee, expansion) : &stmt;
                 const auto* write = update ? blockingWrite(*update) : nullptr;
                 if (!write)
                     return false;
@@ -2681,9 +2707,9 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nullptr;
         auto initial = slang::SVInt::createFillX(lhs->type->getBitWidth(), lhs->type->isSigned());
         auto* unknown = nodes.emplace<IntegerLiteral>(nodes, *lhs->type, initial, false, a.sourceRange);
-        const auto* firstUpdate = localChoice(nodes, a, *sub, unknown);
+        const auto* firstUpdate = localChoice(nodes, a, *sub, expansion, unknown);
         const auto* write = firstUpdate ? blockingWrite(*firstUpdate) : nullptr;
-        return write ? localChoice(nodes, b, *sub, &write->right()) : nullptr;
+        return write ? localChoice(nodes, b, *sub, expansion, &write->right()) : nullptr;
     };
 
     // Reuse the normal statement visitors so all consumers see the same
@@ -2744,7 +2770,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         if (!guarded && (stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case))
-            if (const auto* update = localChoice(nodes, stmt, *sub))
+            if (const auto* update = localChoice(nodes, stmt, *sub, expansion))
                 return self(self, *update, false);
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
             if (branch->conditions.size() != 1 || branch->conditions[0].pattern)

@@ -266,6 +266,18 @@ def _arrival_advice(hold: dict) -> str:
     return subject + detail + check
 
 
+def _divider_cycle(replay: dict) -> dict | None:
+    cycle = replay.get("cycle")
+    if replay.get("blocker") != "cycle_without_edge" or not isinstance(cycle, dict):
+        return None
+    if (not isinstance(cycle.get("reset"), str) or not cycle["reset"]
+            or any(type(cycle.get(k)) is not int for k in ("reset_active", "start", "period", "state_bits"))
+            or cycle["reset_active"] not in (0, 1) or cycle["start"] < 0 or cycle["period"] < 2
+            or cycle["state_bits"] < 1 or cycle["start"] + cycle["period"] != replay.get("parent_edges")):
+        return None
+    return cycle
+
+
 def _unproven_hold(hold: dict) -> str:
     if hold.get("settled_data_independent"):
         return _arrival_advice(hold)
@@ -293,10 +305,18 @@ def _unproven_hold(hold: dict) -> str:
             if blocker == "related_parent":
                 return subject + ("The parent cannot advance independently of another participating clock. "
                                   "Check SGDC domains and phase before replaying.")
-            if blocker in ("parent_depth", "stationary_driver", "control_reasserted"):
+            if blocker in ("parent_depth", "stationary_driver", "cycle_without_edge", "control_reasserted"):
                 step, count = replay.get("failed_step"), replay.get("parent_edges")
                 if step is not None and count is not None:
                     subject += f"Replay stopped at candidate step {step} after {count} parent edges. "
+                if blocker == "cycle_without_edge":
+                    cycle = _divider_cycle(replay)
+                    if not cycle:
+                        return subject + "Check the divider's reset and mode assumptions."
+                    return subject + (f"After releasing {cycle['reset']}={cycle['reset_active']}, "
+                                      f"all {cycle['state_bits']} divider bits repeat from parent edge "
+                                      f"{cycle['start']} every {cycle['period']} parent edges without the required edge. "
+                                      "Verify the reset history and mode assumptions.")
                 if blocker == "parent_depth":
                     return subject + "Increase --data-hold-depth to allow more parent edges."
                 if blocker == "control_reasserted":
@@ -1301,6 +1321,9 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
                           "driver_event", "folded_gates", "related_register", "related_clock", "related_event",
                           "related_edge", "blocker")
                 clock = {key: replay[key] for key in fields if key in replay}
+                cycle = _divider_cycle(replay)
+                if cycle:
+                    clock["cycle"] = cycle
                 if isinstance(replay.get("driver_inputs"), list):
                     clock["driver_inputs"] = sorted(replay["driver_inputs"], key=lambda p: json.dumps(p, sort_keys=True))
                 if replay.get("driver_inputs_incomplete"):

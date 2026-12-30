@@ -641,6 +641,34 @@ class AgentReviewTests(unittest.TestCase):
             change, = self.compare()["changes"]
             self.assertEqual(change["before"]["hold_check"]["clock_replay"]["blocker"], blocker)
 
+    def test_divider_cycle_advice_tracks_only_a_confirmed_period(self):
+        cycle = {"start": 0, "period": 3, "state_bits": 4, "reset": "top.rst_n", "reset_active": 0}
+        stop = {"kind": "internal_clock", "driver_register": "top.div", "driver_clock": "top.p",
+                "driver_event": "posedge", "candidate_rounds": 4, "blocker": "cycle_without_edge",
+                "failed_step": 2, "parent_edges": 3, "cycle": cycle}
+        row = dict(self.row, hold_check={"status": "unproven", "trace": [], "clock_replay": stop})
+        self.write([row], [])
+        finding, = self.run_agent("--finding", self.row["id"])["findings"]
+        alert, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+        for text in (finding["review"], alert["message"]["text"]):
+            for hint in ("unproven", "step 2", "top.rst_n=0", "parent edge 0", "every 3 parent edges",
+                         "4 divider bits", "without the required edge"):
+                self.assertIn(hint, text)
+            self.assertNotIn("--data-hold-depth", text)
+        self.baseline([row])
+        stop["candidate_rounds"] = 7
+        self.write([row], [])
+        self.assertFalse(self.compare()["changes"])
+        cycle["period"] = 5
+        self.write([row], [])
+        finding, = self.run_agent("--finding", self.row["id"])["findings"]
+        self.assertNotIn("every 5 parent edges", finding["review"])
+        stop["parent_edges"] = 5
+        self.write([row], [])
+        change, = self.compare()["changes"]
+        self.assertEqual(change["before"]["hold_check"]["clock_replay"]["cycle"]["period"], 3)
+        self.assertEqual(change["after"]["hold_check"]["clock_replay"]["cycle"]["period"], 5)
+
     def test_clock_replay_suggests_the_missing_control_and_tracks_only_real_dependency_changes(self):
         dependencies = [
             {"role": "other_clock", "signal": "top.aon", "event": "negedge"},

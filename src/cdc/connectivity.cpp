@@ -1138,9 +1138,12 @@ private:
 
 using LoopPasses = std::vector<std::vector<FixedIndex>>;
 
+enum class LoopTarget { Driver, Capture, Storage };
+
 // Keep a write to dst[i] paired with the reads for that same iteration.
 // Never install a prefix if the loop runs past the projection budget.
-LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& value, bool capture) {
+LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& value, LoopTarget use) {
+    const bool capture = use != LoopTarget::Driver;
     using namespace slang::ast;
     if (write.path.empty() || !write.jumps.empty() || write.target != &write.assignment->left() ||
         write.assignment->isLValueArg())
@@ -1150,7 +1153,7 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
         return {};
     // A packed shift can span several synchronizer stages. Keep those
     // copies together unless there is a capture condition inside the loop.
-    if (capture && step == write.path.begin())
+    if (use == LoopTarget::Capture && step == write.path.begin())
         return {};
     const auto* loop = step->statement->as_if<ForLoopStatement>();
     if (!loop || loop->loopVars.size() != 1 || !loop->initializers.empty() || !loop->stopExpr ||
@@ -1229,7 +1232,7 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
             if (!index) {
                 // word[slot][8*i +: 8] has a fixed column in each pass even
                 // when slot is a signal. Keep that index as a live control.
-                if (capture || i >= targetIndices)
+                if (i >= targetIndices)
                     return {};
                 ++dynamic;
                 continue;
@@ -1240,7 +1243,10 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
             return {};
         const FixedIndices scope(pass);
         const auto target = signalBits(*write.target);
-        if (!target || !target->exact || (target->stride && capture) || !loop->steps.front()->eval(eval))
+        // Keep the storage identity. Only expand writes whose dynamic
+        // row selection survives binding the column to this iteration.
+        if (!target || !target->exact || (use == LoopTarget::Storage && !target->stride) ||
+            !loop->steps.front()->eval(eval))
             return {};
         // addDriver creates one driver with its own bindings for each row.
         rows += target->count;
@@ -1251,7 +1257,7 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
 }
 
 bool addLoopDrivers(const AssignInfo& write, Driver& source, InstanceFacts& facts) {
-    auto passes = loopBindings(write, *source.value, false);
+    auto passes = loopBindings(write, *source.value, LoopTarget::Driver);
     for (auto& pass : passes) {
         source.indices = std::move(pass);
         const FixedIndices scope(source.indices);
@@ -4152,17 +4158,63 @@ void addOtherRead(FFNode& ff, BitRange bits) {
 // The routes between two flops, source first, that the statements before found.
 using KnownRoutes = std::set<std::tuple<const FFNode*, const FFNode*, BitRoute>>;
 
+void recordRoute(FFEdge& edge, KnownRoutes& known, BitRoute route, LogicPaths::Id path, LogicPaths::Id fork) {
+    const bool fresh = known.emplace(edge.source, edge.dest, route).second;
+    if (auto* paths = g_extended->paths)
+        paths->record(edge, path, fork, route, fresh);
+    if (fresh)
+        edge.bit_routes.push_back(route);
+}
+
+// A mask loop can repeat the same address and write gate on every column.
+// Join adjacent columns in word coordinates before projecting them to RAM.
+struct WordControls {
+    struct Column {
+        LogicPaths::Id path, fork;
+        int lo, hi;
+    };
+    using Key = std::tuple<size_t, int, int, int>; // edge, source interval, word width
+    std::map<Key, std::vector<Column>> groups;
+
+    void emit(std::vector<FFEdge>& edges, KnownRoutes& known) {
+        for (auto& [key, columns] : groups) {
+            const auto [index, first, last, stride] = key;
+            auto& edge = edges[index];
+            const int width = edge.dest->bitSpan();
+            std::ranges::sort(columns, {}, [](const Column& c) { return std::tie(c.path, c.fork, c.lo, c.hi); });
+            size_t n = 0;
+            bool whole = false;
+            for (const auto& c : columns) {
+                if (n && columns[n - 1].path == c.path && columns[n - 1].fork == c.fork && columns[n - 1].hi >= c.lo)
+                    columns[n - 1].hi = std::max(columns[n - 1].hi, c.hi);
+                else
+                    columns[n++] = c;
+                whole |= columns[n - 1].lo == 0 && columns[n - 1].hi == stride;
+            }
+            columns.resize(n);
+            for (const auto& c : columns) {
+                // A full-word witness covers every row. Keep the exact
+                // first-row example of any narrower path through the data.
+                const int hi = c.lo == 0 && c.hi == stride ? width : c.hi;
+                for (int base = 0; base < (whole ? stride : width); base += stride)
+                    recordRoute(edge, known, {first, last, base + c.lo, base + hi, true, false}, c.path, c.fork);
+            }
+        }
+    }
+};
+
 bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordered_map<FFNode*, size_t>& incoming,
                      std::vector<FFEdge>& edges, const std::unordered_map<std::string, FFNode*>& outputs,
                      const LocalValues& locals, KnownRoutes& known, HierarchyWalk& walk,
-                     const std::vector<BitRange>& replaced, std::optional<BitRange> window = {}) {
+                     const std::vector<BitRange>& replaced, WordControls* columns,
+                     std::optional<BitRange> window = {}) {
     auto target = signalBits(*assign.target);
     const auto width = std::max(dest->bitSpan(), 1);
     const auto written = target ? shifted(target->bits, -startOf(*dest, target->bits.lo)) : BitRange{};
     const bool fixed = target && target->exact && !target->stride && written.hi <= width;
     // A variable address changes which word is written, not the bit
     // order within that word. Resolve the RHS once in first-word space.
-    const bool byRow = target && target->exact && target->stride && assign.assignment && !assign.in_loop &&
+    const bool byRow = target && target->exact && target->stride && assign.assignment && (!assign.in_loop || columns) &&
                        written.lo >= 0 && packRows(*target, *dest) &&
                        written.hi + target->rowOffset(target->count - 1) <= width;
     const auto slice = fixed || byRow ? window.value_or(written) : BitRange{0, width};
@@ -4234,7 +4286,8 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
                 });
                 if (resolved && !stopped && parts.size() > 1) {
                     for (const auto part : parts)
-                        traceAssignment(assign, dest, incoming, edges, outputs, locals, known, walk, replaced, part);
+                        traceAssignment(assign, dest, incoming, edges, outputs, locals, known, walk, replaced, columns,
+                                        part);
                     return true;
                 }
             }
@@ -4331,7 +4384,7 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
     // A separate memo protects complete routes at other destinations.
     if (!walk.isRetry() && feed.incomplete.issues == TraceGap::origins) {
         HierarchyWalk retry(outputs, g_extended->selector_retry, *g_instance_facts);
-        if (traceAssignment(assign, dest, incoming, edges, outputs, locals, known, retry, replaced, window))
+        if (traceAssignment(assign, dest, incoming, edges, outputs, locals, known, retry, replaced, columns, window))
             return true;
     }
     if (feed.incomplete)
@@ -4435,13 +4488,17 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
             g_extended->unmapped.insert(it->second);
             continue;
         }
-        const bool live = routes([&](BitRoute route) {
-            const bool fresh = known.emplace(origin.ff, dest, route).second;
-            if (auto* paths = g_extended->paths)
-                paths->record(edge, origin.path, origin.fork, route, fresh);
-            if (fresh)
-                edge.bit_routes.push_back(route);
-        });
+        if (columns && byRow && origin.control && !origin.positional && !origin.broadcast && replaced.empty() &&
+            target->offsets.empty() && dst.lo >= 0 && dst.hi <= target->stride &&
+            target->count * target->stride == width) {
+            auto& group = columns->groups[{it->second, int(src.lo), int(src.hi), int(target->stride)}];
+            const auto other = g_extended->paths ? g_extended->paths->wholeAlternate(origin.path, origin.fork) : 0;
+            group.push_back({origin.path, other ? 0 : origin.fork, int(dst.lo), int(dst.hi)});
+            if (other)
+                group.push_back({other, 0, int(dst.lo), int(dst.hi)});
+            continue;
+        }
+        const bool live = routes([&](BitRoute route) { recordRoute(edge, known, route, origin.path, origin.fork); });
         if (!live)
             g_extended->masked.insert(it->second);
     }
@@ -4862,7 +4919,7 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
     const SliceWriters writers(scope, assignments);
     std::unordered_map<FFNode*, std::unordered_map<FFNode*, size_t>> incoming;
     KnownRoutes known;
-    auto connect = [&](const AssignInfo& assign, FFNode* dest, const LocalValues& localValues) {
+    auto connect = [&](const AssignInfo& assign, FFNode* dest, const LocalValues& localValues, WordControls* columns) {
         const auto later = std::span(assignments).subspan(&assign - assignments.data() + 1);
         const auto replaced = replacedColumns(assign, *dest, later);
         if (!replaced.empty()) {
@@ -4917,7 +4974,7 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         }
         if (g_extended && g_instance_frame) {
             HierarchyWalk walk(output_map, g_extended->memo, *g_instance_facts);
-            traceAssignment(assign, dest, sources, edges, output_map, localValues, known, walk, replaced);
+            traceAssignment(assign, dest, sources, edges, output_map, localValues, known, walk, replaced, columns);
         }
     };
     for (auto& assign : assignments) {
@@ -4932,19 +4989,22 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         if (!dest)
             continue;
         LoopPasses passes;
-        if (assign.value && assign.assignment && assign.assignment->isNonBlocking() && !dest->storage_depth &&
-            localValues.empty() && assign.target->type->isIntegral())
-            passes = loopBindings(assign, *assign.value, true);
+        if (assign.value && assign.assignment && assign.assignment->isNonBlocking() && localValues.empty() &&
+            assign.target->type->isIntegral())
+            passes =
+                loopBindings(assign, *assign.value, dest->storage_depth ? LoopTarget::Storage : LoopTarget::Capture);
         if (passes.empty()) {
-            connect(assign, dest, localValues);
+            connect(assign, dest, localValues, nullptr);
             continue;
         }
         // Storage and the FF identity belong to the assignment. Its data
         // and guards belong to individual writes to that same register.
+        WordControls columns;
         for (const auto& pass : passes) {
             const FixedIndices fixed(pass);
-            connect(assign, dest, localValues);
+            connect(assign, dest, localValues, &columns);
         }
+        columns.emit(edges, known);
     }
 }
 

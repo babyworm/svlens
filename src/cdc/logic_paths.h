@@ -100,6 +100,13 @@ struct LogicPaths {
         return Id(forks.size());
     }
 
+    // When two paths meet at the write itself neither needs a shared suffix.
+    Id wholeAlternate(Id primary, Id split) const {
+        if (!split || forks[split - 1].prefix != primary)
+            return 0;
+        return forks[split - 1].replacement;
+    }
+
     // Called before appending a new mapping. Repeated inputs can improve
     // the examples but must never shift the indices of later mappings.
     void record(FFEdge& edge, Id path, Id split, const BitRoute& bits, bool fresh) {

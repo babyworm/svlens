@@ -62,7 +62,12 @@ from storage.check_pressure import cases as storage_pressure
 from storage.fields.field_cases import cases as field_writes
 from storage.orientation.check_orientation import cases as column_reads
 from storage.write_cases import cases as word_writes
-from storage.write_cases import column_writes, separate_sources
+from storage.write_cases import (
+    column_writes,
+    masked_writes,
+    separate_sources,
+    shared_controls,
+)
 from syndrome.check_syndrome import cases as syndrome_cases
 from syndrome.check_syndrome import pressure as syndrome_pressure
 from tasks.bounded.check_labels import cases as bounded_tasks
@@ -265,7 +270,7 @@ class RouteEvidence(unittest.TestCase):
                         self.assertCountEqual(reported, ["top." + signal for signal in resets])
 
     def test_dynamic_write_keeps_the_word_layout_at_every_possible_address(self):
-        for name, rtl, pins in chain(word_writes(), column_writes()):
+        for name, rtl, pins in chain(word_writes(), column_writes(), masked_writes()):
             with self.subTest(name=name):
                 rows, net = self.run_case(separate_sources(rtl), "--extended-checks")
                 actual = {source: set() for source in pins}
@@ -290,6 +295,26 @@ class RouteEvidence(unittest.TestCase):
                     key = net["nodes"][a]["name"].removeprefix("top.")
                     self.assertEqual(net["bit_maps"][ref]["count"], counts.pop(key))
                 self.assertFalse(counts)
+
+    def test_ram_loops_keep_distinct_controls_without_repeating_full_coverage_per_row(self):
+        for name, rtl, pins in shared_controls():
+            with self.subTest(name=name):
+                _, net = self.run_case(rtl)
+                actual = {source: set() for source in pins}
+                for (a, b, flags, *path), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    self.assertEqual(net["nodes"][b]["name"], "top.mem")
+                    self.assertFalse(flags & 64)
+                    src = net["nodes"][a]["name"].removeprefix("top.")
+                    item = net["bit_maps"][ref]
+                    actual[src].update(self.mapping_pins(item))
+                    if src == "en":
+                        self.assertEqual(item["count"], 2)
+                        self.assertEqual(len(path), 3)
+                        examples = [self.path_names(net, *p) for p in (path[:1], path)]
+                        self.assertCountEqual(examples, [["top.g", "top.mem"], ["top.word", "top.mem"]])
+                    elif src != "d":
+                        self.assertEqual(item["count"], 1)
+                self.assertEqual(actual, pins)
 
     def test_storage_address_and_guard_do_not_evict_a_complete_data_word(self):
         for groups, rtl in storage_pressure():

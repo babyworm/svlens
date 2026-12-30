@@ -1969,6 +1969,17 @@ TEST_CASE("Retained path IDs follow distinct FF mappings across gaps and duplica
     }
 }
 
+TEST_CASE("Only a fork at the capture is a complete alternate path", "[cdc][paths]") {
+    LogicPaths paths;
+    const auto a = paths.step("top.a", "", {}, false, false);
+    const auto b = paths.step("top.b", "", {}, false, false);
+    const auto q = paths.step("top.q", "", {}, false, false);
+    const auto split = paths.fork(a, b);
+    CHECK(paths.wholeAlternate(a, split) == b);
+    CHECK_FALSE(paths.wholeAlternate(a, 0));
+    CHECK_FALSE(paths.wholeAlternate(paths.join(a, q), split));
+}
+
 TEST_CASE("Equivalent control paths survive an evicted join without equating unrelated branches", "[cdc][paths]") {
     LogicPaths paths;
     const auto a = paths.step("top.a", "", {}, false, false);

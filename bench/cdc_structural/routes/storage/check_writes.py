@@ -9,9 +9,21 @@ from functools import cache
 from pathlib import Path
 
 if __package__:
-    from .write_cases import cases, column_writes, separate_sources
+    from .write_cases import (
+        cases,
+        column_writes,
+        masked_writes,
+        separate_sources,
+        shared_controls,
+    )
 else:
-    from write_cases import cases, column_writes, separate_sources
+    from write_cases import (
+        cases,
+        column_writes,
+        masked_writes,
+        separate_sources,
+        shared_controls,
+    )
 
 
 # Row number is {idx, en, sel, d[2:0], previous_flat[7:0]}.
@@ -115,6 +127,8 @@ def mapped_pins(tmp, values):
         b, right = walk(pins["B"])
         if kind == "$_AND_":
             return a & b, left | right
+        if kind == "$_OR_":
+            return a | b, left | right
         if kind == "$_MUX_":
             select, paths = walk(pins["S"])
             controls = {(src, i, "control") for src, i, _ in paths}
@@ -174,3 +188,5 @@ def verify(designs):
 if __name__ == "__main__":
     verify(cases())
     verify(column_writes())
+    verify(masked_writes())
+    verify(shared_controls())

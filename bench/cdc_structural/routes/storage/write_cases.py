@@ -40,6 +40,53 @@ def cases():
             yield f"{layout}_{name}", design(declaration, flat, word), pins
 
 
+def masked_writes():
+    """An addressed RAM can write one or more fixed columns in a mask loop."""
+    for ascending, dim, flat in (
+        (False, "[1:0]", "{mem[1], mem[0]}"),
+        (True, "[0:1]", "{mem[0], mem[1]}"),
+    ):
+        for width, mask in ((4, "en"), (2, "{sel, en}"), (1, "{sel, en, sel, en}")):
+            n = 4 // width
+            for reverse in ((False,) if n == 1 else (False, True)):
+                source = f"({n - 1} - k)" if reverse else "k"
+                update = f"""begin
+        for (int k = 0; k < {n}; k = k + 1)
+            if (wm[k]) mem[idx][k*{width} +: {width}] <= word[{source}*{width} +: {width}];
+    end"""
+                rtl = storage(f"[3:0] mem {dim}", flat, update).replace(
+                    "    always_ff @(posedge a) ",
+                    f"    wire [3:0] word = {{1'b0, d}};\n    wire [{n-1}:0] wm = {mask};\n    always_ff @(posedge a) ",
+                )
+                pins = {"d": set(), "idx": set(), "en": set(), "sel": set()}
+                for dst in range(8):
+                    group, lane = divmod(dst % 4, width)
+                    src = (n - 1 - group if reverse else group) * width + lane
+                    if src < 3:
+                        pins["d"].add((src, dst, "data"))
+                    pins["idx"].add((0, dst, "control"))
+                    pins["sel" if group % 2 else "en"].add((0, dst, "control"))
+                yield f"mask_{width}_{int(ascending)}_{int(reverse)}", rtl, pins
+
+
+def shared_controls():
+    """One launch can guard a write and also select part of its data."""
+    for width in (1, 2, 4):
+        n = 4 // width
+        rtl = storage("[3:0] mem [1:0]", "{mem[1], mem[0]}", f"""begin
+        for (int k = 0; k < {n}; k++)
+            if (g) mem[idx][k*{width} +: {width}] <= word[k*{width} +: {width}];
+    end""").replace(
+            "    always_ff @(posedge a) ",
+            """    wire g = en | sel;
+    wire [3:0] word = {1'b0, d[2], en ? d[1] : d[0], d[0]};
+    always_ff @(posedge a) """,
+        )
+        pins = {src: {(0, j, "control") for j in range(8)} for src in ("idx", "en", "sel")}
+        pins["d"] = {(i, base + j, "data") for i, j in ((2, 2), (1, 1), (0, 1), (0, 0)) for base in (0, 4)}
+        yield f"shared_{width}", rtl, pins
+
+
 def column_writes():
     """One fixed index bit separates the two mutually exclusive data paths."""
     for dim, ascending in (("[7:0]", False), ("[0:7]", True)):

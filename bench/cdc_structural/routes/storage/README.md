@@ -26,6 +26,28 @@ Yosys maps the original RTL to single-bit gates. The checker walks each storage 
 
 **The prior storage value matters.** For `packed_low`, a selected write clears bit 0. With that bit initially one, toggling the enable chooses between holding one and writing zero. A zero-only initial state hides 48 real control dependencies across the suite. An all-ones initial state hides 16. These results describe one binary update. They make no assumptions about reset reachability, physical timing or CDC safety.
 
+## Mask loops on a runtime address
+
+[The Ibex data bank](../../../opentitan/icache_write/README.md) uses a
+one-iteration mask loop. The word address is a signal. Its column
+expression is constant during each iteration. Even one pass can expose
+a spurious connection from every input bit to every stored bit.
+
+`masked_writes()` checks one, two and four mask groups, both row
+directions and forward or reversed input groups. Ten designs give 60
+data, 160 control and 260 absent pin pairs. A zero-only initial state
+misses 40 control paths. `shared_controls()` adds three designs in which
+one FF both selects a data input and gates the entire write. Their 24
+data, 72 control and 48 absent pairs also check the constant column.
+Each design uses both vector and scalar launch registers. Run
+`check_writes.py` to compare all 16,384 launch and prior-state
+combinations per implementation with the mapped Yosys network.
+
+The graph can describe a common gate across all rows with one interval.
+When a narrower path repeats an already covered control dependency, check
+its RTL example in the first row. Separate column masks must keep the gaps
+between their destinations.
+
 ## Fixed address bits on writes
 
 The checker scores `column_writes()` separately. In six designs the enable

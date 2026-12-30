@@ -659,6 +659,49 @@ TEST_CASE("taskRegisterWrites: shared slices keep call order and the untouched b
             }
 }
 
+TEST_CASE("taskRegisterWrites: each blocking arm uses the four-state entry guard", "[cdc][ast_utils][subroutine]") {
+    using namespace slang::ast;
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module dut(input logic clk, input logic [1:0] select, output logic [1:0] q);
+            task automatic capture(input logic [1:0] c);
+                logic a, b;
+                if (c) begin
+                    a = 1;
+                    b = ~a;
+                end else begin
+                    b = 1;
+                    a = ~b;
+                end
+                q <= {a, b};
+            endtask
+            always @(posedge clk) capture(select);
+        endmodule
+    )",
+                                                    "task_arm_order");
+    REQUIRE(compiled);
+    const auto& top = compiled.compilation->getRoot().topInstances.front()->body;
+    const auto& block = *top.membersOfType<ProceduralBlockSymbol>().begin();
+    const auto& call = block.getBody().as<TimedStatement>().stmt.as<ExpressionStatement>().expr;
+    const auto* body = sv_cdccheck::taskRegisterWrites(call);
+    REQUIRE(body);
+    std::vector<const AssignmentExpression*> writes;
+    collectAssignmentExprs(*body, writes);
+    REQUIRE(writes.size() == 1);
+    const std::string states = "01xz";
+    for (char high : states)
+        for (char low : states) {
+            CAPTURE(high, low);
+            EvalContext eval(ASTContext(top, LookupLocation::max), EvalFlags::IsScript);
+            eval.pushEmptyFrame();
+            eval.createLocal(&top.find("select")->as<ValueSymbol>(),
+                             slang::SVInt::fromString(std::string("2'b") + high + low));
+            auto value = writes.front()->right().eval(eval);
+            REQUIRE(value.isInteger());
+            const auto expected = high == '1' || low == '1' ? "2'b10" : "2'b01";
+            CHECK(exactlyEqual(value.integer(), slang::SVInt::fromString(expected)));
+        }
+}
+
 TEST_CASE("taskRegisterWrites: equal offsets in two words preserve entry operands", "[cdc][ast_utils][subroutine]") {
     using namespace slang::ast;
     auto compiled = testutils::cdc::compileInlineSV(R"(

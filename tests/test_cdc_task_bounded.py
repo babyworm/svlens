@@ -96,6 +96,38 @@ class BoundedTasks(unittest.TestCase):
         self.check_word_sites("shared", "full", "case", "binary", "old_guard", "old_rhs",
                               "input", "local", "inline", "same", "nba")
 
+    def test_task_blocks_read_their_own_earlier_writes(self):
+        self.check_word_sites("double", "double_copy")
+
+    def test_task_blocks_keep_the_original_guard_and_leave_other_lanes_alone(self):
+        case = words.Sample("shared")
+        for branch, q, snap in [
+                ("if (a[1]) begin a[1] = x; b[0] = a[1]; end else b[0] = y;",
+                 {"p": "both", "t": "data"}, {"p": "control", "t": "data", "u": "data"}),
+                ("if (c) begin a[1] = y; a[1] = x; b[1] = x; end else b[0] = y;",
+                 {"p": "control", "t": "data"}, {"p": "control", "u": "data"}),
+                ("if (c) begin a[1] = x; b[0] = y; end",
+                 {"p": "control", "t": "data"}, {"p": "control", "u": "data"}),
+                ("if (c) begin a[1] = x; b[0] = a[1]; end else begin a[1] = y; b[0] = x; end",
+                 {"p": "control", "t": "data", "u": "data"}, {"t": "data"})]:
+            with self.subTest(branch=branch):
+                rtl = case.rtl.replace("if (c) a[1] = x; else b[0] = y;", branch)
+                if "if (a[1])" in branch:
+                    rtl = rtl.replace("update(p, t, u);", "a[1] = p; update(p, t, u);")
+                expected = {("top." + s, "top." + d): role for d, pins in (("q", q), ("snapshot", snap))
+                            for s, role in pins.items()}
+                self.check_routes(SimpleNamespace(name=branch, rtl=rtl), expected)
+
+    def test_task_blocks_keep_the_statement_limit(self):
+        case = words.Sample("double_copy")
+        rtl = case.rtl.replace("a[1] = x;", "a[1] = ~a[1]; " * 130 + "a[1] = x;")
+        rows, net = analyze(BIN, rtl, ("--network-json",), graph=True)
+        row, = rows
+        self.assertEqual((row["rule"], row["task_limit"]), ("Setup_task", {"kind": "statements", "limit": 128}))
+        self.assertFalse(net.edges)
+        expected = {("top." + s, "top." + d): role for d, pins in case.pin_roles.items() for s, role in pins.items()}
+        self.check_routes(SimpleNamespace(name=case.name, rtl=rtl), expected, extra=("--deep-tasks",))
+
     def test_control_flow_preserves_roles_and_drops_the_unused_argument(self):
         for case in flow():
             expected = {("top." + src, "top.q"): role for src, role in case.roles.items() if role != "absent"}

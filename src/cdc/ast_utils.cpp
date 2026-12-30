@@ -2267,6 +2267,71 @@ bool joinOverlappingWrites(slang::ast::Compilation& nodes, const slang::ast::Sub
     return field && widen(yes, a) && widen(no, b);
 }
 
+struct TaskSlice {
+    const slang::ast::NamedValueExpression* base;
+    const slang::ast::AssignmentExpression* write;
+    BitSpan span;
+};
+
+// Only pure blocking assignments may be evaluated independently in both arms.
+// Leave NBAs, calls and other effects on the ordinary guarded statement path.
+std::vector<TaskSlice> branchSlices(const slang::ast::ConditionalStatement& branch, TaskExpansion& expansion) {
+    using namespace slang::ast;
+    const auto& control = *branch.conditions.front().expr;
+    if (branch.check != UniquePriorityCheck::None || !control.type->isIntegral() || !pureTaskExpression(control))
+        return {};
+    std::vector<TaskSlice> targets;
+    size_t remaining = expansion.remaining;
+    auto collect = [&](auto&& self, const Statement& stmt) -> bool {
+        if (!remaining) {
+            expansion.stop("statements", taskBudget().statements, stmt.sourceRange.start());
+            return false;
+        }
+        --remaining;
+        if (const auto* block = stmt.as_if<BlockStatement>())
+            return block->blockKind == StatementBlockKind::Sequential && self(self, block->body);
+        if (const auto* list = stmt.as_if<StatementList>())
+            return std::ranges::all_of(list->list, [&](const auto* item) { return self(self, *item); });
+        const auto* write = blockingWrite(stmt);
+        if (!write || !pureTaskExpression(write->right()))
+            return false;
+        const auto* base = write->left().as_if<NamedValueExpression>();
+        if (!base)
+            base = packedTaskBase(write->left());
+        const auto span = constantBitSpan(write->left());
+        if (!base || !span || !base->type->isSimpleBitVector())
+            return false;
+        for (const auto& prev : targets) {
+            if (&prev.base->symbol != &base->symbol)
+                continue;
+            if (prev.span == *span)
+                return true;
+            if (prev.span.lsb < span->lsb + span->width && span->lsb < prev.span.lsb + prev.span.width)
+                return false;
+        }
+        targets.push_back({base, write, *span});
+        return true;
+    };
+    if (!collect(collect, branch.ifTrue) || (branch.ifFalse && !collect(collect, *branch.ifFalse)))
+        return {};
+    return targets;
+}
+
+// A procedural if with no known one takes the false arm. A four-state
+// ternary by itself would merge both values on X or Z.
+slang::ast::Expression* taskGuard(slang::ast::Compilation& nodes, const slang::ast::Expression& control,
+                                  slang::SourceRange range, slang::ast::Expression* label = nullptr) {
+    using namespace slang::ast;
+    auto* test = const_cast<Expression*>(&control);
+    if (!label) {
+        if (test->type->getBitWidth() > 1)
+            test = nodes.emplace<UnaryExpression>(UnaryOperator::BitwiseOr, nodes.getLogicType(), *test, range, range);
+        label = nodes.emplace<IntegerLiteral>(nodes, nodes.getLogicType(), slang::SVInt(1, 1, false), false, range);
+    }
+    return nodes.emplace<BinaryExpression>(BinaryOperator::CaseEquality, nodes.getBitType(), *test, *label, range,
+                                           range);
+}
+
 // Both alternatives use the binding before this blocking update, including
 // an implicit else. A sequenced function call can update a shared binding.
 const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const slang::ast::Statement& stmt,
@@ -2374,23 +2439,12 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         expansion.remaining = remaining;
         return nodes.emplace<ExpressionStatement>(*const_cast<AssignmentExpression*>(yes), range);
     }
-    Expression* key;
-    if (branch) {
-        // A procedural if with no known one takes the false arm. A raw
-        // four-state ternary would merge its two operands on X or Z.
-        if (test->type->getBitWidth() > 1)
-            test = nodes.emplace<UnaryExpression>(UnaryOperator::BitwiseOr, nodes.getLogicType(), *test, range, range);
-        key = nodes.emplace<IntegerLiteral>(nodes, nodes.getLogicType(), slang::SVInt(1, 1, false), false, range);
-    } else {
-        key = const_cast<Expression*>(match->items.front().expressions.front());
-        if (!key || !key->type->isIntegral())
-            return nullptr;
-    }
+    auto* key = branch ? nullptr : const_cast<Expression*>(match->items.front().expressions.front());
+    if (!branch && (!key || !key->type->isIntegral()))
+        return nullptr;
     auto& lhs = const_cast<Expression&>(yes->left());
-    auto choose = [&](Expression& label, const Expression& a, const Expression& b) {
-        auto* taken = nodes.emplace<BinaryExpression>(BinaryOperator::CaseEquality, nodes.getBitType(), *test, label,
-                                                      range, range);
-        const ConditionalExpression::Condition guard{taken};
+    auto choose = [&](Expression* label, const Expression& a, const Expression& b) {
+        const ConditionalExpression::Condition guard{taskGuard(nodes, *test, range, label)};
         return nodes.emplace<ConditionalExpression>(
             split ? *a.type : *lhs.type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}), range.start(),
             const_cast<Expression&>(a), const_cast<Expression&>(b), range, false, false);
@@ -2400,18 +2454,18 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         // alternatives before committing either one to the caller.
         auto& alt = const_cast<Expression&>(no->left());
         auto* value = binary && test->type->isFourState()
-                          ? choose(*const_cast<Expression*>(match->items.back().expressions.front()), no->right(), alt)
-                          : choose(*key, alt, no->right());
+                          ? choose(const_cast<Expression*>(match->items.back().expressions.front()), no->right(), alt)
+                          : choose(key, alt, no->right());
         *otherWrite = nodes.emplace<AssignmentExpression>(std::nullopt, false, *alt.type, alt, *value, nullptr, range);
     } else if (binary && test->type->isFourState()) {
         // Only a four-state selector can miss both binary labels.
         // A fresh result then has its own type's default value.
         auto* initial = initialLocal(lhs, range);
         auto* second = const_cast<Expression*>(match->items.back().expressions.front());
-        prior = choose(*second, no->right(), initial ? *initial : lhs);
+        prior = choose(second, no->right(), initial ? *initial : lhs);
     } else if (no)
         prior = &no->right();
-    auto* value = choose(*key, yes->right(), prior ? *prior : lhs);
+    auto* value = choose(key, yes->right(), prior ? *prior : lhs);
     expansion.remaining = remaining;
     auto* write = nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs.type, lhs, *value, nullptr, range);
     return nodes.emplace<ExpressionStatement>(*write, range);
@@ -3150,6 +3204,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         return write ? localChoice(nodes, b, *sub, expansion, initialLocal, &write->right()) : nullptr;
     };
 
+    bool stagingArm = false;
     auto store = [&](const NamedValueExpression& base, const AssignmentExpression& update, Local saved,
                      const AssignmentExpression* paired = nullptr) {
         if (update.left().kind == ExpressionKind::NamedValue) {
@@ -3160,13 +3215,72 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         const auto before = expansion.expressions;
         if (!overlay(bind, base, {*constantBitSpan(update.left()), saved}, paired, 0))
             return false;
-        if (instanceSignal(base.symbol)) {
+        // Intermediate slice reads should see just the last matching write.
+        // Rebuilding the whole shared word here would also copy its other lanes.
+        if (instanceSignal(base.symbol) && !stagingArm) {
             auto* word = reassemble(bind, base, 0);
             if (!word)
                 return false;
             save(base, {word, saved.children + (before - expansion.expressions)});
         }
         return true;
+    };
+
+    // Each branch has its own blocking assignment order. Read back just
+    // the affected slices before restoring the caller's entry bindings.
+    auto mergeArms = [&](const ConditionalStatement& branch, const std::vector<TaskSlice>& targets,
+                         auto&& evaluate) -> const Statement* {
+        const auto where = branch.sourceRange;
+        const auto start = expansion.expressions;
+        auto* test = bind(bind, *taskGuard(nodes, *branch.conditions.front().expr, where), 0);
+        if (!test)
+            return nullptr;
+        const auto testSize = start - expansion.expressions;
+        const auto saved = locals;
+        const auto slices = parts;
+        const auto count = effects.size();
+        auto arm = [&](const Statement* body, std::vector<Local>& values) {
+            if (body) {
+                stagingArm = true;
+                const auto* result = evaluate(*body);
+                stagingArm = false;
+                if (!result)
+                    return false;
+            }
+            for (const auto& target : targets) {
+                const auto before = expansion.expressions;
+                const auto& lhs = target.write->left();
+                auto* value = bind(bind, lhs, 0);
+                if (!value || !value->type->isEquivalent(*lhs.type))
+                    return false;
+                values.push_back({value, before - expansion.expressions - 1});
+            }
+            locals = saved;
+            parts = slices;
+            effects.resize(count);
+            return true;
+        };
+        std::vector<Local> yes, no;
+        if (!arm(&branch.ifTrue, yes) || !arm(branch.ifFalse, no))
+            return nullptr;
+        const ConditionalExpression::Condition guard{test};
+        for (size_t i = 0; i < targets.size(); ++i) {
+            const auto& target = targets[i];
+            auto value = yes[i];
+            if (!sameTaskSignal(*value.value, *no[i].value)) {
+                const auto cost = 1 + (i ? testSize : 0);
+                if (cost > expansion.expressions)
+                    return expansion.stop("expressions", taskBudget().expressions, where.start());
+                expansion.expressions -= cost;
+                value.value = nodes.emplace<ConditionalExpression>(
+                    *target.write->left().type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}),
+                    where.start(), *yes[i].value, *no[i].value, where, false, false);
+                value.children += 2 + testSize + no[i].children;
+            }
+            if (!store(*target.base, *target.write, value))
+                return nullptr;
+        }
+        return nodes.emplace<EmptyStatement>(expr.sourceRange);
     };
 
     // Reuse the normal statement visitors so all consumers see the same
@@ -3236,6 +3350,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
             if (branch->conditions.size() != 1 || branch->conditions[0].pattern)
                 return nullptr;
+            if (!guarded && !level && references.empty()) {
+                const auto targets = branchSlices(*branch, expansion);
+                if (expansion.kind)
+                    return nullptr;
+                if (!targets.empty())
+                    return mergeArms(*branch, targets, [&](const auto& arm) { return self(self, arm, false); });
+            }
             const auto* condition = bind(bind, *branch->conditions[0].expr, 0);
             const auto* yes = self(self, branch->ifTrue, true);
             const auto* no = branch->ifFalse ? self(self, *branch->ifFalse, true) : nullptr;

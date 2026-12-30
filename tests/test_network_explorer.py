@@ -34,6 +34,7 @@ from tasks.bindings.branch_effects.dynamic_index import nested_write
 from tasks.bindings.effects.check_labels import order_probes
 from tasks.bindings.flow.check_flow import dynamic_loop_cases
 from tasks.bounded.check_labels import cases as bounded_tasks
+from tasks.stage_order.designs import Sample as OrderedStages
 
 
 class NetworkExplorer(unittest.TestCase):
@@ -810,6 +811,35 @@ clock -name aclk -domain D -period 10
         self.assertEqual(self.path_bits("Lane mapping"), ("launch_q[13:10]", "capture_q[1:4]"))
         expect(self.scene.locator('[data-node$=".launch_q"]')).to_contain_text("4 of 8 bits")
         expect(self.scene.locator('[data-node$=".capture_q"]')).to_contain_text("4 of 6 bits")
+
+    def test_same_edge_compare_marks_the_written_value_in_both_excerpts(self):
+        for form, guard in (("copyout", True), ("blocking", False)):
+            with self.subTest(form=form):
+                rtl = OrderedStages(form, "write_first", guard).rtl
+                report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+                row, = report["crossings"]
+                self.finding(row["id"], row["id"])
+                expect(self.page.locator('#nx-path [data-hop-name="top.stage1"]')).to_contain_text("blocking")
+                self.inspector.get_by_role("button", name="Compare write and read · stage1").click()
+                panels = self.inspector.locator(".nx-code")
+                expect(panels).to_have_count(2)
+                for i, label in enumerate(("Blocking write", "Same-edge read")):
+                    expect(panels.nth(i)).to_contain_text(label)
+                    expect(panels.nth(i).locator("[aria-current=true] mark")).to_have_text("stage1")
+                expect(panels.first.locator("[aria-current=true]")).to_contain_text(
+                    "capture(sel, src, stage1)" if guard else "stage1 = src")
+                expect(panels.last.locator("[aria-current=true]")).to_contain_text("stage2 <= stage1")
+                self.inspector.get_by_role("button", name="RTL", exact=True).click()
+                expect(self.inspector.get_by_label("Destination RTL location")).to_be_visible()
+
+    def test_same_edge_compare_requires_both_sites_and_a_snapshot(self):
+        rtl = OrderedStages("copyout", "write_first").rtl
+        self.open_report("cdc", "top", rtl=rtl)
+        expect(self.inspector).to_contain_text("top.sv:8:22")
+        expect(self.inspector).to_contain_text("top.sv:9:19")
+        expect(self.inspector.get_by_role("button", name="Same edge")).to_have_count(0)
+        self.open_report("cdc", "top", "--rtl-context", rtl=OrderedStages("copyout", "read_first").rtl)
+        expect(self.inspector.get_by_role("button", name="Same edge")).to_have_count(0)
 
     def test_mixed_second_stage_links_to_its_actual_reader(self):
         base = (BENCH.parent / "cdc_structural/routes/readers.sv").read_text()

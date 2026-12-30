@@ -424,8 +424,9 @@ has the path of that port: `top.bus.tx.valid`.
 - `sync_type` -- see [Recognized `sync_type` values](#recognized-sync_type-values)
 - Optional `blocking_read` explains why the intermediate `signal` does
   not add an earlier sample. A blocking write or task output copy reaches
-  the destination's nonblocking read on the same edge. The previous value
-  cannot reach that read. The object can include `write_file`, `write_line`,
+  the destination's nonblocking read on the same edge. The read uses
+  the updated value. The write itself may depend on an older value.
+  The object can include `write_file`, `write_line`,
   `write_column` and the corresponding `read_*` fields. A task points to
   its actual output argument. These locations identify the data write and
   its use. An opposite arm may write a constant. The network shows the

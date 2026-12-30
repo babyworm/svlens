@@ -74,6 +74,12 @@ value. Each available site has a repository-relative file, line and
 optional column. SARIF links the same sites in `relatedLocations`.
 A missing site can be outside the repository.
 
+For an offline comparison, run `svlens cdc` with `--format html --rtl-context`.
+Open the finding and select **Compare write and read**. The **Same edge**
+tab highlights the intermediate signal at both locations. Without RTL
+excerpts the finding still lists the available file positions. Review
+the embedded source before sharing an HTML report.
+
 Read the structural CDC category and `evidence.hold_check.status`
 separately. A `violated` data-hold check gives a counterexample under free
 clocks. Replay a `conditional` counterexample with the reported power-up

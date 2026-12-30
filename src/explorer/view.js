@@ -326,6 +326,9 @@ function inspect(state) {
   } else if (state.index != null) {
     const i = state.index, f = findings[i], {a,b} = endpoints[i];
     const hold = f.hold_check;
+    const transfer = cdc && f.blocking_read;
+    const write = transfer && site(transfer,'write'), read = transfer && site(transfer,'read');
+    let compare;
     const check = hold || f.delivery_check || f.progress_check || f.return_check || f.ready_check || f.accept_check;
     tab('Finding', () => {
       const [info,source,dest] = columns();
@@ -336,6 +339,11 @@ function inspect(state) {
         const verdict = hold ? holdLabel(hold) : (check.name || rule(f)) + ' · ' + check.status;
         add(info,'p',verdict + (hold?.periodic ? '  /  periodic ' + hold.periodic.status : ''));
       }
+      if (compare)
+        button(info,'Compare write and read · '+leaf(transfer.signal),()=>compare.click());
+      else if (transfer)
+        for (const [label,loc] of [['Blocking write',write],['Same-edge read',read]])
+          if (fmtSite(loc)) add(info,'p',label+' · '+fmtSite(loc),'nx-muted');
       if (f.rationale) add(info,'p',f.rationale);
       if (f.task_limit) {
         add(source,'h3','Task');
@@ -383,6 +391,20 @@ function inspect(state) {
         if (f.related_paths?.length) pages(dest,f.related_paths,s=>jump(dest,resolve(s.dest)));
       }
     });
+    if (rtl && write?.file && write.line && read?.file && read.line) {
+      compare = tab('Same edge',()=>{
+        const panels = add(box,'div',null,'nx-rtl');
+        for (const [label,name,loc] of [['Blocking write',transfer.signal,write],['Same-edge read',f.dest,read]]) {
+          const panel = add(panels,'div',null,'nx-code');
+          const heading = add(panel,'div',null,'nx-line');
+          badge(heading,label,domainColor(f.dest_domain));
+          add(heading,'strong',leaf(name),'nx-elide').title = name;
+          add(panel,'div',fmtSite(loc),'nx-file nx-elide').title = fmtSite(loc);
+          renderExcerpt(add(panel,'div',null,'nx-lines'),loc);
+        }
+      });
+      compare.id = 'nx-same-edge-tab';
+    }
     const clockLink = (name,text) => {
       const ff = names.get(name);
       if (ff && !ff.ambiguous) jump(box,ff,'Inspect FF · '+text);

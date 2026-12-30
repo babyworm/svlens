@@ -24,6 +24,7 @@ from tasks.bindings.branches.check_labels import cases as binding_branches
 from tasks.bindings.check_labels import cases as bindings
 from tasks.bindings.effects.check_labels import cases as binding_effects
 from tasks.bindings.flow import check_flow
+from tasks.bindings.flow.counter_index import check_labels as counter_index
 from tasks.bindings.predecessors.check_labels import cases as predecessors
 from tasks.bindings.references import check_labels as references
 from tasks.bounded.check_labels import cases as bounded
@@ -108,7 +109,8 @@ def cases():
         yield case
 
     for family, samples in (("control_flow", check_flow.cases()), ("loop", check_flow.loop_cases()),
-                            ("counted", check_flow.counted_cases()), ("two_state", check_flow.two_state_cases())):
+                            ("counted", check_flow.counted_cases()), ("counter_index", counter_index.cases()),
+                            ("two_state", check_flow.two_state_cases())):
         for sample in samples:
             graph = [(src, "q", role) for src, role in sample.roles.items()]
             alerts = [(s, d, "absent" if sample.local or r == "absent" else "raw") for s, d, r in graph]

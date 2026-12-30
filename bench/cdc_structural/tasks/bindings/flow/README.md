@@ -57,6 +57,10 @@ result must never be reported as the final transfer.
 tests. These cases expect a `Setup_task` notice in place of a partial
 graph. They are excluded from scoring and synthesis.
 
+[Packed counter indices](counter_index/README.md) check which bit of
+the final counter value is sampled in ascending and descending ranges.
+Run these four designs separately to record frontend disagreements.
+
 ## Two-state selectors and results
 
 The 12 `two_state_cases()` score 12 asynchronous transfers, 24 alert

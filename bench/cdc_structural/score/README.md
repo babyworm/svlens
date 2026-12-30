@@ -134,6 +134,7 @@ python3 -B "$d/tasks/bindings/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/boundaries/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/branches/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/flow/check_flow.py" --native
+python3 -B "$d/tasks/bindings/flow/counter_index/check_labels.py" --native
 python3 -B "$d/tasks/bindings/branch_effects/check_labels.py"
 python3 -B "$d/tasks/bindings/actuals/check_labels.py" --sat
 python3 -B "$d/tasks/bindings/effects/check_labels.py" --sat
@@ -195,6 +196,11 @@ python3 -B "$d/tasks/bindings/references/check_labels.py" --sat
   positive pair still counts as a miss when `Setup_task` identifies
   the unresolved write. The two-state selector and result contrasts
   add 12 alert positives, 24 negatives and 36 graph labels.
+* [Counter indices](../tasks/bindings/flow/counter_index/README.md)
+  add four positive and eight absent pairs. The final loop iteration
+  selects a constant bit of the counter. The declaration direction
+  determines which launch FF is captured. Native Yosys observations
+  stay separate from the expected source.
 * [Ordered function effects](../tasks/bindings/effects/README.md) add
   34 active and 30 absent pairs across 16 circuits. Score only the two
   launch FFs against the two receivers. Seven contrasts and two calls

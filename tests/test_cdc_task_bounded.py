@@ -56,9 +56,24 @@ class BoundedTasks(unittest.TestCase):
 
     def test_control_flow_preserves_roles_and_drops_the_unused_argument(self):
         for case in flow():
-            if case.style in ("simple", "block", "named", "outer", "ternary", "default", "temp", "case", "binary"):
-                expected = {("top." + src, "top.q"): role for src, role in case.roles.items() if role != "absent"}
-                self.check_routes(case, expected, case.local)
+            expected = {("top." + src, "top.q"): role for src, role in case.roles.items() if role != "absent"}
+            self.check_routes(case, expected, case.local)
+
+    def test_final_return_only_follows_a_branch_that_exits(self):
+        base = next(c for c in flow() if c.name == "early_inner_src")
+        body = "if (l) return r; return ~r;"
+        for early, actions in (
+            (True, "if (l) begin : take return r; end return ~r;"),
+            (False, "choose = ~r; if (l) choose = z; return r;"),
+        ):
+            with self.subTest(early=early):
+                rtl = base.rtl.replace(body, actions)
+                rows, net = analyze(BIN, rtl, ("--network-json",), graph=True)
+                expected = {("top.p", "top.q"): "data"}
+                if early:
+                    expected["top.t", "top.q"] = "control"
+                self.assertCountEqual([(r["source"], r["dest"]) for r in rows], expected)
+                self.assertEqual({key: one[0]["role"] for key, one in observe(net).items()}, expected)
 
     def test_binary_case_can_start_with_either_label(self):
         base = next(c for c in flow() if c.name == "binary_inner_src")

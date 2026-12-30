@@ -2092,7 +2092,8 @@ const slang::ast::Statement* singleArm(const slang::ast::Statement* arm, TaskExp
 // alternatives must use the old binding, including an implicit else.
 const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const slang::ast::Statement& stmt,
                                          const slang::ast::SubroutineSymbol& sub, TaskExpansion& expansion,
-                                         const auto& unknownLocal, const slang::ast::Expression* prior = nullptr) {
+                                         const auto& unknownLocal, const slang::ast::Expression* prior = nullptr,
+                                         bool terminal = false) {
     using namespace slang::ast;
     const auto* branch = stmt.as_if<ConditionalStatement>();
     const auto* match = stmt.as_if<CaseStatement>();
@@ -2122,8 +2123,22 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
     const auto* first = singleArm(branch ? &branch->ifTrue : &*match->items.front().stmt, expansion, remaining);
     const auto* other = branch ? branch->ifFalse : binary ? &*match->items.back().stmt : match->defaultCase;
     const auto* last = singleArm(other, expansion, remaining);
-    const auto* yes = first ? blockingWrite(*first) : nullptr;
-    const auto* no = last ? blockingWrite(*last) : nullptr;
+    auto armWrite = [&](const Statement* arm) -> const AssignmentExpression* {
+        if (!arm)
+            return nullptr;
+        const auto* ret = arm->as_if<ReturnStatement>();
+        if (!ret)
+            return blockingWrite(*arm);
+        // A terminal return has the same value as a final assignment to
+        // the function result. Earlier returns can skip later effects.
+        if (!terminal || !ret->expr || !sub.returnValVar || !sub.returnValVar->getType().isEquivalent(*ret->expr->type))
+            return nullptr;
+        auto* lhs = nodes.emplace<NamedValueExpression>(*sub.returnValVar, arm->sourceRange);
+        return nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs->type, *lhs,
+                                                   const_cast<Expression&>(*ret->expr), nullptr, arm->sourceRange);
+    };
+    const auto* yes = armWrite(first);
+    const auto* no = armWrite(last);
     if (!yes || (other && !no))
         return nullptr;
     auto target = [](const Expression& e) {
@@ -2178,8 +2193,8 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
     return nodes.emplace<ExpressionStatement>(*write, range);
 }
 
-// Only the final statement may return early. Keep every preceding
-// assignment, including writes made after assigning the function result.
+// Keep every assignment, including writes after assigning the function
+// result. Join a trailing pair of returns only if both paths exit.
 template <typename Visit>
 bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansion, Visit&& visit, bool last = true) {
     using namespace slang::ast;
@@ -2192,9 +2207,28 @@ bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansio
         return block->blockKind == StatementBlockKind::Sequential &&
                walkFunctionBody(block->body, expansion, visit, last);
     if (const auto* list = stmt.as_if<StatementList>()) {
-        for (size_t i = 0; i < list->list.size(); ++i)
-            if (!walkFunctionBody(*list->list[i], expansion, visit, last && i + 1 == list->list.size()))
+        for (size_t i = 0; i < list->list.size(); ++i) {
+            const auto& item = *list->list[i];
+            if (last && i + 2 == list->list.size() && list->list.back()->kind == StatementKind::Return) {
+                const auto* branch = item.as_if<ConditionalStatement>();
+                if (branch && !branch->ifFalse) {
+                    size_t remaining = expansion.remaining;
+                    const auto* arm = singleArm(&branch->ifTrue, expansion, remaining);
+                    if (arm && arm->kind == StatementKind::Return) {
+                        if (expansion.remaining < 2) {
+                            expansion.stop("statements", TaskExpansion::maxStatements, item.sourceRange.start());
+                            return false;
+                        }
+                        expansion.remaining -= 2;
+                        ConditionalStatement pair(branch->conditions, branch->check, branch->ifTrue, list->list.back(),
+                                                  item.sourceRange);
+                        return visit(pair, true);
+                    }
+                }
+            }
+            if (!walkFunctionBody(item, expansion, visit, last && i + 1 == list->list.size()))
                 return false;
+        }
         return true;
     }
     return visit(stmt, last);
@@ -2585,7 +2619,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 // Reuse the task's four-state if semantics. The synthesized
                 // choice binds each arm without allowing conditional effects.
                 const bool choice = stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case;
-                const auto* update = choice ? localChoice(nodes, stmt, *callee, expansion, unknownLocal) : &stmt;
+                const auto* update =
+                    choice ? localChoice(nodes, stmt, *callee, expansion, unknownLocal, nullptr, last) : &stmt;
                 const auto* write = update ? blockingWrite(*update) : nullptr;
                 if (!write)
                     return false;

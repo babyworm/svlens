@@ -222,6 +222,8 @@ add_test(NAME cdc_usb_capture_windows
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_usb_clocks)
 add_test(NAME cdc_usb_ast_clocks
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_usb_ast)
+add_test(NAME cdc_cpu_capture_controls
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_cpu_controls)
 add_test(NAME cdc_arbiter_control_pins
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/arbiter_control)
 add_test(NAME cdc_task_bounded

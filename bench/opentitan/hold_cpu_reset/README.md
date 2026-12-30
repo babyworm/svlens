@@ -70,5 +70,7 @@ The other three data slots are outside this data experiment.
 
 A static MAIN gate value alone supplies no edge-history guarantee.
 The [NDM input assumptions](../hold_dm_idle/README.md) also need separate
-evidence. These labels apply to the local digital model. A whole-chip
+evidence. The [cold control proof](../hold_cpu_controls/README.md)
+derives no capture under explicit startup conditions. It exercises no data
+transfer. These labels apply to the local digital model. A whole-chip
 trace, timing violation or unconditional waiver cannot be inferred.

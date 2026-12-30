@@ -74,6 +74,9 @@ from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 from bench.cdc_structural.tasks.stage_order import designs as order
 from bench.cdc_structural.tasks.stage_order import readers
 from bench.cdc_structural.tasks.temporary_coverage import designs as coverage
+from bench.cdc_structural.tasks.temporary_coverage.final_value import (
+    designs as final_values,
+)
 from bench.cdc_structural.tasks.temporary_coverage.parts import designs as parts
 
 
@@ -202,6 +205,40 @@ class BoundedTasks(unittest.TestCase):
                 _, net = analyze(BIN, rtl, ("--network-json",), graph=True)
                 self.assertEqual("top.a" in net.names, held)
                 self.assertEqual(("top.a", "top.q") in observe(net), held)
+
+    def check_final_inputs(self, width):
+        for case in final_values.cases():
+            if case.width != width:
+                continue
+            pins = {("top." + src, "top." + dst): role for dst, inputs in case.pin_roles.items()
+                    for src, role in inputs.items() if role != "absent"}
+            self.check_routes(case, pins)
+
+    def test_final_inputs_differ_from_a_snapshot_before_a_choice(self):
+        self.check_final_inputs(1)
+
+    def test_final_inputs_discard_a_seed_only_on_every_branch(self):
+        rtl = final_values.Sample("ifelse").rtl
+        for body, kept in (
+            ("case (p) 0: q=u; default: q=v; endcase", False),
+            ("case (p) 0: q=u; endcase", True),
+            ("if (p) begin if (v) q=u; else q=p; end else q=v;", False),
+            ("if (p) begin if (v) q=u; end else q=v;", True),
+            ("if (p) q=u; else if (v) q=p;", True),
+            ("if (p) q=u; else q=q^v;", True),
+            ("if (q) q=u; else q=v;", True),
+            ("if (p) q<=u; else q<=v;", False),
+            ("if (p) q<=u;", True),
+        ):
+            with self.subTest(body=body):
+                src = rtl.replace("if (p) q = u; else q = v;", body)
+                self.assertNotEqual(src, rtl)
+                _, net = analyze(BIN, src, ("--network-json",), graph=True)
+                pins = observe(net)
+                self.assertIn(("top.t", "top.snapshot"), pins)
+                self.assertEqual(("top.t", "top.q") in pins, kept)
+                if body.startswith("if (q)"):
+                    self.assertEqual(pins["top.t", "top.q"][0]["role"], "control")
 
     def test_an_earlier_blocking_value_reaches_a_read_without_reaching_final_q(self):
         template = """module top(input logic s, r, d, e, en, output logic q, snapshot);

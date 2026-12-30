@@ -2610,17 +2610,24 @@ public:
                 writes_[symbol].push_back(&write);
         if (writes_.empty())
             return;
-        for (const auto& write : writes) {
-            const auto* symbol = namedSignal(*write.target);
-            if (!symbol || !writes_.contains(symbol) || !symbol->getType().isSimpleBitVector() || write.in_loop ||
-                !write.guards.empty() || !write.path.empty() || !write.jumps.empty() ||
-                write.assignment->timingControl || write.assignment->isCompound() || write.assignment->isLValueArg())
-                continue;
-            // A queued NBA commits after every blocking store, even those
-            // later in source order. Otherwise the last whole write wins.
-            auto& last = whole_[symbol];
-            if (!last || !last->assignment->isNonBlocking())
-                last = &write;
+        // A complete set of later arms hides the seed at D, including
+        // when an arm reads that seed as data or control. readBy still
+        // forwards it to those reads. Never mix scheduling regions to
+        // decide that an NBA is guaranteed.
+        for (bool queued : {true, false}) {
+            std::unordered_map<const slang::ast::ValueSymbol*, WrittenArms> covered;
+            for (const auto& write : writes | std::views::reverse) {
+                if (write.assignment->isNonBlocking() != queued)
+                    continue;
+                const auto* symbol = namedSignal(*write.target);
+                if (!symbol || !writes_.contains(symbol) || whole_.contains(symbol) ||
+                    !symbol->getType().isSimpleBitVector() || write.in_loop || write.body_guards ||
+                    !write.jumps.empty() || write.assignment->timingControl || write.assignment->isCompound() ||
+                    write.assignment->isLValueArg())
+                    continue;
+                if (write.path.empty() ? write.guards.empty() : covered[symbol].add(write, {}))
+                    whole_[symbol] = &write;
+            }
         }
     }
 

@@ -171,8 +171,8 @@ class BoundedTasks(unittest.TestCase):
                         self.assertEqual(route["role"], "data", pair)
                         self.assertTrue(route["path"], pair)
 
-    def check_branch_effects(self, sites):
-        for case in branch_effects.cases():
+    def check_branch_effects(self, sites, samples=branch_effects.cases):
+        for case in samples():
             if case.site not in sites:
                 continue
             expected = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels
@@ -259,6 +259,20 @@ class BoundedTasks(unittest.TestCase):
                     self.assertFalse([pair for pair in observe(net) if pair[1] in ("top.q", "top.snapshot")])
                     self.assertEqual([row["task_limit"] for row in rows if row["rule"] == "Setup_task"],
                                      [{"kind": kind, "signal": signal}])
+
+    def test_conditional_function_write_replaces_only_its_selected_lane(self):
+        self.check_branch_effects(branch_effects.SITES, branch_effects.lane_cases)
+
+    def test_mismatched_or_dynamic_function_slices_do_not_merge_as_a_fixed_write(self):
+        case = branch_effects.Sample("direct", "inner", "src", (1, 0, 1, 1))
+        for index in ("0", "data_in"):
+            rtl = case.rtl.replace("else saved[1]", f"else saved[{index}]")
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(index=index, options=options):
+                    rows, net = analyze(BIN, rtl, (*options, "--network-json"), graph=True)
+                    self.assertFalse([pair for pair in observe(net) if pair[1] == "top.q"])
+                    self.assertEqual([row["task_limit"] for row in rows if row["rule"] == "Setup_task"],
+                                     [{"kind": "write_value", "signal": "top.q"}])
 
     def test_scratch_values_do_not_hide_state_seen_by_a_later_clock(self):
         for name, rtl, scratch, retained in temporary_cases():

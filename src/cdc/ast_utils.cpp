@@ -2625,8 +2625,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 const auto* write = update ? blockingWrite(*update) : nullptr;
                 if (!write)
                     return false;
-                const auto* lhs = write->left().as_if<NamedValueExpression>();
-                if (!lhs || !lhs->type->isSimpleBitVector() || (choice && references.contains(&lhs->symbol)))
+                const auto* part = packedTaskBase(write->left());
+                const auto* lhs = part ? part : write->left().as_if<NamedValueExpression>();
+                if (!lhs || !lhs->type->isSimpleBitVector() || (part && !instanceSignal(lhs->symbol)) ||
+                    (choice && references.contains(&lhs->symbol)))
                     return false;
                 if (auto alias = references.find(&lhs->symbol); alias != references.end()) {
                     if (!instanceSignal(alias->second->symbol))
@@ -2638,8 +2640,18 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     return false;
                 const auto before = expansion.expressions;
                 auto* value = self(self, write->right(), depth + 1, false, allowWrites);
-                if (!value || !lhs->type->isEquivalent(*value->type))
+                if (!value || !write->left().type->isEquivalent(*value->type))
                     return false;
+                if (part) {
+                    // Fold this constant slice into the current whole-variable
+                    // binding before the next read or the caller's commit.
+                    parts[&lhs->symbol].push_back(
+                        {*constantBitSpan(write->left()), {value, before - expansion.expressions - 1}});
+                    value = self(self, *lhs, depth + 1);
+                    parts.erase(&lhs->symbol);
+                    if (!value || !lhs->type->isEquivalent(*value->type))
+                        return false;
+                }
                 if (shared && current)
                     (*current)[&lhs->symbol] = lhs->sourceRange.start();
                 save(*lhs, {value, before - expansion.expressions - 1});

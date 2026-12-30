@@ -1,9 +1,9 @@
 # A conditional function write and an automatic task
 
-These 20 self-contained SystemVerilog designs test which value reaches a
+These 68 self-contained SystemVerilog designs test which value reaches a
 register when an automatic function changes a module variable. Each design
 has three launch registers and two receivers. The [labels](labels.csv)
-cover all 120 ordered pairs, including local data and control paths.
+cover all 408 ordered pairs, including local data and control paths.
 
 ## Reproduce
 
@@ -39,7 +39,7 @@ print(case.expected("0", "0", "0"))  # {q, snapshot} == 01
 
 ## Why each result is fixed
 
-The destination process starts with `saved = u`. The function returns
+The 20 scalar cases start the destination process with `saved = u`. The function returns
 `u` and writes `p` to `saved` when `t` is 1. For 0, X or Z it writes
 `~p`. Both branches execute a blocking assignment. The function is called
 once with three plain register reads. No other argument can change
@@ -65,6 +65,20 @@ changes only `q` in `direct_after_src`. Changing `000` to `010` or
 `100` changes only `snapshot`. In `direct_before_src`, `000` to
 `001` changes both receivers.
 
+## Writes to one bit of a shared vector
+
+The 48 additional `lane_cases()` initialize both bits of `saved` with
+`u`. The function updates only one fixed bit on either arm. The caller
+or task reads either the written bit, which depends on `p` and `t`, or
+the untouched bit, which still carries `u`. The selected bit and its
+neighbor exchange places in each of the `[1:0]`, `[0:1]` and `[7:6]`
+ranges. These cases use asynchronous launches and all call sites except
+`before`.
+
+The `cases()` iterator still yields the 20 scalar designs. The CSV
+lists their 120 pairs first, followed by the 288 vector pairs. Select
+these groups separately when comparing earlier measurements.
+
 ## Score definitions and checks
 
 The `_src` variants launch all signals on `src_clk`. In `_dst`, `p`
@@ -72,21 +86,21 @@ and `t` use `dst_clk` with the receivers. Both groups keep `u` on
 `src_clk`. The clocks are assumed asynchronous. A `raw` alert labels
 a direct unsynchronized crossing. An `absent` alert covers same-clock
 paths and missing paths. The separate `role` field distinguishes them.
-There are 40 alert positives, 80 alert negatives, 40 data edges,
-16 control edges and 64 absent edges. The two targets define the score.
+There are 160 alert positives, 248 alert negatives, 136 data edges,
+40 control edges and 232 absent edges. The two targets define the score.
 The scratch variable `saved` is outside those pairs.
 
 1. Icarus checks every combination of 0, 1, X and Z against an
-   independent expression, for 1,280 RTL captures in all. Two destination
+   independent expression, for 4,352 RTL captures in all. Two destination
    edges allow same-clock launches to reach the receivers.
 2. Both Yosys frontends check the launch D pins, clocks and receiver D
    cones after `proc`. A mux select is a control. Logic minimization can
    later implement this function with an XNOR.
 3. Each frontend proves both sampled outputs for every binary launch
-   state with `sat -seq 2`. The 320 proofs leave other initial register
+   state with `sat -seq 2`. The 1,088 proofs leave other initial register
    values free. SAT checks a single simultaneous register update. Clock
    relationships come from the independent pin checks.
-4. Icarus replays both the `proc` and `synth` netlists. All 640 binary
+4. Icarus replays both the `proc` and `synth` netlists. All 2,176 binary
    captures must match. A one-bit input change must affect exactly the
    receivers indicated by the labels. X/Z differences in synthesized
    logic are counted separately. In particular an unknown selector can

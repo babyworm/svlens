@@ -114,10 +114,12 @@ def cases():
             alerts = [(s, d, "absent" if sample.local or r == "absent" else "raw") for s, d, r in graph]
             yield Case("tasks/bindings/" + family, sample.name, sample.rtl, alerts, graph)
 
-    for sample in branch_effects.cases():
-        alerts = [(s, d, rule) for _, s, d, _, _, _, rule in sample.labels]
-        graph = [(s, d, role) for _, s, d, _, _, role, _ in sample.labels]
-        yield Case("tasks/bindings/branch_effects", sample.name, sample.rtl, alerts, graph)
+    for name, samples in (("branch_effects", branch_effects.cases()),
+                          ("branch_effects_lanes", branch_effects.lane_cases())):
+        for sample in samples:
+            alerts = [(s, d, rule) for _, s, d, _, _, _, rule in sample.labels]
+            graph = [(s, d, role) for _, s, d, _, _, role, _ in sample.labels]
+            yield Case("tasks/bindings/" + name, sample.name, sample.rtl, alerts, graph)
 
     for call in chain(
         bindings(), binding_boundaries(), binding_branches(), binding_actuals(), binding_effects(), predecessors(),

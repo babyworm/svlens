@@ -83,8 +83,9 @@ labels to each. Bounded tasks add 66 alert and 73 graph labels. Ordered
 task writes add 52 labels to each view. Function branches add 16 pairs
 and complementary guards add 10 to each view. Control flow adds 192
 pairs to each view. [Conditional function writes](../tasks/bindings/branch_effects/README.md)
-add 120 pairs to each view. A caller may sample the previous or updated
-value depending on statement order. Count active pairs in pressure cases as misses when
+add 120 scalar pairs and 288 packed-bit pairs to each view. A caller
+may sample the previous or updated value depending on the index and
+statement order. Count active pairs in pressure cases as misses when
 only a coverage notice is available.
 
 * `alerts` follows the same policy as `datasets`. `observed` is a row

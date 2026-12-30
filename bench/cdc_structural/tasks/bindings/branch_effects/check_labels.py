@@ -11,9 +11,9 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING or __package__:
-    from .designs import SOURCES, TARGETS, cases
+    from .designs import SOURCES, TARGETS, cases, lane_cases
 else:
-    from designs import SOURCES, TARGETS, cases
+    from designs import SOURCES, TARGETS, cases, lane_cases
 
 FIELDS = ("case", "source", "dest", "launch_clock", "capture_clock", "role", "alert")
 LABELS = Path(__file__).with_name("labels.csv")
@@ -151,7 +151,7 @@ def synthesize(cwd, case, frontend):
 
 
 def verify(out):
-    suite = list(cases())
+    suite = [*cases(), *lane_cases()]
     with LABELS.open(newline="") as stream:
         if list(csv.reader(stream)) != [list(FIELDS)] + [list(row) for case in suite for row in case.labels]:
             raise ValueError("labels.csv and generated labels disagree")

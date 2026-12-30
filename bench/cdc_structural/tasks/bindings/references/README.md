@@ -35,6 +35,10 @@ python3 bench/cdc_structural/tasks/bindings/references/check_labels.py --sat
 
 Verilator runs the original task syntax and checks all 16 pairs of
 successive binary launches. Each receiver samples after each launch.
+A writable `ref` passed to a read-only task can trigger `MULTIDRIVEN`
+in Verilator 5.055. This simulation keeps warnings visible with
+`-Wno-fatal`. A compile error or a mismatch in any of the 800 captures
+still fails the run. This comparison checks behavior only.
 A separate inline version in `designs.py` spells out the expected receiver
 inputs directly. Icarus checks all 16 four-state inputs on the inline RTL.
 The checker flips one binary source at a time to confirm both present and

@@ -82,8 +82,10 @@ module tb;
 endmodule
 """)
     (tmp / "originals.sv").write_text("\n".join(sources))
+    # Verilator may treat a writable ref as another driver even when the
+    # task only reads it. Keep the warning visible and verify every capture.
     subprocess.run(
-        ["verilator", "--binary", "--timing", "--top-module", "tb", "--quiet", "originals.sv"],
+        ["verilator", "--binary", "--timing", "--top-module", "tb", "--quiet", "-Wno-fatal", "originals.sv"],
         cwd=tmp, timeout=180, check=True, stdout=subprocess.DEVNULL,
     )
     lines = subprocess.check_output([tmp / "obj_dir/Vtb"], cwd=tmp, text=True, timeout=20).splitlines()

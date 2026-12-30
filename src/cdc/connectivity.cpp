@@ -1090,6 +1090,7 @@ struct Projection {
     bool guard = false; // of a variable of the block: read by an if, a case or an index, not in the value
     bool broadcast = false;
     const slang::ast::RangeSelectExpression* indexed_read = nullptr;
+    const slang::ast::ValueSymbol* write_guard = nullptr;
     bool operator==(const Projection&) const = default;
 };
 
@@ -2948,7 +2949,8 @@ bool keepExamples(Feed& feed) {
 LogicPaths::Id recordStep(LogicPaths& paths, std::string_view name, std::string_view op, slang::SourceLocation site,
                           const Projection& via, bool possible) {
     const auto* part = via.indexed_read;
-    const auto id = paths.step(name, op, part ? part->sourceRange.start() : site, via.control, possible);
+    const auto id = paths.step(name, op, part ? part->sourceRange.start() : site, via.control, possible,
+                               via.write_guard ? via.write_guard->getHierarchicalPath() : std::string{});
     if (part && id != LogicPaths::missing && !paths.indexed_reads.contains(id)) {
         const auto range = part->value().type->getFixedRange();
         const auto mask = svlens::indexMask(part->left(), range);
@@ -2963,6 +2965,11 @@ LogicPaths::Id recordStep(LogicPaths& paths, std::string_view name, std::string_
 // An inversion preserves lane identity in the bit model. Keep its display
 // label separate from the operations that qualify synchronization rules.
 std::string_view displayOperation(const slang::ast::Expression& expr, const Projection& via) {
+    if (via.write_guard) {
+        if (const auto* op = expr.as_if<slang::ast::BinaryExpression>())
+            return slang::ast::OpInfo::getText(op->op);
+        return "?:";
+    }
     if (!via.operation.empty() || !via.logic)
         return via.operation;
     const auto* unary = expr.unwrapImplicitConversions().as_if<slang::ast::UnaryExpression>();
@@ -3501,6 +3508,27 @@ struct WriteConditions {
     }
 };
 
+// Retain the original gate in the witness. Only the selected operand
+// contributes to the write, but an inactive route can still mask an edge.
+void routeWriteReads(const slang::ast::Expression& expr, const slang::ast::Expression* selected, BitRange bits,
+                     Projection via, const ReadSink& push) {
+    if (!selected) {
+        routeReads(expr, bits, via, push);
+        return;
+    }
+    auto blocked = via;
+    blocked.inactive = true;
+    routeReads(expr, bits, blocked, push);
+    const auto* mux = expr.as_if<slang::ast::ConditionalExpression>();
+    const auto* guard = selected;
+    if (mux)
+        guard = mux->conditions.front().expr;
+    routeReads(*selected, bits, via, [&](SignalBits read, Projection path) {
+        path.write_guard = namedSignal(guard->unwrapImplicitConversions());
+        push(std::move(read), path);
+    });
+}
+
 // A child input wired to a literal can disable a bypass around a
 // register. Resolve the actual on this instance, never on the definition.
 const slang::ast::Expression* tiedMuxArm(const slang::ast::Expression& expr, const InstanceFacts& facts) {
@@ -3668,9 +3696,7 @@ public:
         for (const auto* guard : assign.guards) {
             const auto* selected = write_->simplify(write_->root, *guard);
             selectedInput_ |= selected != nullptr;
-            routeReads(*guard, {}, {.inactive = selected != nullptr}, push);
-            if (selected)
-                routeReads(*selected, {}, {}, push);
+            routeWriteReads(*guard, selected, {}, {}, push);
         }
         std::unordered_set<std::string> visited;
         std::unordered_set<FFNode*> blocked, live;
@@ -4086,11 +4112,11 @@ private:
                 selectedInput_ |= selected != nullptr;
                 auto push = [&](SignalBits read, Projection via) {
                     task.pending.push_back({frame.parent, std::move(read), false, via, connection.sourceRange.start(),
-                                            via.operation.empty() ? "input port" : via.operation});
+                                            via.write_guard         ? displayOperation(connection, via)
+                                            : via.operation.empty() ? "input port"
+                                                                    : via.operation});
                 };
-                routeReads(connection, bits, {bits, true, false, {}, selected != nullptr}, push);
-                if (selected)
-                    routeReads(*selected, bits, {bits, true}, push);
+                routeWriteReads(connection, selected, bits, {bits, true}, push);
                 return;
             }
             std::vector<SignalBits> reads;
@@ -4239,8 +4265,7 @@ private:
                     const auto* selected = write && driver->continuous ? write->simplify(from, *value) : nullptr;
                     if (selected) {
                         selectedInput_ = true;
-                        routeReads(*value, value_bits, {target, driver->exact, false, {}, true}, push);
-                        routeReads(*selected, value_bits, {target, driver->exact}, push);
+                        routeWriteReads(*value, selected, value_bits, {target, driver->exact}, push);
                     } else if (write && driver->loop && write->blockedRows.contains({from.path, driver})) {
                         const auto& blocked = write->blockedRows.at({from.path, driver});
                         routeReads(*value, value_bits, {target, driver->exact, false, {}, false, true},
@@ -4522,7 +4547,8 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         LogicPaths::Id hop = 0;
         const auto* site = condition ? condition : assign.target;
         if (paths && !via.inactive && !from.routes().empty()) {
-            const auto op = condition ? "if" : displayOperation(*assign.value, via);
+            const auto op =
+                condition && !via.write_guard ? "if" : displayOperation(condition ? *condition : *assign.value, via);
             // A fixed bit and an indexed read can share this assignment and the same FF pair.
             const bool possible = signal.uncertainSelection() || (target && target->uncertainSelection());
             hop = recordStep(*paths, dest->hier_path, op, site->sourceRange.start(), via, possible);
@@ -4658,9 +4684,7 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         }
         condition = guard;
         const auto* selected = walk.conditions() ? walk.conditions()->simplify(*g_instance_frame, *guard) : nullptr;
-        routeReads(*guard, {}, {slice, false, true, "if", selected != nullptr}, push);
-        if (selected)
-            routeReads(*selected, {}, {slice, false, true, "if"}, push);
+        routeWriteReads(*guard, selected, {}, {slice, false, true, "if"}, push);
     }
     if (walk.isRetry() && feed.incomplete)
         return false;

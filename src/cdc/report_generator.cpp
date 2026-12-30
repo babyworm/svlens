@@ -2809,6 +2809,9 @@ static void writeNetwork(std::ostream& out, const AnalysisResult& result, RtlCon
                 out << ",\"control\":true";
             if (step.possible)
                 out << ",\"possible\":true";
+            if (!step.write_guard.empty())
+                out << ",\"write_guard\":{\"signal\":\"" << ReportGenerator::jsonEscape(step.write_guard)
+                    << "\",\"value\":1}";
             if (const auto w = paths->indexed_reads.find(used[i] + 1); w != paths->indexed_reads.end())
                 writeIndexedRead(out, w->second);
             if (const auto* sm = result.sourceManager; sm && step.location.valid()) {

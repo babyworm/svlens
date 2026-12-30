@@ -345,6 +345,36 @@ class RouteEvidence(unittest.TestCase):
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
 
+    def test_shared_port_explains_write_guard_only_on_the_selected_path(self):
+        examples = {
+            "wires_read": ("top.", "top.write", "|"),
+            "wires_logical": ("top.", "top.write", "||"),
+            "wrapper_read": ("top.make.", "top.make.write", "|"),
+            "ports_read": ("top.sink.", "top.wr", "|"),
+            "twins_False_True": ("top.", "top.write", "|"),
+        }
+        for label, _, rtl, _ in port_writes.cases():
+            if label not in examples:
+                continue
+            prefix, signal, op = examples[label]
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(label=label, args=args):
+                    _, net = self.run_case(rtl, *args)
+                    actual = {s["name"]: s for s in net["steps"] if "write_guard" in s}
+                    expected = {"addr": "?:", "req": op}
+                    if label != "wires_logical":
+                        expected["din"] = "?:"
+                    self.assertSetEqual(set(actual), {prefix + k for k in expected})
+                    for name, operation in expected.items():
+                        step = actual[prefix + name]
+                        self.assertEqual(step["op"], operation)
+                        self.assertEqual(step["write_guard"], {"signal": signal, "value": 1})
+                        self.assertIn(signal.split(".")[-1], rtl.splitlines()[step["line"] - 1])
+                        if label.startswith("twins"):
+                            self.assertTrue(any(s["name"] == step["name"] and s["op"] == step["op"] and
+                                                s["line"] == step["line"] and "write_guard" not in s
+                                                for s in net["steps"]))
+
     def test_shared_port_keeps_prior_values_across_latches_and_delays(self):
         for label, path, rtl, source in port_writes.prior_values():
             for args in ((), ("--extended-checks",)):

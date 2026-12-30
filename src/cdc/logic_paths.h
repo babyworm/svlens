@@ -81,6 +81,7 @@ struct LogicPaths {
         slang::SourceLocation location;
         bool control;
         bool possible;
+        std::string write_guard;
     };
     struct Fork {
         Id prefix = 0;
@@ -167,22 +168,23 @@ private:
     }
 
 public:
-    Id step(std::string_view name, std::string_view op, slang::SourceLocation site, bool control, bool possible) {
+    Id step(std::string_view name, std::string_view op, slang::SourceLocation site, bool control, bool possible,
+            std::string_view write_guard = {}) {
         // Different lanes of the same assignment share one displayed hop.
         const auto hash = std::hash<std::string_view>{}(name) ^ std::hash<slang::SourceLocation>{}(site);
         const auto [begin, end] = sites.equal_range(hash);
         for (auto it = begin; it != end; ++it) {
             const auto& item = steps[it->second - 1];
             if (item.location == site && item.control == control && item.possible == possible && item.name == name &&
-                item.op == op)
+                item.op == op && item.write_guard == write_guard)
                 return it->second;
         }
-        if (steps.size() >= 250000 || name.size() > remaining) {
+        if (steps.size() >= 250000 || name.size() + write_guard.size() > remaining) {
             limited = true;
             return missing;
         }
-        remaining -= name.size();
-        steps.push_back({std::string(name), std::string(op), site, control, possible});
+        remaining -= name.size() + write_guard.size();
+        steps.push_back({std::string(name), std::string(op), site, control, possible, std::string(write_guard)});
         sites.emplace(hash, Id(steps.size()));
         return Id(steps.size());
     }

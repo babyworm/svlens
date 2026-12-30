@@ -128,6 +128,31 @@ Keep path IDs with the edge even if it shares a bit map with another
 FF pair. A path is one structural example. Its presence does not prove
 the selected signal changes in a data-hold counterexample.
 
+## Write conditions along a RAM path
+
+A step may include `write_guard` when a required write input selects an
+operand. The signal is the one-bit name at the gate, including its instance
+path. The value is the required binary level for this write.
+
+```json
+{
+  "name": "top.make.din",
+  "op": "?:",
+  "write_guard": {"signal": "top.make.write", "value": 1}
+}
+```
+
+For `?:` this identifies the true input of the mux. For `|` and `||`
+the asserted operand drives the result high independently of the other
+operand. Keep the condition with this step of this path. A second memory
+can use the same signal under another enable. A held value can also come
+from a previous use of the gate. A missing field gives no condition.
+This is a structural implication of a write. It does not establish
+whether the write occurs.
+
+[The shared-port test](../../bench/cdc_structural/routes/storage/README.md)
+checks both FF and pin dependencies under these conditions.
+
 ## Indexed read evidence
 
 A path step can include `indexed_read` for a bounded unsigned variable

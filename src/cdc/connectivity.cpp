@@ -4595,6 +4595,38 @@ struct WordControls {
     }
 };
 
+// On retry, treat adjacent copies of the same scalar like {N{bit}}.
+// Group before tracing so all branches inherit the same destination span.
+// Distinct aliases, uncertainties and the order of all other reads survive.
+void routeOutputCopies(const slang::ast::Expression& expr, BitRange want, BitRange slice, const ReadSink& push) {
+    std::optional<SignalBits> last;
+    BitRange span;
+    auto flush = [&] {
+        if (!last)
+            return;
+        const bool single = span.hi == span.lo + 1;
+        push(std::move(*last), {.output = span, .positional = single, .broadcast = !single});
+        last.reset();
+    };
+    routeReads(expr, want, {slice, true}, [&](SignalBits read, Projection via) {
+        const auto out = via.output;
+        if (via != Projection{out, true} || out.hi != out.lo + 1 || read.uncertainSelection() ||
+            read.bits.hi != read.bits.lo + 1) {
+            flush();
+            push(std::move(read), via);
+            return;
+        }
+        if (last && *last == read && span.lo == out.hi) {
+            span.lo = out.lo;
+            return;
+        }
+        flush();
+        last = std::move(read);
+        span = out;
+    });
+    flush();
+}
+
 bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordered_map<FFNode*, size_t>& incoming,
                      std::vector<FFEdge>& edges, const std::unordered_map<std::string, FFNode*>& outputs,
                      const LocalValues& locals, KnownRoutes& known, HierarchyWalk& walk,
@@ -4667,7 +4699,11 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         const auto taken = fixed || byRow ? storedBits(assign, written) : std::nullopt;
         const bool whole = !window;
         const auto want = whole ? taken.value_or(BitRange{}) : shifted(slice, -written.lo);
-        routeReads(*assign.value, want, {slice, taken.has_value()}, push);
+        if (walk.isRetry() && fixed && taken && locals.empty() &&
+            assign.value->unwrapImplicitConversions().kind == slang::ast::ExpressionKind::Concatenation)
+            routeOutputCopies(*assign.value, want, slice, push);
+        else
+            routeReads(*assign.value, want, {slice, taken.has_value()}, push);
         // Give each group of independent destination bits the same budget
         // as literal slice writes. Retain complete slices when another
         // bit still needs sampling. The same memo and walk budget apply.

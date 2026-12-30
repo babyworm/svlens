@@ -1148,18 +1148,25 @@ endmodule""")
                         else:
                             ref = refs if isinstance(refs, int) else refs[j - len(examples)] if refs else path[0]
                             steps = self.path_names(net, ref)
+                        lo, end = lane["dest"]
                         alias = layout == "aliases" and lane["dest"] == [1, 2]
+                        if layout == "alternating":
+                            self.assertEqual(end, lo + 1)
+                            alias = lo % 2 == 1
+                        if layout == "gaps":
+                            alias = lo in (3, 4)
                         prefix = [f"top.s{index}_{position}", f"top.t{index}", "top.d"]
                         suffix = ["top.d1", *([] if alias else ["top.d2"]), "top.q"]
-                        branch = ["top.first"] if layout == "forks" else []
+                        branch = ["top.first"] if layout in ("forks", "fork_fanout") else []
                         self.assertEqual(steps, prefix + branch + suffix)
-                        if layout == "forks" and j == 0:
+                        if branch and j == 0:
+                            self.assertTrue(flags & 8)  # reconvergent
                             self.assertEqual(self.path_names(net, *path), prefix + ["top.second"] + suffix)
                 self.assertFalse(actual - expected, next(iter(actual - expected), None))
                 missing = expected - actual
                 self.assertTrue({p[0] for p in missing} <= partial)
                 self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), bool(partial))
-                if layout == "fanout":
+                if layout == "alternating":
                     self.assertTrue(missing)
                     dest, = [n for n in net["nodes"] if n["name"] == "top.q"]
                     self.assertEqual(dest["trace_issues"], [{"kind": "origin_limit", "limit": 4096}])

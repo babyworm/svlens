@@ -191,13 +191,22 @@ designs have 639,909 structural combinations of source bit, destination
 bit and role. The script checks clocks, D pins, both reconverging branches,
 mux arms and selectors, then every reduction input before optimization.
 
-Four more designs exchange one mux arm with the selector. In the mixed
-case alternating bits of the same register drive DATA and control.
+Seven more designs exchange one mux arm with the selector. In mixed
+designs, alternating bits of the same register drive DATA and control.
 The tap, alias and fork cases must retain all 31,402 pin roles and their
-individual RTL paths. The fanout case sends 4,097 mux results through
-eight independent capture positions. It has 32,792 pin roles. With the
-current storage budget the partial flag and `origin_limit` must remain
-visible for this case.
+individual RTL paths.
+
+Four designs capture eight positions. A single parity result from 4,097
+muxes feeds every bit in the first design (32,792 pin roles). The second
+adds two branches and checks their order (32,800 roles). A mixed design
+with 5,500 muxes leaves bits 2 and 5 tied low and skips the last alias on
+bits 3 and 4 (33,018 roles). Check all three for complete coverage.
+
+The fourth design alternates two aliases of the same net. Its 32,792 pin
+roles share the first design's physical wiring. Their RTL steps differ
+at every adjacent capture bit. This exceeds the current storage budget.
+Check for a partial map and `origin_limit` at 4,096, and check the alias
+in each surviving example against the RTL. Yosys checks the pins only.
 
 Each full group of 64 selects skips bit 32. The tap layout also samples
 that bit of the first register as data and uses bit 0 in both roles.

@@ -2684,7 +2684,7 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
         // data lanes. Keep holes, distinct expressions and forks separate.
         auto guard = [](const Origin& o) {
             return std::tie(o.ff, o.port, o.source.lo, o.source.hi, o.control, o.positional, o.broadcast, o.inactive,
-                            o.guard, o.logic, o.repeated, o.operation, o.path, o.fork);
+                            o.guard, o.logic, o.repeated, o.operation, o.fork);
         };
         count = 0;
         size_t first = 0;
@@ -2708,7 +2708,9 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
                     continue;
             }
             if (count && origin.control && !origin.positional && !origin.broadcast &&
-                paths[count - 1].output.hi == origin.output.lo && guard(paths[count - 1]) == guard(origin)) {
+                paths[count - 1].output.hi == origin.output.lo && guard(paths[count - 1]) == guard(origin) &&
+                (evidence ? evidence->samePath(paths[count - 1].path, origin.path)
+                          : paths[count - 1].path == origin.path)) {
                 paths[count - 1].output.hi = origin.output.hi;
                 paths[count - 1].loss = std::max(paths[count - 1].loss, origin.loss);
             } else {

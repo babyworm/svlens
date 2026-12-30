@@ -167,6 +167,23 @@ public:
         return Id(steps.size());
     }
 
+    // Cache eviction can give an identical sequence a different join
+    // ID. Stop at the comparison budget and keep both paths in doubt.
+    bool samePath(Id a, Id b) const {
+        unsigned remaining = 64;
+        auto equal = [&](auto&& self, Id left, Id right) -> bool {
+            if (left == right)
+                return true;
+            if (!remaining || left == missing || right == missing || !(left & branch) || !(right & branch))
+                return false;
+            --remaining;
+            const auto [l0, l1] = joins[left & ~branch];
+            const auto [r0, r1] = joins[right & ~branch];
+            return self(self, l0, r0) && self(self, l1, r1);
+        };
+        return equal(equal, a, b);
+    }
+
     Id join(Id a, Id b) {
         if (!a || !b)
             return a ? a : b;

@@ -1969,6 +1969,34 @@ TEST_CASE("Retained path IDs follow distinct FF mappings across gaps and duplica
     }
 }
 
+TEST_CASE("Equivalent control paths survive an evicted join without equating unrelated branches", "[cdc][paths]") {
+    LogicPaths paths;
+    const auto a = paths.step("top.a", "", {}, false, false);
+    const auto b = paths.step("top.b", "", {}, false, false);
+    const auto c = paths.step("top.c", "", {}, false, false);
+    auto uncached = [&](LogicPaths::Id prefix, LogicPaths::Id suffix) {
+        const auto id = LogicPaths::branch | LogicPaths::Id(paths.joins.size());
+        paths.joins.emplace_back(prefix, suffix);
+        return id;
+    };
+    auto first = paths.join(paths.join(a, b), c);
+    auto second = uncached(uncached(a, b), c);
+    REQUIRE(first != second);
+    CHECK(paths.samePath(first, second));
+    CHECK_FALSE(paths.samePath(first, uncached(uncached(b, a), c)));
+    CHECK_FALSE(paths.samePath(first, uncached(uncached(a, b), b)));
+    CHECK_FALSE(paths.samePath(first, a));
+    CHECK_FALSE(paths.samePath(first, LogicPaths::missing));
+
+    // Bound comparisons of independently reallocated subtrees.
+    for (size_t i = 0; i < 64; ++i) {
+        first = uncached(first, c);
+        second = uncached(second, c);
+    }
+    CHECK_FALSE(paths.samePath(first, second));
+    CHECK(paths.samePath(first, first));
+}
+
 TEST_CASE("Repeated FF traces reuse shared path fragments despite competing branches", "[cdc][paths]") {
     LogicPaths paths;
     std::vector<LogicPaths::Id> steps;

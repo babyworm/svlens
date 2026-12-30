@@ -1,0 +1,15 @@
+read_json cut.json
+read_verilog -sv completion.sv
+chparam -set DC @DC@ completion
+prep -top completion -flatten
+opt -full
+check -assert
+sat -set-def-inputs -set init_ok 1 -prove inv 1 -prove edge_inv 1 -prove position 0 -verify
+sat -set-def-inputs -set inv 1 -prove inv_d 1 -prove sticky 1 -prove no_error_recovery 1 -prove first_entry 1 -prove wait_ok 1 -verify
+sat -set-def-inputs -set inv 1 -set edge_inv 1 -prove edge_inv_d 1 -prove receiver 1 -verify
+sat -set-def-inputs -set inv 1 -prove ordered 1 -prove bounded 1 -verify
+sat -set-def-inputs -set inv 1 -set fastest 1 -prove progress 1 -verify
+# A current Off request does not exclude the last ACK edge of an earlier transaction.
+sat -set-def-inputs -set inv 1 -set edge_inv 1 -set sampled 1 -set req 5 -set s 7 -set main_tick 1 -set io_tick 1 -set ack 5 -prove late 0 -falsify -show req,s,t,good,ack,ack_d,one,one_d,two,late,changed,fired -dump_vcd coincident.vcd
+# Without valid startup history a stale response and a prior error can disagree.
+sat -set-def-inputs -set s 7 -set t 0 -set good 5 -set ack 10 -prove sticky 1 -falsify -show s,t,good,ack,ack_d,inv -dump_vcd stale.vcd

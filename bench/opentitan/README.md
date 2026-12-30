@@ -3,6 +3,7 @@
 For the pinned top_earlgrey review, see the [CDC sample and timing
 queues](cdc_audit/README.md), [conditional holds after reset](cdc_audit/top-earlgrey-postreset.md),
 [46 focused hold cases](cdc_audit/top-earlgrey-window.md),
+[Flash RMA completion and both LC synchronizer stages](hold_flash_completion/README.md),
 [USB data-hold through power-on reset](hold_usb_clocks/README.md),
 [USB clock-valid and ASIC timing profiles](hold_usb_ast/README.md),
 [CPU dump capture exclusion under cold boot assumptions](hold_cpu_controls/README.md),

@@ -222,6 +222,8 @@ add_test(NAME cdc_usb_capture_windows
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_usb_clocks)
 add_test(NAME cdc_usb_ast_clocks
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_usb_ast)
+add_test(NAME cdc_flash_completion
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_flash_completion)
 add_test(NAME cdc_flash_write_pins
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/flash_write)
 add_test(NAME cdc_dual_write_pins

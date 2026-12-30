@@ -2550,13 +2550,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 }
                 // Reuse the task's four-state if semantics. The synthesized
                 // choice binds each arm without allowing conditional effects.
-                const auto* branch = stmt.as_if<ConditionalStatement>();
-                const auto* update = branch && branch->ifFalse ? localChoice(nodes, stmt, *callee, expansion) : &stmt;
+                const bool choice = stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case;
+                const auto* update = choice ? localChoice(nodes, stmt, *callee, expansion) : &stmt;
                 const auto* write = update ? blockingWrite(*update) : nullptr;
                 if (!write)
                     return false;
                 const auto* lhs = write->left().as_if<NamedValueExpression>();
-                if (!lhs || !lhs->type->isSimpleBitVector() || (branch && references.contains(&lhs->symbol)))
+                if (!lhs || !lhs->type->isSimpleBitVector() || (choice && references.contains(&lhs->symbol)))
                     return false;
                 if (auto alias = references.find(&lhs->symbol); alias != references.end()) {
                     if (!instanceSignal(alias->second->symbol))

@@ -56,9 +56,20 @@ class BoundedTasks(unittest.TestCase):
 
     def test_control_flow_preserves_roles_and_drops_the_unused_argument(self):
         for case in flow():
-            if case.style in ("simple", "block", "named", "outer", "ternary"):
+            if case.style in ("simple", "block", "named", "outer", "ternary", "default", "temp", "case"):
                 expected = {("top." + src, "top.q"): role for src, role in case.roles.items() if role != "absent"}
                 self.check_routes(case, expected, case.local)
+
+    def test_incomplete_function_update_does_not_invent_a_previous_result(self):
+        sample = next(c for c in flow() if c.name == "default_inner_src")
+        for statement in ("if (l) choose = r;", "case (l) 1'b1: choose = r; endcase"):
+            with self.subTest(statement=statement):
+                rtl = sample.rtl.replace("choose = ~r; if (l) choose = r;", statement)
+                rows, net = analyze(BIN, rtl, ("--network-json",), graph=True)
+                self.assertFalse(net.edges)
+                row, = rows
+                self.assertEqual((row["rule"], row["source"]), ("Setup_task", "top.receive"))
+                self.assertEqual(row["task_limit"]["kind"], "local_value")
 
     def test_unwrapping_one_write_does_not_bypass_the_statement_limit(self):
         sample = next(c for c in flow() if c.name == "block_inner_src")

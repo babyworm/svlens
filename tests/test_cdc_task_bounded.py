@@ -23,7 +23,7 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
 )
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import undriven
 from bench.cdc_structural.tasks.bindings.branch_effects import designs as branch_effects
-from bench.cdc_structural.tasks.bindings.branch_effects import split
+from bench.cdc_structural.tasks.bindings.branch_effects import overlap, split
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -332,13 +332,15 @@ class BoundedTasks(unittest.TestCase):
                         self.assertEqual(route["role"], "data", pair)
                         self.assertTrue(route["path"], pair)
 
-    def check_branch_effects(self, sites, samples=branch_effects.cases):
+    def check_branch_effects(self, sites, samples=branch_effects.cases, rewrite=None):
         for case in samples():
             if case.site not in sites:
                 continue
             expected = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels
                         if role != "absent"}
             alerts = {("top." + s, "top." + d) for _, s, d, _, _, _, rule in case.labels if rule == "raw"}
+            if rewrite:
+                case = SimpleNamespace(name=case.name, rtl=rewrite(case))
             self.check_routes(case, expected, alert_pairs=alerts)
 
     def test_function_branch_updates_the_caller_after_input_evaluation(self):
@@ -429,6 +431,16 @@ class BoundedTasks(unittest.TestCase):
 
     def test_unwritten_bits_remain_independent_of_the_choice(self):
         self.check_branch_effects(branch_effects.SITES, split.gaps)
+
+    def test_overlapping_function_writes_preserve_each_selected_bit_and_control(self):
+        self.check_branch_effects(branch_effects.SITES, overlap.cases)
+
+    def test_one_label_and_default_preserve_the_overlap(self):
+        def as_case(case):
+            statement = case.update.replace("if (sel)", "case (sel) 1'b1:").replace("else", "default:") + " endcase"
+            return case.rtl.replace(case.update, statement)
+
+        self.check_branch_effects(branch_effects.SITES, overlap.cases, as_case)
 
     def test_dynamic_function_slices_do_not_merge_as_a_fixed_write(self):
         case = branch_effects.Sample("direct", "inner", "src", (1, 0, 1, 1))

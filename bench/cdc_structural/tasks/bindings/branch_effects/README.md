@@ -151,3 +151,47 @@ The nine gap controls write only the ends of `[3:0]`, `[1:4]` or
 Only `u` reaches either receiver. Check the 18 active data paths
 and 36 absent pairs separately. The branch condition cannot change
 the sampled middle bit.
+
+## Overlapping writes
+
+[overlap.py](overlap.py) uses the same clocking and task call sites as
+`split.py`. Each of the 51 main circuits observes one declared subscript
+in the caller's `saved`, the function's input copy or its local variable.
+The function call is on the right side of the task's nonblocking write.
+Each row below gives the two assignments and the bit positions they share.
+
+| Pattern | Then write | Else write | Written by both |
+| --- | --- | --- | --- |
+| middle | `[3:2]` | `[2:1]` | 2 |
+| unequal | `[1:3]` | `[3:4]` | 3 |
+| whole_then | whole `[7:4]` | `[6:5]` | 6, 5 |
+| whole_else | `[1:2]` | whole `[0:3]` | 1, 2 |
+
+The hand-written table in `PATTERNS` gives the two possible values at
+each subscript. At a shared bit, the alternatives are `p` and `~p` in
+either order. Selection depends on `t` and the previous `u` cannot
+reach this bit. A one-sided write keeps `u` on the other branch.
+Some one-sided writes use a literal so that following a neighboring
+mux input would incorrectly introduce `p`. An untouched bit keeps
+only `u`. For example, `middle` bit 2 selects `~p` on one and `p`
+on zero, X or Z. Bit 0 always holds `u`.
+
+Three `after` controls clock `p` and `t` with the destination. Three
+shared-variable controls check the sample before the call, inside the
+task and after a temporary assignment. The [342 labels](overlap_labels.csv)
+cover 178 raw alerts and 164 negatives. The graph has 134 data paths,
+50 controls and 158 absent pairs.
+
+```sh
+python3 -B overlap.py --save out
+cd out/middle_saved_inner_src_3_0_read_2
+iverilog -g2012 -s tb -o sim top.sv tb.sv
+vvp sim
+yosys -m slang slang.ys
+yosys native.ys
+```
+
+Icarus checks 3,648 four-state RTL captures. Each Yosys frontend checks
+the register pins, proves 456 binary captures with SAT and replays both
+netlists. The pin walk follows the observed output lane through vector
+muxes. RTL and netlist differences on X or Z are counted separately.

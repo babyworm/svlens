@@ -114,11 +114,15 @@ def check_pins(cwd, case, frontend):
             if wire in launches:
                 live.add((launches[wire], role))
                 continue
-            cell, _ = drivers[wire]
+            cell, lane = drivers[wire]
             if cell["type"] not in ("$mux", "$not", "$logic_not", "$buf", "$eq", "$eqx"):
                 raise ValueError(f"{case.name}: unexpected cell at {dst}: {cell}")
             for pin, bits in cell["connections"].items():
                 if cell["port_directions"][pin] == "input":
+                    # Yosys may pack adjacent choices into one mux. Only the
+                    # corresponding data lane and its select can reach this FF.
+                    if cell["type"] == "$mux" and pin in ("A", "B"):
+                        bits = [bits[lane]]
                     todo.extend((bit, "control" if pin == "S" else role) for bit in bits)
         expected = {(s, role) for s, role in pins.items() if role != "absent"}
         if live != expected:

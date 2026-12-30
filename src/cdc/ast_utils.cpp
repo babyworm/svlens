@@ -2114,6 +2114,48 @@ const slang::ast::Statement* singleArm(const slang::ast::Statement* arm, TaskExp
     return nullptr;
 }
 
+// Two overlapping writes form one continuous field. Each branch
+// preserves only its own uncovered ends. Bits outside the union are
+// independent of the branch and stay in the caller's slice overlay.
+bool joinOverlappingWrites(slang::ast::Compilation& nodes, const slang::ast::SubroutineSymbol& sub,
+                           const slang::ast::NamedValueExpression& base, const slang::ast::AssignmentExpression*& yes,
+                           BitSpan a, const slang::ast::AssignmentExpression*& no, BitSpan b) {
+    using namespace slang::ast;
+    const ASTContext context(sub, LookupLocation::max);
+    EvalContext eval(sub, EvalFlags::CacheResults);
+    auto select = [&](int64_t lo, int64_t hi) -> Expression* {
+        auto& name = const_cast<NamedValueExpression&>(base);
+        if (!lo && hi == a.total)
+            return &name;
+        auto& piece = Expression::buildPackedSelectTree(nodes, name, {int32_t(hi - 1), int32_t(lo)}, context);
+        // Cache the synthetic constant indices for subsequent task binding.
+        if (piece.bad() || constantBitSpan(piece, &eval) != BitSpan{lo, hi - lo, a.total} || !packedTaskBase(piece))
+            return nullptr;
+        return &piece;
+    };
+    const auto lo = std::min(a.lsb, b.lsb);
+    const auto hi = std::max(a.lsb + a.width, b.lsb + b.width);
+    auto* field = select(lo, hi);
+    auto widen = [&](const AssignmentExpression*& write, BitSpan part) {
+        if (part.lsb == lo && part.width == hi - lo)
+            return true;
+        std::vector<Expression*> pieces;
+        if (part.lsb + part.width < hi)
+            pieces.push_back(select(part.lsb + part.width, hi));
+        pieces.push_back(const_cast<Expression*>(&write->right()));
+        if (lo < part.lsb)
+            pieces.push_back(select(lo, part.lsb));
+        if (std::ranges::find(pieces, nullptr) != pieces.end())
+            return false;
+        auto* value = nodes.emplace<ConcatenationExpression>(*field->type, nodes.copyFrom<Expression*>(pieces),
+                                                             write->sourceRange);
+        write = nodes.emplace<AssignmentExpression>(std::nullopt, false, *field->type, *field, *value, nullptr,
+                                                    write->sourceRange);
+        return true;
+    };
+    return field && widen(yes, a) && widen(no, b);
+}
+
 // Both alternatives use the binding before this blocking update, including
 // an implicit else. A sequenced function call can update a shared binding.
 const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const slang::ast::Statement& stmt,
@@ -2184,8 +2226,13 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         const auto a = constantBitSpan(yes->left()), b = constantBitSpan(no->left());
         split = a != b;
         if (split) {
-            if (!otherWrite || prior || !a || !b || (a->lsb < b->lsb + b->width && b->lsb < a->lsb + a->width))
+            if (!otherWrite || prior || !a || !b)
                 return nullptr;
+            if (a->lsb < b->lsb + b->width && b->lsb < a->lsb + a->width) {
+                if (!joinOverlappingWrites(nodes, sub, *ref, yes, *a, no, *b))
+                    return nullptr;
+                split = false;
+            }
         } else if (!yes->left().type->isMatching(*no->left().type))
             return nullptr;
     }

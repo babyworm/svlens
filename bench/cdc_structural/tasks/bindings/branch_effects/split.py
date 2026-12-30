@@ -68,13 +68,17 @@ class Split:
         return selected + u
 
     @property
+    def update(self):
+        return f"if (sel) saved[{self.left}] = data_in; else saved[{self.right}] = ~data_in;"
+
+    @property
     def rtl(self):
         def fill(var):
             width = abs(self.right - self.left) + 1
             return f"{{{var}, {var}}}" if width == 2 else f"{{{width}{{{var}}}}}"
 
         packed = f"[{self.left}:{self.right}]"
-        update = f"if (sel) saved[{self.left}] = data_in; else saved[{self.right}] = ~data_in;"
+        update = self.update
         value = f"saved[{self.observed}]"
         decl, init, formal, result, snapshot = "", "", "bypass", value, "u"
         if self.scope == "saved":

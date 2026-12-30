@@ -150,7 +150,7 @@ const Expression* ConnectionExtractor::inputBinding(const ValueSymbol& s) {
         return nullptr;
     const auto* body = s.getParentScope()->getContainingInstance();
     const auto* conn = body && body->parentInstance ? body->parentInstance->getPortConnection(*ref->port) : nullptr;
-    return conn ? conn->getExpression() : nullptr;
+    return conn ? portExpression(*body->parentInstance, *conn) : nullptr;
 }
 
 ConnectionExtractor::Reads ConnectionExtractor::expressionReads(const Expression& expr) {

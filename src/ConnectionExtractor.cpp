@@ -1,6 +1,8 @@
 #include "ConnectionExtractor.h"
 #include "PackedOperands.h"
+#include "cdc/instance_members.h"
 #include "cdc/packed_projection.h"
+#include "sv-cdccheck/ast_utils.h"
 #include "StyleSyntaxScanner.h"
 
 #include <slang/ast/Expression.h>
@@ -2489,6 +2491,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     supportWork_ = 0;
     wireAssignments_.clear();
     drivenInputs_.clear();
+    arrayBindings_.clear();
     partialInputDrivers_.clear();
     netMap_.clear();
     unreadCandidates_.clear();
@@ -2777,7 +2780,7 @@ void ConnectionExtractor::visitInstance(const slang::ast::InstanceSymbol& instan
 
 void ConnectionExtractor::visitScope(const slang::ast::Scope& scope,
                                       const std::string& scopePath) {
-    for (auto& member : scope.members()) {
+    for (const auto& member : sv_cdccheck::instanceMembers(scope)) {
         if (captureDeclarations_ &&
             (member.kind == slang::ast::SymbolKind::Net || member.kind == slang::ast::SymbolKind::Variable))
             graph_.signals.push_back({scopePath, std::string(member.name), member.location});
@@ -3195,11 +3198,37 @@ bool ConnectionExtractor::bindParts(const slang::ast::Expression& expr, const st
     return !candidates.empty();
 }
 
+const slang::ast::Expression* ConnectionExtractor::portExpression(const slang::ast::InstanceSymbol& instance,
+                                                                  const slang::ast::PortConnection& connection) {
+    if (instance.arrayPath.empty())
+        return connection.getExpression();
+    // Keep one binding for dependency summaries, bit support and driver coverage.
+    auto [entry, fresh] = arrayBindings_.try_emplace(&connection, nullptr);
+    if (fresh) {
+        const auto* expr = sv_cdccheck::connectionOf(instance, connection);
+        entry->second = expr;
+        if (expr) {
+            // Array slicing creates literals after normal constant evaluation.
+            // The selector readers rely on the AST's cached values.
+            using namespace slang::ast;
+            EvalContext context(instance, EvalFlags::CacheResults);
+            auto cache = makeVisitor([&](auto&, const IntegerLiteral& literal) {
+                if (!literal.getConstant())
+                    literal.eval(context);
+            });
+            expr->visit(cache);
+        }
+    }
+    return entry->second;
+}
+
 void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol& childInst,
                                                 const std::string& scopePath) {
-    std::string childPath = scopePath + "." + std::string(childInst.name);
+    // Slang puts the declared array indices on each leaf. Its local name can be empty.
+    const auto name = sv_cdccheck::instanceName(childInst);
+    const auto childPath = scopePath + "." + name;
     // Always kept (one per instance): instance-naming findings take their location from it.
-    graph_.instances.push_back({scopePath, std::string(childInst.name), childInst.location});
+    graph_.instances.push_back({scopePath, name, childInst.location});
 
     struct PortBridge {
         WireRange parent;
@@ -3238,7 +3267,7 @@ void ConnectionExtractor::processChildInstance(const slang::ast::InstanceSymbol&
             pinfo.isSigned = false;
         }
 
-        const auto* expr = conn->getExpression();
+        const auto* expr = portExpression(childInst, *conn);
         const slang::ast::Expression* binding = nullptr;
         if (expr && expr->kind != slang::ast::ExpressionKind::EmptyArgument) {
             binding = expr->kind == slang::ast::ExpressionKind::Assignment
@@ -5567,26 +5596,24 @@ void ConnectionExtractor::findUndrivenBits(const slang::ast::InstanceSymbol& top
                 v.visitDefault(block);
         },
         [&](auto& v, const InstanceSymbol& inst) {
-            if (!localReads_.empty()) {
-                for (const auto* conn : inst.getPortConnections()) {
-                    const auto* expr = conn->getExpression();
-                    if (!expr)
-                        continue;
+            // The default visitor counts raw Slang output slices as writes.
+            // Visit the same normalized binding used by the port graph instead.
+            for (const auto* conn : inst.getPortConnections()) {
+                const auto* expr = portExpression(inst, *conn);
+                if (!expr)
+                    continue;
+                if (!localReads_.empty()) {
                     const auto* port = conn->port.as_if<PortSymbol>();
-                    if (port && port->direction == ArgumentDirection::In) {
-                        expr->visit(childInput);
-                        continue;
-                    }
-                    // The assignment visitor below already counts the exact
-                    // output lvalue as a writer on its own lanes.
                     const auto* assign = expr->as_if<AssignmentExpression>();
-                    if (port && port->direction == ArgumentDirection::Out && assign &&
-                        directSelectedRange(assign->left()) && !hasNonIdentityConversion(assign->left()))
-                        continue;
-                    expr->visit(exclude);
+                    if (port && port->direction == ArgumentDirection::In)
+                        expr->visit(childInput);
+                    else if (!port || port->direction != ArgumentDirection::Out || !assign ||
+                             !directSelectedRange(assign->left()) || hasNonIdentityConversion(assign->left()))
+                        expr->visit(exclude);
                 }
+                expr->visit(v);
             }
-            v.visitDefault(inst);
+            inst.body.visit(v);
         },
         [&](auto& v, const NetAliasSymbol& alias) {
             if (!localReads_.empty())
@@ -6975,7 +7002,7 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
         std::unordered_map<size_t, Copy> pins;
         std::vector<std::pair<const PortSymbol*, const Expression*>> childOutputs;
         for (const auto* conn : child.getPortConnections()) {
-            const auto* expr = conn->getExpression();
+            const auto* expr = portExpression(child, *conn);
             if (conn->port.kind != SymbolKind::Port || !expr)
                 continue;
             const auto& port = conn->port.as<PortSymbol>();
@@ -7160,7 +7187,7 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
     const TimedStatement* capture = nullptr;
     size_t processes = 0;
     std::function<void(const Scope&)> walk = [&](const Scope& scope) {
-        for (const auto& member : scope.members()) {
+        for (const auto& member : sv_cdccheck::instanceMembers(scope)) {
             switch (member.kind) {
             case SymbolKind::ContinuousAssign: {
                 const auto& expr = member.as<ContinuousAssignSymbol>().getAssignment();
@@ -7225,7 +7252,6 @@ void ConnectionExtractor::summarizePortDependencies(const slang::ast::InstanceSy
             case SymbolKind::Instance:
                 addChild(member.as<InstanceSymbol>());
                 break;
-            case SymbolKind::InstanceArray:
             case SymbolKind::PrimitiveInstance:
             case SymbolKind::CheckerInstance:
             case SymbolKind::UninstantiatedDef: // e.g. an unknown module under --ignore-unknown-modules

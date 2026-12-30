@@ -78,3 +78,35 @@ repository root with Icarus Verilog on PATH. The 1,024 captures cover
 all data and address values. The 64 source bit candidates include 32
 reachable bits and 32 absent bits. The default report, fan-in trace
 and fan-out trace must all agree with those independent offsets.
+
+## Arrays of module instances
+
+[check_instances.py](instances/check_instances.py) puts arrays at the
+source, receiver or both. Six layouts cover ascending and descending
+ranges, shifted and negative indices, a named generate block and two
+dimensions. A wide parent bus supplies consecutive words from its right
+end. An actual with the width of one port feeds all the elements.
+
+Run `python3 -B instances/check_instances.py` here with Yosys and its
+Slang plugin and Icarus on PATH. The checker traces each word from
+the driver through both sides of the receiver. The 36 designs have
+84 direct port pairs, six undriven high words, six conflicting high
+words and 24 clean controls. Each conflicting word has opposite drivers.
+Icarus checks all 256 inputs in 30 designs, including Z and X on the
+faulty outputs. The six multidimensional designs use the pin check only.
+
+[check_rectangular.py](instances/check_rectangular.py) independently
+tests differently sized dimensions on both ends. The innermost array
+index advances first. For example, six elements of `s[5:4][2:0]` receive
+words 0 through 5 in order from `s[4][0]` through `s[5][2]`. Reusing
+the outer dimension as the stride would drive word 2 twice and leave
+word 5 unconnected. Run `python3 -B instances/check_rectangular.py`
+with Verilator on PATH. The test observes both hierarchical pins of
+all 36 pairs across six designs and checks the output against the
+original input at all 4,096 vectors. The one-bit designs repeat their
+64 distinct inputs. All six have no expected conflicts or missing drivers.
+
+[through.sv](instances/through.sv) places a third array inside a wrapper.
+At depth 1 and above, trace the low word from `s[4]` through `wrap.u[1]`
+to `v[1]` and the high word from `s[5]` through `wrap.u[2]` to `v[0]`.
+The two paths must stay separate when traced in either direction.

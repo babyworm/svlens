@@ -18,6 +18,8 @@ from decode.check_decode import cases as decode_cases
 from gaps.check_gaps import DESTS as GAP_DESTS
 from gaps.check_gaps import cases as gap_cases
 from index_masks.check_ports import cases as indexed_ports
+from instances.check_instances import cases as instance_arrays
+from instances.check_rectangular import cases as rectangular_arrays
 from loops.check_loops import designs as copy_loops
 from patterns.check_patterns import DESTS
 from patterns.check_patterns import cases as pattern_cases
@@ -47,6 +49,73 @@ class ArrayPorts(unittest.TestCase):
             if not combined:
                 self.assertEqual(run.returncode, min(254, doc["summary"]["errors"]))
             return doc, run.stdout + run.stderr
+
+    def test_module_instance_array_wrapper_keeps_its_two_subpaths_separate(self):
+        rtl = (HERE / "instances/through.sv").read_text()
+        for low in (0, 1):
+            source = f"top.s[{5 - low}].q"
+            sink = f"top.v[{low}].d"
+            middle = f"top.wrap.u[{2 - low}]"
+            for opts in ((), ("--depth", "1")):
+                for start in (source, sink):
+                    with self.subTest(start=start, opts=opts):
+                        doc, trace = self.analyze(rtl, "top", "--trace", start, *opts)
+                        self.assertEqual(doc["issues"], [])
+                        self.assertIn(source, trace)
+                        self.assertIn(sink, trace)
+                        self.assertIn(middle + ".d", trace)
+                        self.assertIn(middle + ".q", trace)
+                        self.assertNotIn(f"top.s[{4 + low}].q", trace)
+                        self.assertNotIn(f"top.v[{1 - low}].d", trace)
+                        self.assertNotIn(f"top.wrap.u[{1 + low}]", trace)
+
+    def test_module_instance_rectangles_use_the_inner_stride(self):
+        for name, rtl, width, pairs in rectangular_arrays():
+            with self.subTest(name=name):
+                doc, _ = self.analyze(rtl, "top")
+                suffix = "[1:0]" if width == 2 else ""
+                self.assertCountEqual([(e["source"], e["dest"], e["kind"]) for e in doc["connections"]],
+                                      [(f"top.{s}.q{suffix}", f"top.{t}.d{suffix}", "direct")
+                                       for s, t in pairs])
+                self.assertEqual(doc["issues"], [])
+                self.assertEqual(doc["summary"]["bit_flow_gap_count"], 0)
+
+    def test_module_instance_arrays_share_the_same_trace_in_both_directions(self):
+        for layout, mode, rtl, width, _, edges in instance_arrays():
+            for reverse in (False, True):
+                pairs = {(d, s) if reverse else (s, d) for s, d in edges}
+                for port in sorted({s for s, _ in pairs}):
+                    with self.subTest(layout=layout, mode=mode, port=port):
+                        _, trace = self.analyze(rtl, "top", "--trace", f"top.{port}")
+                        arrow = " <- " if reverse else " -> "
+                        rows = [line.strip() for line in trace.splitlines() if line.strip().startswith(
+                            f"top.{port} [{width}b]{arrow}")]
+                        self.assertCountEqual(rows, [f"top.{s} [{width}b]{arrow}top.{t} [{width}b]"
+                                                     for s, t in pairs if s == port])
+
+    def test_module_instance_arrays_match_explicit_word_bindings(self):
+        for layout, mode, rtl, width, sinks, edges in instance_arrays():
+            with self.subTest(layout=layout, mode=mode):
+                doc, _ = self.analyze(rtl, "top")
+                word = f"[{width-1}:0]"
+                self.assertCountEqual([(row["source"], row["dest"], row["kind"])
+                                       for row in doc["connections"]],
+                                      [(f"top.{s}{word}", f"top.{t}{word}", "direct") for s, t in edges])
+                self.assertEqual(doc["summary"]["bit_flow_gap_count"], 0)
+                high = [{"low": 8 - width, "high": 7}]
+                if mode == "gap":
+                    issue, = doc["issues"]
+                    self.assertEqual((issue["type"], issue["port"]), ("UNDRIVEN_INPUT", f"top.{sinks[-1]}"))
+                    self.assertEqual(issue["undriven_bits"], [{"low": 0, "high": width - 1}])
+                    self.assertEqual(issue["undriven_origins"], [{"signal": "top.bus", "bits": high}])
+                elif mode == "overlap":
+                    issue, = doc["issues"]
+                    self.assertEqual((issue["type"], issue["port"]), ("MULTIPLE_DRIVERS", "top.bus"))
+                    self.assertEqual(issue["driver_overlap"], high)
+                    self.assertCountEqual([site["port"] for site in issue["driver_sites"]],
+                                          [f"top.{s}" for s, d in edges if d == sinks[-1]])
+                else:
+                    self.assertEqual(doc["issues"], [])
 
     def test_trace_distinguishes_an_address_from_the_selected_data(self):
         for name, split, form, design, _, _ in indexed_ports():

@@ -72,7 +72,10 @@ private:
     using Writes = std::unordered_set<const slang::ast::Symbol*>;
     Writes guaranteedWrites(const slang::ast::Statement& stmt, bool nonblocking, bool* allKnown = nullptr);
     using Reads = std::unordered_set<const slang::ast::Expression*>;
-    static const slang::ast::Expression* inputBinding(const slang::ast::ValueSymbol& symbol);
+    const slang::ast::Expression* inputBinding(const slang::ast::ValueSymbol& symbol);
+    const slang::ast::Expression* portExpression(const slang::ast::InstanceSymbol& instance,
+                                                 const slang::ast::PortConnection& connection);
+    std::unordered_map<const slang::ast::PortConnection*, const slang::ast::Expression*> arrayBindings_;
     bool allWireUses(const slang::ast::Expression& expr, const Reads* reads = nullptr);
     const slang::ast::Expression* privateSource(const slang::ast::Expression& expr, const Reads* reads = nullptr);
     std::unordered_map<const slang::ast::Symbol*, const slang::ast::Expression*> wireAssignments_;

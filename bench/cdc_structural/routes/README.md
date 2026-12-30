@@ -182,10 +182,13 @@ can carry a trace limit notice while some of its input maps are complete.
 ## Independent mux selectors
 
 Run `python3 -B bench/cdc_structural/routes/check_selectors.py` with Yosys
-on PATH. Six sizes from 4,094 to 19,456 selectors each drive a parity
+on PATH. Eight sizes from 4,094 to 32,768 selectors each drive a parity
 tree followed by a repeated capture, two different aliases or a capture
-with two direct taps. The 18 designs have 291,762 structural combinations
-of source bit, destination bit and role. The script checks clocks, D pins,
+with two direct taps. Three more designs use 5,000, 8,193 and 17,500
+selectors. Each combines a direct branch and a gated copy at an OR gate.
+Check both RTL paths even when they share a pin mapping. The 27 designs
+have 639,909 structural combinations of source bit, destination bit and
+role. The script checks clocks, D pins, both reconverging branches,
 mux arms and selectors, then every reduction input before optimization.
 
 Each full group of 64 selects skips bit 32. The tap layout also samples

@@ -2608,26 +2608,35 @@ struct Feed {
     struct Selector {
         uint16_t position, head;
         uint16_t lo, hi;
-        LogicPaths::Id path, fork;
+        LogicPaths::Id path;
     };
     static_assert(TraceGap::maxOrigins * sizeof(Origin) / sizeof(Selector) + TraceGap::maxOrigins < UINT16_MAX);
-    std::shared_ptr<const std::vector<Selector>> parts;
+    struct SelectorRows {
+        std::vector<Selector> lanes;
+        // Most paths never rejoin. Preserve every fork when they do.
+        std::vector<LogicPaths::Id> forks;
+    };
+    std::shared_ptr<const SelectorRows> parts;
     size_t slots() const {
-        return origins.size() + (parts ? (parts->size() * sizeof(Selector) + sizeof(Origin) - 1) / sizeof(Origin) : 0);
+        if (!parts)
+            return origins.size();
+        const auto bytes = parts->lanes.size() * sizeof(Selector) + parts->forks.size() * sizeof(LogicPaths::Id);
+        return origins.size() + (bytes + sizeof(Origin) - 1) / sizeof(Origin);
     }
     std::vector<Origin> expanded() const {
         assert(parts && !projected);
         const auto& heads = routes();
         std::vector<Origin> out;
-        out.reserve(heads.size() + parts->size());
+        out.reserve(heads.size() + parts->lanes.size());
         size_t next = 0;
-        for (const auto& p : *parts) {
+        for (size_t i = 0; i < parts->lanes.size(); ++i) {
+            const auto& p = parts->lanes[i];
             while (out.size() < p.position)
                 out.push_back(heads[next++]);
             auto o = heads[p.head];
             o.source = {p.lo, p.hi};
             o.path = p.path;
-            o.fork = p.fork;
+            o.fork = parts->forks.empty() ? 0 : parts->forks[i];
             out.push_back(o);
         }
         out.insert(out.end(), heads.begin() + next, heads.end());
@@ -2710,7 +2719,8 @@ void packSelectors(Feed& feed) {
         return std::tuple(o.output.lo, o.output.hi, o.guard, o.logic, o.repeated, o.operation);
     };
     std::map<decltype(key(paths.front())), uint16_t> heads;
-    std::vector<Feed::Selector> parts;
+    Feed::SelectorRows rows;
+    auto& parts = rows.lanes;
     size_t kept = 0;
     FFNode* ff = nullptr;
     for (size_t i = 0; i < paths.size(); ++i) {
@@ -2723,8 +2733,11 @@ void packSelectors(Feed& feed) {
             }
             const auto [it, fresh] = heads.try_emplace(key(o), uint16_t(kept));
             if (!fresh) {
-                parts.push_back(
-                    {uint16_t(i), it->second, uint16_t(o.source.lo), uint16_t(o.source.hi), o.path, o.fork});
+                if (o.fork || !rows.forks.empty()) {
+                    rows.forks.resize(parts.size());
+                    rows.forks.push_back(o.fork);
+                }
+                parts.push_back({uint16_t(i), it->second, uint16_t(o.source.lo), uint16_t(o.source.hi), o.path});
                 continue;
             }
         }
@@ -2734,10 +2747,11 @@ void packSelectors(Feed& feed) {
         return;
     paths.resize(kept);
     parts.shrink_to_fit();
-    feed.parts = std::make_shared<const std::vector<Feed::Selector>>(std::move(parts));
+    rows.forks.shrink_to_fit();
+    feed.parts = std::make_shared<const Feed::SelectorRows>(std::move(rows));
     feed.compacted = kept;
     // Skip marginal savings that would require repeated sorting on append.
-    if (feed.slots() > TraceGap::maxOrigins - TraceGap::maxOrigins / 16)
+    if (feed.slots() > TraceGap::maxOrigins - TraceGap::maxOrigins / 64)
         feed.unpack();
 }
 

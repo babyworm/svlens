@@ -18,6 +18,7 @@ def design(n, layout):
         "repeat": "{d2, d2}",
         "tap": "{a0[32], d2, a0[0]}",
         "aliases": "{d1, d2}",
+        "forks": "{d2, d2}",
     }
     last = 66 * len(list(groups(n))) - 1
     hi = 2 if layout == "tap" else 1
@@ -43,7 +44,15 @@ def design(n, layout):
             "    end",
             *muxes,
             f"    wire d = ^{{{', '.join(terms)}}};",
-            "    wire d1 = d;",
+            *(
+                [
+                    "    wire first = d;",
+                    "    wire second = d & l;",
+                    "    wire d1 = first | second;",
+                ]
+                if layout == "forks"
+                else ["    wire d1 = d;"]
+            ),
             "    wire d2 = d1;",
             f"    always_ff @(posedge dst_clk) q <= {outputs[layout]};",
             "endmodule",
@@ -86,12 +95,20 @@ def check(n, layout):
         for p in [c["connections"]]
     }
     assert d("l") == wires["u"] and d("r") == wires["v"]
-    assert wires["d"] == wires["d1"] == wires["d2"]
+    assert wires["d1"] == wires["d2"]
+    if layout == "forks":
+        gates = {c["type"]: c["connections"] for c in cells.values()}
+        for kind, a, b, y in (("$and", "d", "l", "second"), ("$or", "first", "second", "d1")):
+            gate = gates[kind]
+            assert gate["A"] == wires[a] and gate["B"] == wires[b] and gate["Y"] == wires[y]
+        assert wires["first"] == wires["d"]
+    else:
+        assert wires["d1"] == wires["d"]
     capture = d("q", "dst_clk")
     if layout == "tap":
         assert capture == [wires["a0"][0], wires["d"][0], wires["a0"][32]]
     else:
-        assert capture == wires["d"] * 2
+        assert capture == wires["d2"] * 2
     assert sorted(parity[wires["d"][0]]) == sorted(
         wires[f"t{i}"][0] for i, _ in groups(n)
     )
@@ -108,6 +125,8 @@ def check(n, layout):
 
 
 if __name__ == "__main__":
+    for n in (5000, 8193, 17500):
+        print("forks", n, check(n, "forks"), "pin roles", flush=True)
     for layout in ("repeat", "tap", "aliases"):
-        for n in (4094, 4095, 5000, 8193, 17500, 19456):
+        for n in (4094, 4095, 5000, 8193, 17500, 19456, 24577, 32768):
             print(layout, n, check(n, layout), "pin roles", flush=True)

@@ -503,7 +503,8 @@ endmodule""")
             self.check_projection(f"{name}[{offset}]", rtl, inputs, "top.rx.q")
 
     def test_selector_projection_preserves_gaps_roles_and_individual_paths(self):
-        for count, layout in ((5000, "tap"), (8193, "aliases"), (17500, "repeat"), (19456, "tap")):
+        for count, layout in ((5000, "tap"), (8193, "aliases"), (17500, "repeat"), (19456, "tap"),
+                              (19456, "repeat"), (24577, "tap"), (32768, "tap")):
             with self.subTest(count=count, layout=layout):
                 rows, net = self.run_case(selector_design(count, layout), "--extended-checks")
                 expected = set(selector_pins(count, layout))
@@ -536,9 +537,31 @@ endmodule""")
                 missing = expected - actual
                 self.assertTrue({p[0] for p in missing} <= partial)
                 self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), bool(partial))
-                if count <= 17500:
+                if count <= 24577:
                     self.assertEqual(len(missing), 0)
                     self.assertFalse(partial)
+
+    def test_selector_forks_retain_both_rtl_branches_for_the_same_pin(self):
+        n = 5000
+        rows, net = self.run_case(selector_design(n, "forks"), "--extended-checks")
+        actual = set()
+        for i, (a, b, flags, *path) in enumerate(net["edges"]):
+            name = net["nodes"][a]["name"].removeprefix("top.")
+            self.assertEqual(net["nodes"][b]["name"], "top.q")
+            item = net["bit_maps"][net["edge_bits"][i]]
+            actual.update((name, *p) for p in self.mapping_pins(item))
+            if not name.startswith("a"):
+                continue
+            index = int(name[1:])
+            self.assertEqual(item["primary"]["source"], [0, 1])
+            self.assertEqual(len(path), 3)
+            for branch, ref in (("first", path[:1]), ("second", path)):
+                self.assertEqual(self.path_names(net, *ref), [
+                    f"top.s{index}_0", f"top.t{index}", "top.d", "top." + branch, "top.d1", "top.d2", "top.q"
+                ])
+            self.assertFalse(flags & 64)
+        self.assertFalse(any(r["rule"] == "Setup_trace" for r in rows))
+        self.assertEqual(actual, set(selector_pins(n, "forks")))
 
     def test_repeated_groups_keep_both_producers_beyond_the_projection_limit(self):
         for copies in (4, 256, 257):

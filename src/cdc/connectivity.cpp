@@ -133,6 +133,8 @@ struct SignalBits {
     bool below = false; // of an inout port: only what its instance and those inside it drive
     bool row_limit = false;
     WordRead word_read;
+    // A widened read can still exclude a writer by declared row address.
+    uint32_t row_mask = 0, row_value = 0;
     std::vector<int64_t> offsets; // only for non-contiguous dimensions such as a[i].rows[j]
     bool operator==(const SignalBits&) const = default;
 
@@ -149,6 +151,7 @@ struct SignalBits {
         all.bits = {0, widthOf(&signal()->getType())};
         all.exact = true;
         all.word_read = {};
+        all.row_mask = all.row_value = 0;
         all.stride = 0;
         all.count = 1;
         all.offsets.clear();
@@ -272,7 +275,7 @@ struct SignalBits {
     void emitRows(auto&& push) && {
         for (int64_t i = 1; i < count; ++i)
             push(SignalBits{symbol, external, shifted(bits, rowOffset(i)), exact, name, stride, 1, below, row_limit,
-                            word_read});
+                            word_read, row_mask, row_value});
         count = 1;
         offsets.clear();
         push(std::move(*this));
@@ -379,7 +382,15 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
             signal->count = 1;
             signal->stride = 0;
         }
+        const bool memoryRead = uniformDepth == kStorageRead && expr.kind == EK::ElementSelect &&
+                                (value.kind == EK::NamedValue || value.kind == EK::HierarchicalValue) &&
+                                value.type->isUnpackedArray() && value.type->hasFixedRange() &&
+                                value.type->getFixedRange().lower() >= 0 && expr.type->isIntegral();
         if (part) {
+            if (memoryRead) {
+                signal->row_mask = UINT32_MAX;
+                signal->row_value = uint32_t(selectedIndices(expr, value)->left);
+            }
             signal->bits = shifted(*part, signal->bits.lo);
         } else if (signal->exact && expr.kind == EK::ElementSelect && expr.type && expr.type->isIntegral() &&
                    value.type && value.type->hasFixedRange()) {
@@ -394,6 +405,10 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
                 if (known.fixed == (uint64_t{1} << index.type->getBitWidth()) - 1 &&
                     int64_t(known.value) >= range.lower() && int64_t(known.value) <= range.upper())
                     mask = {UINT64_MAX, known.value};
+            }
+            if (memoryRead) {
+                signal->row_mask = uint32_t(mask.fixed);
+                signal->row_value = uint32_t(mask.value);
             }
             const auto width = widthOf(expr);
             if (uniformDepth == kStorageRead && value.type->isUnpackedArray())
@@ -3209,6 +3224,7 @@ struct ExtendedWalk {
     std::unordered_map<const slang::ast::ValueSymbol*, Boundary> ports;
     std::unordered_map<const slang::ast::ValueSymbol*, int> storage_depths;
     std::unordered_map<const FFNode*, std::vector<BitRange>> written_columns;
+    std::unordered_map<const FFNode*, std::vector<svlens::IndexMask>> written_rows;
 };
 
 thread_local ExtendedWalk* g_extended = nullptr;
@@ -3828,6 +3844,12 @@ private:
             key += ':';
             key += std::to_string(signal.word_read.power);
         }
+        if (signal.row_mask) {
+            key += '#';
+            key += std::to_string(signal.row_mask);
+            key += ':';
+            key += std::to_string(signal.row_value);
+        }
         if (pending.prior_value)
             key += '~';
         return key;
@@ -3985,7 +4007,7 @@ private:
         return *frames_;
     }
 
-    void addFlop(Feed& feed, FFNode* ff, BitRange bits, int64_t base, WordRead wordRead) {
+    void addFlop(Feed& feed, FFNode* ff, BitRange bits, int64_t base, const SignalBits& read) {
         if (!tracing()) {
             if (std::find(feed.flops.begin(), feed.flops.end(), ff) == feed.flops.end())
                 feed.flops.push_back(ff);
@@ -3995,9 +4017,19 @@ private:
             if (part.empty())
                 return;
             auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, shifted(part, -base), part});
-            origin.word_read = wordRead;
+            origin.word_read = read.word_read;
             origin.inactive = inactive;
         };
+        // Keep the inactive origin until all uses of this FF have been seen.
+        if (read.row_mask && read.signal() == ff->variable) {
+            const auto it = g_extended->written_rows.find(ff);
+            if (it != g_extended->written_rows.end() && std::ranges::all_of(it->second, [&](auto write) {
+                    return ((read.row_value ^ write.value) & read.row_mask & write.fixed) != 0;
+                })) {
+                add(bits, true);
+                return;
+            }
+        }
         // A slice read may arrive through a wider alias. Retain the missing
         // columns as inactive so projecting that alias can drop a dead CDC.
         if (ff->storage_depth > kMaxIndexedRows && !base && !bits.empty()) {
@@ -4114,7 +4146,7 @@ private:
             if (scalar && onlyFlop(facts, symbol, flop, output_map_) && !facts.inputs.contains(&symbol))
                 task.feed.scalar = ScalarPath::Wire;
             for (auto* ff = flop; ff; ff = sameFlop(ff->same_path, &symbol))
-                addFlop(task.feed, ff, signal.bits, 0, signal.word_read);
+                addFlop(task.feed, ff, signal.bits, 0, signal);
             if (!wired(true) && !partly)
                 return;
         }
@@ -4204,7 +4236,7 @@ private:
                     if (isPart(flops[i], *ff))
                         parts.push_back(active[i]->target);
                 for (const auto& rest : without(range, std::move(parts)))
-                    addFlop(task.feed, ff, rest, base, signal.word_read);
+                    addFlop(task.feed, ff, rest, base, signal);
             };
             if (split)
                 addRest(flop, bits, 0);
@@ -5471,6 +5503,30 @@ void ConnectivityBuilder::findFFtoFFEdges(const std::unordered_map<std::string, 
     }
 }
 
+// Keep the union of all possible write addresses. Even one unrestricted
+// target, including a whole-array reset, defeats a proof of disjoint rows.
+static std::vector<svlens::IndexMask> writtenRows(const FFNode& ff, slang::ConstantRange range) {
+    using namespace slang::ast;
+    if (range.lower() < 0)
+        return {};
+    std::vector<svlens::IndexMask> writes;
+    for (const auto* target : ff.targets) {
+        while (isSelect(*target) && selectedBase(*target).type->isIntegral())
+            target = &selectedBase(*target);
+        const auto* row = target->as_if<ElementSelectExpression>();
+        if (!row || row->value().kind != ExpressionKind::NamedValue ||
+            &row->value().as<NamedValueExpression>().symbol != ff.variable)
+            return {};
+        auto mask = svlens::indexMask(row->selector(), range);
+        if (const auto index = selectedIndices(*row, row->value()))
+            mask = {UINT64_MAX, uint64_t(index->left)};
+        if (!mask.fixed)
+            return {};
+        writes.push_back(mask);
+    }
+    return writes;
+}
+
 // A control dependency covers every Q/D pair in its rectangle. If the
 // retained rectangles cover the entire pair of FFs, dropped control
 // occurrences cannot add a pin. A data occurrence could add another role.
@@ -5536,6 +5592,8 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
         const auto depth = type.getFixedRange().fullWidth();
         if (depth <= 1)
             continue;
+        if (auto writes = writtenRows(*ff, type.getFixedRange()); !writes.empty())
+            context.written_rows.emplace(ff.get(), std::move(writes));
         auto [it, _] = context.storage_depths.try_emplace(&canonicalSignal(*ff->variable), int(depth));
         if (!ff->parts.empty() || ff->bitSpan() <= 0 || uint64_t(ff->bitSpan()) != type.getSelectableWidth())
             it->second = 0;

@@ -214,3 +214,15 @@ variants. They use `read_slang`, memory mapping, `clk2fflogic` and eleven
 time steps with zero initial state. Delays and incomplete `always_comb`
 blocks are simulation-only stress cases. The 54 positives have no
 labelled negatives and are scored separately.
+
+## Which RAM writers can reach a read
+
+Run `python3 -B check_ram_writers.py` with Yosys, Slang and Icarus.
+The 64 circuits fix a low, middle or high address bit on two writer clocks.
+Port A writes one fixed row or a group with that bit set. Port B writes
+rows with the bit clear and captures the selected word. The read address
+either selects A or excludes it, directly or through a wire. Yosys checks
+the address, data, clock and enable pins. The 256 simulation samples use
+a shared row in the selected group and toggle both data inputs. Unwritten
+rows in the fixed-writer cases have no expected value. The route checks
+compare the full incoming FF set and `Ac_cdc01` sources in both modes.

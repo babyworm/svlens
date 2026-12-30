@@ -63,6 +63,7 @@ from storage import check_ram_addresses as ram_addresses
 from storage import check_ram_joins as ram_joins
 from storage import check_ram_limits as ram_limits
 from storage import check_ram_reads as ram_reads
+from storage import check_ram_writers as ram_writers
 from storage.check_pressure import cases as storage_pressure
 from storage.fields.field_cases import cases as field_writes
 from storage.orientation.check_orientation import cases as column_reads
@@ -479,6 +480,57 @@ class RouteEvidence(unittest.TestCase):
                         self.assertFalse(flags & 64)
                         self.assertIsNotNone(ref)
                         self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), {(0, 0, "data")})
+
+    def test_ram_writers_must_share_a_row_with_the_read(self):
+        for depth, bit, descending, dynamic, alias, high, rtl in ram_writers.cases():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(depth=depth, bit=bit, descending=descending, dynamic=dynamic,
+                                  alias=alias, high=high, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    writers = [node for node in net["nodes"] if node["name"].startswith("top.mem")]
+                    self.assertCountEqual([n["clock"] for n in writers], ["top.a", "top.b"])
+                    source, = [n["name"] for n in writers if n["clock"] == ("top.a" if high else "top.b")]
+                    alarms = [r["source"] for r in rows if r["dest"] == "top.q" and r["rule"] == "Ac_cdc01"]
+                    self.assertEqual(alarms, [source] if high else [])
+                    incoming = [net["nodes"][a]["name"] for a, b, *_ in net["edges"]
+                                if net["nodes"][b]["name"] == "top.q"]
+                    self.assertEqual(incoming, [source])
+
+    def test_all_ram_write_targets_must_be_disjoint_to_drop_a_source(self):
+        for second, live in (("{wa[9:2],2'b11}", False), ("{wa[9:2],2'b10}", True), ("wa", True)):
+            rtl = f"""module top(input logic a,b,d,e,f, input logic [9:0] wa,wb,idx, output logic q);
+    logic [3:0] mem [0:1023];
+    always @(posedge a) begin
+        mem[{{wa[9:2],2'b01}}] <= {{d,3'b0}};
+        mem[{second}] <= {{e,3'b0}};
+    end
+    always @(posedge b) mem[{{wb[9:2],2'b00}}] <= {{f,3'b0}};
+    always @(posedge b) q <= mem[{{idx[9:1],1'b0}}][3];
+endmodule
+"""
+            with self.subTest(second=second):
+                rows, net = self.run_case(rtl)
+                incoming = [net["nodes"][a]["clock"] for a, b, *_ in net["edges"]
+                            if net["nodes"][b]["name"] == "top.q"]
+                self.assertCountEqual(incoming, ["top.a", "top.b"] if live else ["top.b"])
+                self.assertEqual(sum(r["rule"] == "Ac_cdc01" for r in rows), int(live))
+
+    def test_widened_ram_reads_with_different_masks_do_not_share_cached_origins(self):
+        even, odd = "mem[{idx[9:1],1'b0}][3]", "mem[{idx[9:1],1'b1}][3]"
+        for first, second in ((even, odd), (odd, even)):
+            rtl = f"""module top(input logic a,b,d,e, input logic [9:0] idx,wb, output logic q);
+    logic [3:0] mem [0:1023];
+    always @(posedge a) mem[1] <= {{d,3'b0}};
+    always @(posedge b) mem[{{wb[9:1],1'b0}}] <= {{e,3'b0}};
+    always @(posedge b) q <= {first} ^ {second};
+endmodule
+"""
+            with self.subTest(first=first):
+                rows, net = self.run_case(rtl)
+                incoming = [net["nodes"][a]["name"] for a, b, *_ in net["edges"]
+                            if net["nodes"][b]["name"] == "top.q"]
+                self.assertCountEqual(incoming, ["top.mem[1]", "top.mem"])
+                self.assertEqual([r["source"] for r in rows if r["rule"] == "Ac_cdc01"], ["top.mem[1]"])
 
     def test_deep_ram_folding_excludes_fixed_address_register_updates(self):
         for n in (2, 4, 16):

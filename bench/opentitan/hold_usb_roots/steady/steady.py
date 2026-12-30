@@ -59,7 +59,7 @@ def controls(net, ports):
     return "\n".join(commands)
 
 
-def samples(net, high, override=False):
+def history(net, high, override=False):
     """Advance only on passed USB rises. All untracked inputs stay free on each rise."""
     commands = [net]
     for n in range(17):
@@ -73,6 +73,11 @@ def samples(net, high, override=False):
             commands.append(f"(assert (= (|core_n vbus| {old}) {value}))")
         for key in ("first", "second", "history", "power", "link"):
             commands.append(f"(assert (= (|core_n {key}_q| s{n}) (|core_n {key}_d| {old})))")
+    return commands
+
+
+def samples(net, high, override=False):
+    commands = history(net, high, override)
     # s0 has arbitrary filter, pipeline and link state. sN follows USB update N.
     goals = [f"(= (|core_n link_q| s{n}) #b000)" for n in (13, 14)]
     if high == 6:
@@ -80,6 +85,36 @@ def samples(net, high, override=False):
     else:
         goals.extend(f"(= (|core_n link_q| s{n}) #b000)" for n in (15, 16))
     commands.extend(["(check-sat)", "(assert (not (and " + " ".join(goals) + ")))", "(check-sat)"])
+    return "\n".join(commands)
+
+
+def flags(net, high):
+    """Compare FF1's sampled word at adjacent system edges P and C."""
+    commands = history(net, high)
+    commands.append("(check-sat)")
+
+    def word(n):
+        return f"(|core_n link_q| s{n})"
+
+    def check(goal):
+        commands.extend(("(push)", f"(assert {goal})", "(check-sat)", "(pop)"))
+
+    # P records the input and clears the change flag. Each intervening
+    # USB update can set the flag even if a later update undoes it.
+    for p, c in ((13, 15), (14, 15), (14, 16)):
+        transitions = [f"(distinct {word(n-1)} {word(n)})" for n in range(p+1, c+1)]
+        late = "(or " + " ".join(transitions) + ")"
+        changed = f"(distinct {word(p)} {word(c)})"
+        check(f"(not (and {late} {changed}))" if high == 6 else f"(or {late} {changed})")
+    if high == 6:
+        # A SAT query needs the actual modes, even though the preceding
+        # universal checks already hold with these inputs left free.
+        for n in range(17):
+            commands.append(f"(assert (and (= (|core_n scan| s{n}) #b0101) "
+                            f"(not (|core_n clk_we| s{n})) (not (|core_n usb_we| s{n})) "
+                            f"(not (|core_n override_q| s{n}))))")
+        for final in ("010", "001"):
+            check(f"(and (= {word(14)} #b000) (= {word(15)} #b001) (= {word(16)} #b{final}))")
     return "\n".join(commands)
 
 
@@ -96,7 +131,8 @@ def run(dut, out):
           "setundef -anyseq\nwrite_smt2 -wires core.smt2\n")
     net = (out / "core.smt2").read_text()
     scripts = {"controls": controls(net, cut["ports"]), "timing": (HERE / "timing.smt2").read_text(),
-               "six": samples(net, 6), "five": samples(net, 5)}
+               "six": samples(net, 6), "five": samples(net, 5),
+               "six_flags": flags(net, 6), "five_flags": flags(net, 5)}
     with (HERE / "expected.csv").open() as f:
         rows = list(csv.DictReader(f))
     require(set(scripts) == {r["proof"] for r in rows}, "Proof list changed")

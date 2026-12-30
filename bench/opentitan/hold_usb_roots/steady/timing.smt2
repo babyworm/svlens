@@ -36,3 +36,23 @@
 (assert (or (<= P (* (- 2) U)) (>= C (* 2 U))))
 (check-sat)
 (pop)
+
+; The preceding query establishes this window. U14 is at -U and U16
+; at +U. No IO rise coincides with a USB rise.
+(assert (and (< (* (- 2) U) P) (< C (* 2 U))))
+(push)
+(assert (and (< P (- U)) (< C U)))
+(check-sat)
+(pop)
+(push)
+(assert (and (> P (- U)) (< C U)))
+(check-sat)
+(pop)
+(push)
+(assert (and (> P (- U)) (> C U)))
+(check-sat)
+(pop)
+(push)
+(assert (and (< P (- U)) (> C U)))
+(check-sat)
+(pop)

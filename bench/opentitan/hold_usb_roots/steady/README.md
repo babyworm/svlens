@@ -47,8 +47,8 @@ if the step request changes on every IO rise.
 The IP clock request can change only at a generated rise. If it drops,
 two MAIN rises would propagate the zero to MAIN enable before the next
 generated rise, contradicting the operating mode. This argument applies
-to the intervals preceding capture. It requires no request value after
-the terminal sample.
+to the intervals preceding capture. The request may even drop on
+the last system edge. Its gate was already open for that sample.
 
 USB POR settles within 2U. By 6I both branches have a valid request.
 Two more rises per branch settle their enables. A low phase then lets
@@ -60,6 +60,30 @@ The [runner](steady.py) advances the actual extracted D pins through
 16 USB rises. With six highs the link is 000 after U13 and U14, 001
 after U15 and nonzero after U16. Both digital flags `late` and `changed`
 are 1. With five highs and U12 low, all four words and both flags are 0.
+
+## Word changes and single bits
+
+With P and C the adjacent passed system rises surrounding U15, the
+timing bounds admit (13,15), (14,15) and (14,16) completed USB updates.
+The pair (13,16) needs more than two USB periods. P stores the word
+in FF1 and clears the change flag. At C, `late` records any intervening
+word transition and `changed` compares the current word with the
+value at P. [The expected queries](expected.csv) cover both flags in
+each of the three windows.
+
+In the (14,16) window the six-high projection admits both of these
+link values with scan Off, no CSR writes and override disabled.
+
+| U14 | U15 | U16 | Word late / changed | Bit 0 late / changed |
+| --- | --- | --- | --- | --- |
+| 000 | 001 | 010 | 1 / 1 | 1 / 0 |
+| 000 | 001 | 001 | 1 / 1 | 1 / 1 |
+
+A monitor that compares endpoints alone misses the first bit-0
+transition. The word proof cannot establish a change at every bit.
+The timing queries and input histories are checked separately.
+A satisfiable history can depend on free boundary inputs. No whole-chip
+reachability follows from it.
 
 ## Reproduce
 

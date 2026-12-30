@@ -28,11 +28,18 @@ class Timing(unittest.TestCase):
     @unittest.skipUnless(shutil.which("z3"), "needs Z3")
     def test_relaxing_main_period_breaks_two_edge_bound(self):
         script = (steady.HERE / "timing.smt2").read_text()
-        self.assertEqual(steady.solve(script), ["sat", "unsat", "unsat", "unsat"])
+        self.assertEqual(steady.solve(script)[:4], ["sat", "unsat", "unsat", "unsat"])
         relaxed = script.replace("(< M I)", "(> M I)")
         self.assertEqual(steady.solve(relaxed)[:2], ["sat", "sat"])
         fast_usb = script.replace("(<= (* 2 I) U)", "(< U I)")
-        self.assertEqual(steady.solve(fast_usb)[-1], "sat")
+        self.assertEqual(steady.solve(fast_usb)[3], "sat")
+
+    @unittest.skipUnless(shutil.which("z3"), "needs Z3")
+    def test_adjacent_samples_exclude_a_three_update_gap(self):
+        script = (steady.HERE / "timing.smt2").read_text()
+        self.assertEqual(steady.solve(script)[4:], ["sat", "sat", "sat", "unsat"])
+        relaxed = script.replace("(<= (* 2 I) U)", "(= U I)")
+        self.assertEqual(steady.solve(relaxed)[-1], "sat")
 
 
 @unittest.skipUnless(os.getenv("USB_STEADY_NET"), "set USB_STEADY_NET to the generated net.json")
@@ -63,6 +70,14 @@ class Wiring(unittest.TestCase):
         cell["connections"]["D"][lane] = self.ports["link_q"][1]
         with self.assertRaises(ValueError):
             steady.project(self.top)
+
+    @unittest.skipUnless(shutil.which("z3"), "needs Z3")
+    def test_word_change_does_not_require_bit_zero_to_stay_changed(self):
+        net = (self.path.parent / "core.smt2").read_text()
+        # The late word changes in all three time windows. At bit 0 the
+        # projection admits both a return to 0 and a captured 1.
+        self.assertEqual(steady.solve(steady.flags(net, 6)), ["sat", "unsat", "unsat", "unsat", "sat", "sat"])
+        self.assertEqual(steady.solve(steady.flags(net, 5)), ["sat", "unsat", "unsat", "unsat"])
 
     @unittest.skipUnless(shutil.which("z3"), "needs Z3")
     def test_static_override_permits_a_counterexample(self):

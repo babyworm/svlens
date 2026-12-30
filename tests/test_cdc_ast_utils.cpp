@@ -659,6 +659,50 @@ TEST_CASE("taskRegisterWrites: shared slices keep call order and the untouched b
             }
 }
 
+TEST_CASE("taskRegisterWrites: equal offsets in two words preserve entry operands", "[cdc][ast_utils][subroutine]") {
+    using namespace slang::ast;
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module dut(input logic clk, output logic [3:0] mirror);
+            logic [0:1] a;
+            logic [1:0] b;
+            task automatic update;
+                if (a[1]) a[1] = b[1];
+                else b[0] = a[1];
+                mirror <= {a, b};
+            endtask
+            always @(posedge clk) update();
+        endmodule
+    )",
+                                                    "task_two_words");
+    REQUIRE(compiled);
+    const auto& top = compiled.compilation->getRoot().topInstances.front()->body;
+    const auto& block = *top.membersOfType<ProceduralBlockSymbol>().begin();
+    const auto& call = block.getBody().as<TimedStatement>().stmt.as<ExpressionStatement>().expr;
+    const auto* body = sv_cdccheck::taskRegisterWrites(call);
+    REQUIRE(body);
+    std::vector<const AssignmentExpression*> writes;
+    collectAssignmentExprs(*body, writes);
+    REQUIRE(writes.size() == 2);
+    const std::string states = "01xz";
+    for (char guard : states)
+        for (char hi : states)
+            for (char lo : states) {
+                CAPTURE(guard, hi, lo);
+                EvalContext eval(ASTContext(top, LookupLocation::max), EvalFlags::IsScript);
+                eval.pushEmptyFrame();
+                eval.createLocal(&top.find("a")->as<ValueSymbol>(),
+                                 slang::SVInt::fromString(std::string("2'b1") + guard));
+                eval.createLocal(&top.find("b")->as<ValueSymbol>(),
+                                 slang::SVInt::fromString(std::string("2'b") + hi + lo));
+                const auto bits = std::string("4'b1") + (guard == '1' ? hi : guard) + hi + (guard == '1' ? lo : guard);
+                for (const auto* write : writes) {
+                    auto value = write->right().eval(eval);
+                    REQUIRE(value.isInteger());
+                    CHECK(exactlyEqual(value.integer(), slang::SVInt::fromString(bits)));
+                }
+            }
+}
+
 TEST_CASE("taskRegisterWrites: both selected arms read the old guard before a partial write",
           "[cdc][ast_utils][subroutine]") {
     using namespace slang::ast;

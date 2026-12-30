@@ -40,6 +40,7 @@ from bench.cdc_structural.tasks.bindings.branch_effects.correlated import (
 from bench.cdc_structural.tasks.bindings.branch_effects.shared_updates import (
     designs as shared_updates,
 )
+from bench.cdc_structural.tasks.bindings.branch_effects.words import designs as words
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -83,6 +84,17 @@ class BoundedTasks(unittest.TestCase):
             expected = {("top." + src, "top." + dst): role for dst, inputs in case.pin_roles.items()
                         for src, role in inputs.items() if role != "absent"}
             self.check_routes(case, expected)
+
+    def check_word_sites(self, *sites):
+        for site in sites:
+            case = words.Sample(site)
+            expected = {("top." + src, "top." + dst): role for dst, pins in case.pin_roles.items()
+                        for src, role in pins.items() if role != "absent"}
+            self.check_routes(case, expected)
+
+    def test_task_writes_distinct_words_before_the_two_captures(self):
+        self.check_word_sites("shared", "full", "case", "binary", "old_guard", "old_rhs",
+                              "input", "local", "inline", "same", "nba")
 
     def test_control_flow_preserves_roles_and_drops_the_unused_argument(self):
         for case in flow():

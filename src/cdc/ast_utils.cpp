@@ -2325,14 +2325,20 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         const auto* ref = e.as_if<NamedValueExpression>();
         return ref ? ref : packedTaskBase(e);
     };
+    auto writable = [&](const NamedValueExpression* lhs) {
+        return lhs && lhs->type->isSimpleBitVector() &&
+               (declaredIn(lhs->symbol, sub) || (allowShared && instanceSignal(lhs->symbol)));
+    };
     const auto* ref = target(yes->left());
-    if (!ref || !ref->type->isSimpleBitVector() ||
-        (!declaredIn(ref->symbol, sub) && !(allowShared && instanceSignal(ref->symbol))))
+    if (!writable(ref))
         return nullptr;
     bool split = false;
     if (no) {
         const auto* alt = target(no->left());
-        if (!alt || &alt->symbol != &ref->symbol)
+        if (!writable(alt))
+            return nullptr;
+        const bool distinct = &alt->symbol != &ref->symbol;
+        if (distinct && sub.subroutineKind != SubroutineKind::Task)
             return nullptr;
         auto keep = [&](const AssignmentExpression& other) {
             auto& lhs = const_cast<Expression&>(other.left());
@@ -2346,11 +2352,11 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         else if (&no->left() == &no->right())
             no = keep(*yes);
         const auto a = constantBitSpan(yes->left()), b = constantBitSpan(no->left());
-        split = a != b;
+        split = distinct || a != b;
         if (split) {
             if (!otherWrite || prior || !a || !b)
                 return nullptr;
-            if (a->lsb < b->lsb + b->width && b->lsb < a->lsb + a->width) {
+            if (!distinct && a->lsb < b->lsb + b->width && b->lsb < a->lsb + a->width) {
                 if (!joinOverlappingWrites(nodes, sub, *ref, yes, *a, no, *b))
                     return nullptr;
                 split = false;
@@ -3144,6 +3150,25 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         return write ? localChoice(nodes, b, *sub, expansion, initialLocal, &write->right()) : nullptr;
     };
 
+    auto store = [&](const NamedValueExpression& base, const AssignmentExpression& update, Local saved,
+                     const AssignmentExpression* paired = nullptr) {
+        if (update.left().kind == ExpressionKind::NamedValue) {
+            parts.erase(&base.symbol);
+            save(base, saved);
+            return true;
+        }
+        const auto before = expansion.expressions;
+        if (!overlay(bind, base, {*constantBitSpan(update.left()), saved}, paired, 0))
+            return false;
+        if (instanceSignal(base.symbol)) {
+            auto* word = reassemble(bind, base, 0);
+            if (!word)
+                return false;
+            save(base, {word, saved.children + (before - expansion.expressions)});
+        }
+        return true;
+    };
+
     // Reuse the normal statement visitors so all consumers see the same
     // guards and nonblocking write order. Reject the whole call on a gap.
     auto expand = [&](auto&& self, const Statement& stmt, bool guarded,
@@ -3269,7 +3294,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             // A blocking write replaces this call's binding. Earlier NBAs
             // keep the value that was current when they were scheduled.
             const auto* target = lhs ? lhs : packedTaskBase(write->left());
-            if (guarded || !target || (!lhs && write->isCompound()))
+            if (guarded || !target || (!lhs && write->isCompound()) ||
+                (alternative && references.contains(&target->symbol)))
                 return nullptr;
             if (const auto alias = references.find(&target->symbol); alias != references.end()) {
                 if (!lhs || !instanceSignal(alias->second->symbol))
@@ -3294,19 +3320,26 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             if (!value || !value->type->isEquivalent(*write->left().type))
                 return nullptr;
             Local saved{value, before - expansion.expressions - 1};
-            if (lhs) {
-                parts.erase(&target->symbol);
-                save(*lhs, saved);
-            } else {
-                if (!overlay(bind, *target, {*constantBitSpan(write->left()), saved}, alternative, 0))
+            if (alternative) {
+                const auto* alt = alternative->left().as_if<NamedValueExpression>();
+                if (!alt)
+                    alt = packedTaskBase(alternative->left());
+                if (!alt || references.contains(&alt->symbol))
                     return nullptr;
-                if (shared) {
-                    auto* word = reassemble(bind, *target, 0);
-                    if (!word)
+                if (&alt->symbol != &target->symbol) {
+                    // The guard and both RHS expressions observe the pre-branch bindings.
+                    const auto start = expansion.expressions;
+                    auto* other = bind(bind, alternative->right(), 0);
+                    if (!other || !alternative->left().type->isEquivalent(*other->type))
                         return nullptr;
-                    save(*target, {word, before - expansion.expressions - 1});
+                    const Local next{other, start - expansion.expressions - 1};
+                    if (!store(*target, *write, saved) || !store(*alt, *alternative, next))
+                        return nullptr;
+                    return nodes.emplace<EmptyStatement>(expr.sourceRange);
                 }
             }
+            if (!store(*target, *write, saved, alternative))
+                return nullptr;
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         auto* value = bind(bind, write->right(), 0, false, orderedRhs);

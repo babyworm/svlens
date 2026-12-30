@@ -12,3 +12,4 @@ sync_reset,dst_clk,posedge,-,01,1000,sync,2
 masked_and,dst_clk,posedge,other,0011,1111000000000000,-,2
 masked_or,dst_clk,posedge,other,0011,1111000000000000,-,2
 low_bit,dst_clk,posedge,other,0111,1010000000000000,-,2
+absorbed,dst_clk,posedge,other,0011,1111000000000000,-,2

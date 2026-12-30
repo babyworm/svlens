@@ -431,7 +431,18 @@ struct SyncVerifier::PointerLogic : Logic {
     struct Budget {
         size_t steps = size_t(1) << 27;
         int models = 0;
-    } pointers, storage, stages, rings;
+    } pointers, storage, stages, rings, selectors;
+    std::unique_ptr<PointerLogic> unconstrained;
+
+    // Structural tests must see a changing pin even in a fixed SGDC mode.
+    PointerLogic& rtl() {
+        if (!clock_db || clock_db->sgdc_case_analysis.empty())
+            return *this;
+        if (!unconstrained)
+            unconstrained.reset(new PointerLogic{{compilation, nullptr}});
+        return *unconstrained;
+    }
+
     std::unordered_map<const FFNode*, size_t> ring_sizes;
     std::unordered_map<const FFEdge*, std::vector<int>> direct_readers;
     std::unordered_map<const FFEdge*, std::optional<int>> direct_captures;
@@ -514,6 +525,27 @@ std::optional<bool> SyncVerifier::readsTwice(const FFNode& first, const FFNode& 
             if (matters(int(i)))
                 own.insert(stage[i]);
         return sv_cdccheck::readsTwice(model, stage, own, registerBits(model, second), effort);
+    });
+}
+
+// Ignore a structural guard only when the complete capture logic blocks it.
+// A case assumption must never silently turn a selector into a permanent tie.
+bool SyncVerifier::selectorAbsent(const FFEdge& control) const {
+    if (!pointer_logic_ || !control.source->variable || !control.dest->variable)
+        return false;
+    auto& logic = pointer_logic_->rtl();
+    return logic.prove(logic.selectors, [&](BitModel& model, Effort& effort) {
+        const auto source = registerBits(model, *control.source), receiver = registerBits(model, *control.dest);
+        if (source.empty() || receiver.size() != 1 ||
+            model.graph.node(receiver.front()).kind != BitGraph::Kind::Register)
+            return false;
+        // Charge only the visited nodes. A fixed price per question would
+        // make a verdict depend on how many receivers come first.
+        constexpr size_t limit = 1 << 16;
+        size_t steps = limit;
+        const bool absent = model.unaffectedBy(source, receiver.front(), steps);
+        effort.spend(limit - steps);
+        return absent;
     });
 }
 

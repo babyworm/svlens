@@ -16,8 +16,8 @@ else:
 class SelectorLogic(unittest.TestCase):
     def test_inventory(self):
         suite = list(cases())
-        self.assertEqual(len({c.name for c in suite}), 182)
-        self.assertEqual(len({c.rtl for c in suite}), 182)
+        self.assertEqual(len({c.name for c in suite}), 196)
+        self.assertEqual(len({c.rtl for c in suite}), 196)
         self.assertEqual(set(check.labels()), {c.kind for c in suite})
 
     def reject(self, case, before, after, error):
@@ -37,6 +37,9 @@ class SelectorLogic(unittest.TestCase):
 
     def test_a_disabled_leg_can_still_be_named(self):
         self.reject(Sample("inline_if", "masked_and", True), "other & '0", "other & '1", "proof did fail")
+
+    def test_absorption_needs_the_same_selector_on_both_legs(self):
+        self.reject(Sample("inline_if", "absorbed", True), "sel & other", "~sel & other", "proof did fail")
 
     def test_one_live_bit_cannot_be_dropped(self):
         self.reject(Sample("inline_case", "low_bit"), "other & 1'b1", "other & 1'b0", "proof did fail")

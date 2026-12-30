@@ -430,8 +430,18 @@ has the path of that port: `top.bus.tx.valid`.
   `period` for different period declarations or `waveform` for different
   SGDC waveforms. A unique write can supply `driver_file`, `driver_line`
   and `driver_column`. This gives one counterexample to the clock match.
-  The selector may also have its own crossing. A clock mismatch alone
-  does not establish a timing failure.
+  The selector may also have its own crossing. When a guard combines
+  multiple inputs, the reported driver can be upstream of the wire
+  in `capture_conditions`. Follow the control route to see that input.
+  A driver is ruled out only when the resolved clock, clock gate and D
+  logic block each of its uses, even if those uses settle at different
+  times. Each driver is tested alone, so a hazard that needs two of them
+  to switch together is not covered. An asynchronous set or reset is
+  inactive in this check and has its own finding. An event that loads
+  other data counts as a clock. This check leaves SGDC case inputs free so a mode-specific tie
+  cannot silently remove a structural conflict. A `quasi_static` control
+  is still reported here. A clock mismatch alone does not establish
+  a timing failure.
 - Optional `blocking_read` explains why the intermediate `signal` does
   not add an earlier sample. A blocking write or task output copy reaches
   the destination's nonblocking read on the same edge. The read uses

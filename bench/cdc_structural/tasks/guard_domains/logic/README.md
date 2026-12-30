@@ -1,8 +1,8 @@
 # Selector logic at the first receiving stage
 
 The [generator](designs.py) reuses all seven [guarded receivers](../README.md).
-Each of 13 controls appears directly in the receiver and through one
-width-preserving wire named `tap`. The 182 circuits isolate how moving a
+Each of 14 controls appears directly in the receiver and through one
+width-preserving wire named `tap`. The 196 circuits isolate how moving a
 control expression onto a wire affects a tool's interpretation.
 
 The [labels](labels.csv) describe FF pins and binary behavior. They apply
@@ -31,6 +31,9 @@ A 1 copies `src` into stage1, a 0 writes zero. The reset must be inactive.
   ones removes the effect of `other`. The result equals `sel`. In
   `low_bit`, the low bit of `other` is ORed with `sel` and can change
   the capture even when its high bit is blocked.
+* In `absorbed`, `sel | (sel & other)` equals `sel`. No constant marks
+  the dead leg, and `other` cannot glitch the result even when it changes
+  at another time than `sel`.
 * The reset controls clear both receiving registers to zero with active-low
   `mode_i`, asynchronously or synchronously. Otherwise stage2 copies the
   previous stage1. The selector FF has no reset.
@@ -47,9 +50,9 @@ python3 -B "$b/check_labels.py" --save build/guard-logic
 
 Omit `--save` for temporary files. Each saved directory contains the
 standalone RTL and scripts, pin graphs and logs from both readers.
-The checker inspects 364 netlists. It runs `opt` for tied controls and
+The checker inspects 392 netlists. It runs `opt` for tied controls and
 checks the resulting direct chain or constant output. For dynamic controls,
-3,576 SAT queries cover the binary first-stage truth tables and asserted
+4,088 SAT queries cover the binary first-stage truth tables and asserted
 resets. Clock pins, polarities and the second-stage D input are checked
 separately. The checker inspects asynchronous clear pins before `async2sync`
 and holds the reset level fixed during each transition.

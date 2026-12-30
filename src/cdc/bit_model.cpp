@@ -2383,6 +2383,89 @@ struct BitModel::Impl {
                                     budget);
     }
 
+    // Whether a bit can be 1 and whether it can be 0.
+    struct Levels {
+        Bit one, zero;
+    };
+    using LevelMap = std::unordered_map<Bit, Levels>;
+
+    // Every use of a split bit is unknown on its own. Unlike a single 0/1
+    // substitution, this keeps a reconvergent path that can glitch.
+    std::optional<Levels> levelsOf(Bit root, LevelMap& known, const std::unordered_set<Bit>& split, size_t& steps) {
+        auto get = [&](Bit x) {
+            const auto r = known.at(x & ~Bit(1));
+            return x & 1 ? Levels{r.zero, r.one} : r;
+        };
+        std::vector<Bit> stack{root & ~Bit(1)};
+        while (!stack.empty()) {
+            const Bit x = stack.back();
+            if (known.contains(x)) {
+                stack.pop_back();
+                continue;
+            }
+            if (!steps)
+                return std::nullopt;
+            --steps;
+            const auto n = g.node(x);
+            if (n.kind == Kind::Constant || BitGraph::isLeaf(n)) {
+                if (n.kind != Kind::Constant && n.kind != Kind::Input && n.kind != Kind::Register)
+                    return std::nullopt;
+                known[x] = split.contains(x) ? Levels{True, True} : Levels{x, x ^ 1};
+                stack.pop_back();
+                continue;
+            }
+            const auto height = stack.size();
+            for (const Bit need : {n.a, n.b, n.c})
+                if ((need != n.c || n.kind == Kind::Mux) && !known.contains(need & ~Bit(1)))
+                    stack.push_back(need & ~Bit(1));
+            if (stack.size() > height)
+                continue;
+            const auto a = get(n.a), b = get(n.b);
+            if (n.kind == Kind::And) {
+                known[x] = {g.both(a.one, b.one), g.either(a.zero, b.zero)};
+            } else {
+                // a ^ b selects ~b or b.
+                const auto yes = n.kind == Kind::Mux ? b : Levels{b.zero, b.one};
+                const auto no = n.kind == Kind::Mux ? get(n.c) : b;
+                known[x] = {g.either(g.both(a.one, yes.one), g.both(a.zero, no.one)),
+                            g.either(g.both(a.one, yes.zero), g.both(a.zero, no.zero))};
+            }
+        }
+        return get(root);
+    }
+
+    bool unaffectedBy(const Word& bits, Bit leaf, size_t& steps) {
+        std::unordered_set<Bit> source;
+        for (const Bit bit : bits)
+            source.insert(bit & ~Bit(1));
+        const auto& clock = clocking(leaf);
+        if (clock.problem)
+            return false;
+        const Bit data = ungated(leaf);
+        const auto resets = leavesIn(clock.controls);
+        Word events{clock.edge, clock.gate};
+        LevelMap inactive;
+        for (const Bit control : clock.controls) {
+            if (BitGraph::isConstant(control))
+                continue;
+            // A reset or set has its own check. Anything else that the
+            // active level loads arrives as if the control were a clock.
+            LevelMap active{{control & ~Bit(1), control & 1 ? Levels{False, True} : Levels{True, False}}};
+            const auto loaded = levelsOf(data, active, {}, steps);
+            if (loaded && visitLeaves({loaded->one}, [&](Bit x) { return resets.contains(x); }, steps))
+                inactive[control & ~Bit(1)] = control & 1 ? Levels{True, False} : Levels{False, True};
+            else
+                events.push_back(control);
+        }
+        const auto settled = [&](Bit root, LevelMap& known) {
+            const auto r = levelsOf(root, known, source, steps);
+            return r && g.alwaysTrue(g.both(r->one, r->zero) ^ 1);
+        };
+        // A reset that gates the clock is a use of its own.
+        LevelMap free;
+        return std::ranges::all_of(events, [&](Bit event) { return settled(event, free); }) && settled(data, inactive);
+    }
+
     std::unordered_set<Bit> leavesIn(Word todo) {
         std::unordered_set<Bit> leaves;
         visitLeaves(std::move(todo), [&](Bit x) {
@@ -2744,6 +2827,10 @@ Word BitModel::value(const Expression& expr) {
 
 bool BitModel::resolved(const ValueSymbol& symbol, size_t budget) {
     return impl_->resolved(value(symbol), budget);
+}
+
+bool BitModel::unaffectedBy(const Word& bits, Bit leaf, size_t& steps) {
+    return impl_->unaffectedBy(bits, leaf, steps);
 }
 
 Word BitModel::value(const ValueSymbol& symbol) {

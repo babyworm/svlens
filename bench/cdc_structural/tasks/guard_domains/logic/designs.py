@@ -12,7 +12,8 @@ from bench.cdc_structural.tasks.guard_domains.designs import SITES
 from bench.cdc_structural.tasks.guard_domains.designs import Sample as Receiver
 
 KINDS = ("on", "off", "external", "local_inv", "remote_inv", "opposite_inv",
-         "mixed", "mixed_input", "async_reset", "sync_reset", "masked_and", "masked_or", "low_bit")
+         "mixed", "mixed_input", "async_reset", "sync_reset", "masked_and", "masked_or", "low_bit",
+         "absorbed")
 
 
 @dataclass(frozen=True)
@@ -49,12 +50,13 @@ class Sample:
                     "off": "2'b01" if size else "1'b0"}[self.kind]
         elif self.kind.endswith("_inv"):
             expr = "~sel"
-        elif self.kind in ("mixed", "masked_and", "masked_or", "low_bit"):
+        elif self.kind in ("mixed", "masked_and", "masked_or", "low_bit", "absorbed"):
             head = head.replace("dst_clk, src_i", "dst_clk, ctrl_clk, src_i")
             head = head.replace("sel_i, output", "sel_i, other_i, output")
             head += f"    logic {size}other;\n    always_ff @(posedge ctrl_clk) other <= other_i;\n"
             expr = {"mixed": "(sel & other)", "masked_and": "(sel | (other & '0))",
-                    "masked_or": "(sel & (other | '1))", "low_bit": "(sel | (other & 1'b1))"}[self.kind]
+                    "masked_or": "(sel & (other | '1))", "low_bit": "(sel | (other & 1'b1))",
+                    "absorbed": "(sel | (sel & other))"}[self.kind]
         elif self.kind == "mixed_input":
             expr = "(sel & sel_i)"
         if self.via_wire:

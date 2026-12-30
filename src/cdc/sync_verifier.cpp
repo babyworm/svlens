@@ -1333,6 +1333,7 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
     data_to_.clear();
     edge_to_.clear();
     mixtures_.clear();
+    std::unordered_map<const FFNode*, std::vector<const FFEdge*>> guards_to;
     for (auto& edge : edges_) {
         if (edge.source) {
             edges_from_[edge.source].push_back(&edge);
@@ -1340,6 +1341,14 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
                 edge_to_[edge.source].try_emplace(edge.dest->hier_path, &edge);
             if (edge.dest && !edge.control_only)
                 data_to_[edge.dest].push_back(&edge);
+            // A guard wire can hide several FFs. Keep a mapped control
+            // driver for scalar loads even when no unique alias exists.
+            const auto* dest = edge.dest;
+            if (edge.control_only && dest && dest->width == 1 && dest->plain_capture &&
+                !dest->load_condition_reads.empty() && !edge.indexed_read && !edge.indexed_write &&
+                !edge.bit_mapping_partial && std::ranges::any_of(edge.bit_routes, &BitRoute::control) &&
+                !ambiguous_ff_paths_.contains(edge.source->hier_path))
+                guards_to[dest].push_back(&edge);
         }
     }
 
@@ -1447,20 +1456,27 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         // a second launch domain controlling which value is sampled.
         if (stages >= 2 && dest_ff && dest_ff->width == 1 && dest_ff->domain &&
             (dest_ff->plain_capture || selected_gate)) {
-            auto conflicting = [&](const FFEdge* gate) {
-                return gate && gate->source && gate->source->domain && gate->dest == dest_ff &&
-                       !sameCaptureDomain(gate->source->domain, dest_ff->domain) &&
-                       (gate->control_only || std::ranges::any_of(gate->bit_routes, &BitRoute::control));
+            const FFEdge* conflict = nullptr;
+            auto consider = [&](const FFEdge* gate) {
+                if (gate && gate->dest == dest_ff && gate->source && gate->source->domain &&
+                    !sameCaptureDomain(gate->source->domain, dest_ff->domain) &&
+                    (gate->control_only || std::ranges::any_of(gate->bit_routes, &BitRoute::control)) &&
+                    (!conflict || gate->source->hier_path < conflict->source->hier_path) && !selectorAbsent(*gate))
+                    conflict = gate;
             };
-            if (!selected_gate) {
-                for (const auto& path : dest_ff->load_condition_reads) {
-                    selected_gate = controlEdge(path, *dest_ff);
-                    if (conflicting(selected_gate))
-                        break;
-                }
+            if (selected_gate) {
+                consider(selected_gate);
+            } else {
+                if (const auto it = guards_to.find(dest_ff); it != guards_to.end())
+                    for (const auto* gate : it->second)
+                        consider(gate);
+                // Keep direct evidence when a control has no complete bit mapping.
+                if (!conflict)
+                    for (const auto& path : dest_ff->load_condition_reads)
+                        consider(controlEdge(path, *dest_ff));
             }
-            if (conflicting(selected_gate)) {
-                explainSelector(crossing, *selected_gate->source, *dest_ff);
+            if (conflict) {
+                explainSelector(crossing, *conflict->source, *dest_ff);
                 stages = 0;
             }
         }

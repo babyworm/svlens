@@ -69,6 +69,7 @@ from bench.cdc_structural.tasks.bindings.temporaries.check_labels import (
 from bench.cdc_structural.tasks.bounded.check_labels import cases
 from bench.cdc_structural.tasks.constant_guards import check_labels as constants
 from bench.cdc_structural.tasks.guard_domains import designs as guard_domains
+from bench.cdc_structural.tasks.guard_domains.logic import designs as guard_logic
 from bench.cdc_structural.tasks.guarded_capture import designs as guarded
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 from bench.cdc_structural.tasks.stage_order import designs as order
@@ -450,6 +451,139 @@ endmodule"""
                     for clue in ("top.sel", f"{case.selector_edge} {case.selector_clock}", "posedge dst_clk"):
                         self.assertIn(clue, data["rationale"])
 
+    def test_guard_logic_checks_the_clock_of_each_computed_control(self):
+        for case in guard_logic.cases():
+            if case.site not in ("inline_if", "inline_case") or case.kind in ("on", "off", "external"):
+                continue
+            with self.subTest(name=case.name):
+                rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+                data, = (r for r in rows if r["source"] == "top.src")
+                foreign = {"remote_inv": "sel", "opposite_inv": "sel",
+                           "mixed": "other", "low_bit": "other"}.get(case.kind)
+                if not foreign:
+                    self.assertEqual((data["category"], data["sync_type"]), ("INFO", "two_ff"))
+                    self.assertNotIn("capture_selector", data)
+                    continue
+                signal = "top." + foreign
+                gate, = (r for r in rows if r["source"] == signal)
+                opposite = case.kind == "opposite_inv"
+                self.assertEqual(gate["category"], "CAUTION" if opposite else "VIOLATION")
+                route, = observe(net)[(signal, "top.stage1")]
+                self.assertEqual((route["role"], route["complete"]), ("control", True))
+                self.assertEqual((data["category"], data["sync_type"]), ("VIOLATION", "none"))
+                selector = data["capture_selector"]
+                self.assertEqual(selector["signal"], signal)
+                self.assertEqual(selector["reason"], "edge" if opposite else "domain")
+                self.assertIn(f"{foreign} <= {foreign}_i;", case.rtl.splitlines()[selector["driver_line"] - 1])
+
+    def test_guard_logic_distinguishes_rtl_masks_from_an_sgdc_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "mode.sgdc")
+            path.write_text("current_design top\nclock -name src_clk -domain A -period 11\n"
+                            "clock -name dst_clk -domain B -period 10\nclock -name ctrl_clk -domain C -period 9\n"
+                            "set_case_analysis -name test_i -value 0\n")
+            for site, mode in product(("inline_if", "inline_case"), (False, True)):
+                with self.subTest(site=site, mode=mode):
+                    rtl = guard_logic.Sample(site, "masked_and", True).rtl.replace("src_i,", "src_i, test_i,")
+                    if mode:
+                        rtl = rtl.replace("other & '0", "other & {2{test_i}}" if site == "inline_case"
+                                          else "other & test_i")
+                    rows, _ = analyze(BIN, rtl, ("--sgdc", str(path), "--network-json"), graph=True)
+                    data, = (r for r in rows if r["source"] == "top.src")
+                    control, = (r for r in rows if r["source"] == "top.other")
+                    self.assertEqual(control["hold_check"]["path_exclusion"], "control_simplified")
+                    if mode:
+                        self.assertNotEqual(data["sync_type"], "two_ff")
+                        self.assertIn("top.test_i", " ".join(data["hold_check"]["assumptions"]))
+                    else:
+                        self.assertEqual((data["category"], data["sync_type"]), ("INFO", "two_ff"))
+                        self.assertNotIn("capture_selector", data)
+
+    def test_a_redundant_guard_can_still_gate_the_clock_of_the_receiver(self):
+        base = guard_logic.Sample("inline_if", "masked_and", True).rtl
+        guard = "tap = (sel | (other & '0))"
+        self.assertIn(guard, base)
+        absorbed = base.replace(guard, "tap = (sel | (sel & other))")
+        split = base.replace(guard, "tap = ((sel & other) | (sel & ~other))")
+
+        def clocked(clock):
+            head, tail = absorbed.rsplit("always_ff @(posedge dst_clk)", 1)
+            return f"{head}wire gclk = {clock};\n    always_ff @(posedge gclk){tail}"
+
+        def reset(by):
+            head, tail = absorbed.rsplit("always_ff @(posedge dst_clk) begin", 1)
+            body, end = tail.split("    end\n    assign q", 1)
+            return (f"{head}always_ff @(posedge dst_clk or negedge {by}) if (!{by}) begin stage1 <= 0; stage2 <= 0; end"
+                    f" else begin{body}    end\n    assign q{end}")
+
+        # Both legs of `split` carry other, so it can glitch. A reset from
+        # other keeps its own finding and does not select the data.
+        for name, rtl, conflict in (("absorbed", absorbed, False), ("split", split, True),
+                                    ("and", clocked("dst_clk & other"), True),
+                                    ("mux", clocked("other ? dst_clk : ~dst_clk"), True),
+                                    ("buffer", clocked("dst_clk"), False), ("reset", reset("other"), False)):
+            with self.subTest(name=name):
+                rows = analyze(BIN, rtl, ())
+                data, = (r for r in rows if r["source"] == "top.src")
+                self.assertEqual((data["category"], data["sync_type"]),
+                                 ("VIOLATION", "none") if conflict else ("INFO", "two_ff"))
+                self.assertEqual(data.get("capture_selector", {}).get("signal"), "top.other" if conflict else None)
+                if name in ("split", "reset"):
+                    self.assertTrue(any(r["source"] == "top.other" and r["category"] == "VIOLATION" for r in rows))
+
+    def test_an_asynchronous_load_is_not_a_reset(self):
+        for name, body, conflict in (
+                ("load", "if (other) stage1 <= src; else if (sel) stage1 <= src; else stage1 <= 0;", True),
+                ("same", "if (other) stage1 <= src; else stage1 <= src;", True),
+                ("clear", "if (other) stage1 <= 0; else if (sel) stage1 <= src; else stage1 <= 0;", False),
+                ("set", "if (other) stage1 <= 1; else if (sel) stage1 <= src; else stage1 <= 0;", False)):
+            with self.subTest(name=name):
+                rtl = f"""module top(input logic src_clk, dst_clk, ctrl_clk, src_i, sel_i, other_i, output logic q);
+                    logic src, sel, other, stage1;
+                    always_ff @(posedge src_clk) src <= src_i;
+                    always_ff @(posedge dst_clk) sel <= sel_i;
+                    always_ff @(posedge ctrl_clk) other <= other_i;
+                    always_ff @(posedge dst_clk or posedge other) {body}
+                    always_ff @(posedge dst_clk) q <= stage1;
+                endmodule"""
+                data, = (r for r in analyze(BIN, rtl, ()) if r["source"] == "top.src")
+                self.assertEqual(data["sync_type"], "none" if conflict else "two_ff")
+                self.assertEqual(data.get("capture_selector", {}).get("signal"), "top.other" if conflict else None)
+
+    def test_a_masked_bit_does_not_stand_for_the_other_bits_of_its_word(self):
+        base = guard_logic.Sample("inline_if", "masked_and", True).rtl
+        old = "    logic other;\n    always_ff @(posedge ctrl_clk) other <= other_i;\n"
+        self.assertIn(old, base)
+        for live, guard, selector in (("dst_clk", "sel | other[1] | (other[0] & '0)", None),
+                                      ("ctrl_clk", "(sel & other[1]) | (other[0] & '0)", "top.other[1]")):
+            with self.subTest(live=live):
+                rtl = base.replace(old, "    logic [1:0] other;\n"
+                                   "    always_ff @(posedge ctrl_clk) other[0] <= other_i;\n"
+                                   f"    always_ff @(posedge {live}) other[1] <= other_i;\n")
+                rtl = rtl.replace("(sel | (other & '0))", guard)
+                data, = (r for r in analyze(BIN, rtl, ()) if r["source"] == "top.src")
+                self.assertEqual(data["sync_type"], "none" if selector else "two_ff")
+                self.assertEqual(data.get("capture_selector", {}).get("signal"), selector)
+
+    def test_masked_guards_do_not_depend_on_the_number_of_receivers(self):
+        rtl = """module top(input logic src_clk, dst_clk, ctrl_clk, src_i, sel_i, other_i, output logic [599:0] q);
+            logic src, sel; wire zero = 1'b0; wire [63:0] m;
+            always_ff @(posedge src_clk) src <= src_i;
+            always_ff @(posedge dst_clk) sel <= sel_i;
+            for (genvar j = 0; j < 64; j++) begin : c
+                logic o; always_ff @(posedge ctrl_clk) o <= other_i; assign m[j] = o & zero;
+            end
+            wire tap = sel | (|m);
+            for (genvar i = 0; i < 600; i++) begin : r
+                logic a, b;
+                always_ff @(posedge dst_clk) begin b <= a; if (tap) a <= src; else a <= 0; end
+                assign q[i] = b;
+            end
+        endmodule"""
+        rows = [r for r in analyze(BIN, rtl, ()) if r["source"] == "top.src"]
+        self.assertEqual(len(rows), 600)
+        self.assertEqual({(r["sync_type"], "capture_selector" in r) for r in rows}, {("two_ff", False)})
+
     def test_guard_domain_does_not_accept_a_modified_or_ambiguous_wire(self):
         for site in ("mux", "task_if"):
             rtl = guard_domains.Sample(site, "dst_pos", True).rtl
@@ -468,10 +602,13 @@ endmodule"""
                 path.write_text("current_design top\nclock -name src_clk -domain A -period 11\n"
                                 "clock -name dst_clk -domain B -period 10 -edge {0 5}\n"
                                 f"clock -name ctrl_clk -domain {ctrl}\n")
-                for site, via_wire in product(guard_domains.SITES, (False, True)):
-                    with self.subTest(site=site, ctrl=ctrl, via_wire=via_wire):
-                        rtl = guard_domains.Sample(site, "ctrl_pos", via_wire).rtl
-                        rows, _ = analyze(BIN, rtl, ("--sgdc", str(path), "--network-json"), graph=True)
+                plain = (guard_domains.Sample(site, "ctrl_pos", wire)
+                         for site, wire in product(guard_domains.SITES, (False, True)))
+                inverted = (guard_logic.Sample(site, "remote_inv", wire)
+                            for site, wire in product(("inline_if", "inline_case"), (False, True)))
+                for case in chain(plain, inverted):
+                    with self.subTest(name=case.name, ctrl=ctrl):
+                        rows, _ = analyze(BIN, case.rtl, ("--sgdc", str(path), "--network-json"), graph=True)
                         data, = (row for row in rows if row["source"] == "top.src")
                         expected = ("VIOLATION", "none") if mismatch else ("INFO", "two_ff")
                         self.assertEqual((data["category"], data["sync_type"]), expected)

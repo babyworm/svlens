@@ -36,6 +36,7 @@ from tasks.bindings.effects.check_labels import order_probes
 from tasks.bindings.flow.check_flow import dynamic_loop_cases
 from tasks.bounded.check_labels import cases as bounded_tasks
 from tasks.guard_domains.designs import Sample as GuardedCapture
+from tasks.guard_domains.logic.designs import Sample as ComputedGuard
 from tasks.stage_order.designs import Sample as OrderedStages
 
 
@@ -816,6 +817,19 @@ clock -name aclk -domain D -period 10
         self.assertEqual(self.path_bits("Lane mapping"), ("launch_q[13:10]", "capture_q[1:4]"))
         expect(self.scene.locator('[data-node$=".launch_q"]')).to_contain_text("4 of 8 bits")
         expect(self.scene.locator('[data-node$=".capture_q"]')).to_contain_text("4 of 6 bits")
+
+    def test_capture_selector_follows_the_foreign_input_of_a_mixed_guard(self):
+        case = ComputedGuard("inline_case", "mixed", True)
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=case.rtl)
+        data, = (r for r in report["crossings"] if r["source"] == "top.src")
+        self.assertEqual(data["category"], "VIOLATION")
+        self.finding(data["id"], data["id"])
+        expect(self.inspector).to_contain_text("posedge ctrl_clk")
+        self.inspector.get_by_role("button", name="Inspect selector · other → stage1").click()
+        expect(self.page.locator("#nx-current")).to_have_text("top.other → top.stage1")
+        expect(self.page.locator('#nx-path [data-hop-name="top.tap"]')).to_be_visible()
+        self.page.locator("#nx-back").click()
+        expect(self.page.locator("#nx-current")).to_contain_text(data["id"])
 
     def test_capture_selector_navigates_to_the_control_link_and_back(self):
         for case in (GuardedCapture("task_if", "ctrl_pos", True), GuardedCapture("inline_if", "dst_neg")):

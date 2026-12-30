@@ -171,6 +171,9 @@ public:
 
     /// Whether the full word resolves to inputs, constants and registers within the node budget.
     bool resolved(const slang::ast::ValueSymbol& symbol, size_t budget);
+    /// Whether no use of these register bits can reach the clock, gate or D input of a register bit, even if the uses
+    /// settle separately. Asynchronous controls count as inactive. False when the logic is not fully known.
+    bool unaffectedBy(const Word& bits, Bit leaf, size_t& steps);
 
     /// Resolve an expression through its RTL drivers. Unsupported expressions give no result.
     Word value(const slang::ast::Expression& expr);

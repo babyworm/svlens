@@ -343,6 +343,45 @@ class RouteEvidence(unittest.TestCase):
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
 
+    def test_deep_ram_split_column_join_matches_the_written_lane(self):
+        for depth, bit, capture, rtl in ram_reads.split_joins():
+            with self.subTest(depth=depth, bit=bit, registered=capture):
+                rows, _ = self.run_case(rtl)
+                sources = [r["source"] for r in rows if r["rule"] == "Ac_cdc03"]
+                self.assertCountEqual(sources, ["top.s1", "top.s2"] if bit == 3 else [])
+
+    def test_deep_ram_split_writers_have_distinct_clocks_and_columns(self):
+        low, high = "top.mem[3:0]", "top.mem[7:4]"
+        for depth, lo, fixed, alias, first, rtl in ram_reads.split_cases():
+            with self.subTest(depth=depth, column=lo, fixed=fixed, alias=alias, high_first=first):
+                rows, net = self.run_case(rtl, *(("--extended-checks",) if first else ()))
+                expected = [("top.r", low), ("top.r", high)]
+                if lo < 4:
+                    expected.append((low, "top.q"))
+                self.assertCountEqual([(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"], expected)
+                actual = {}
+                for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    self.assertFalse(flags & 64)
+                    edge = net["nodes"][a]["name"], net["nodes"][b]["name"]
+                    actual[edge] = set(self.mapping_pins(net["bit_maps"][ref]))
+                want = {}
+                # Explicitly split small writers use local Q offsets. A repeated
+                # range in a deep memory retains its declared array coordinates.
+                for start, writer in ((0, low), (4, high)):
+                    def offset(row, i, base=start, packed=depth <= 256):
+                        return row * 4 + i - base if packed else row * 8 + i
+
+                    columns = range(start, start + 4)
+                    want["top.r", writer] = {(i, offset(row, i), "data") for row in range(depth) for i in columns}
+                    read_rows = [depth - 1 - depth // 2] if fixed else range(depth)
+                    pairs = {(offset(row, i), i - lo, "data") for row in read_rows
+                             for i in columns if lo <= i < lo + 4}
+                    if pairs:
+                        want[writer, "top.q"] = pairs
+                self.assertEqual(set(want), set(actual))
+                for key, pins in want.items():
+                    self.assertEqual((len(pins - actual[key]), len(actual[key] - pins)), (0, 0), key)
+
     def test_deep_ram_independent_read_and_write_addresses(self):
         rows, net = self.run_case(ram_reads.copy())
         self.assertEqual([(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"],

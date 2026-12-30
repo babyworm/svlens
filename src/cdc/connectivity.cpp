@@ -1892,7 +1892,7 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
             via.positional &= signal->exact;
             // A full selected word still maps column j to output j. Merging
             // the candidate rows here would connect every column to every D.
-            if (!via.splitRows && (!via.positional || signal->stride <= 1)) {
+            if (!via.splitRows && signal->count <= kMaxIndexedRows && (!via.positional || signal->stride <= 1)) {
                 const auto rows = signal->count;
                 signal->mergeWholeRows();
                 via.positional &= signal->count == rows; // every row goes to the same bits
@@ -3131,6 +3131,7 @@ struct ExtendedWalk {
     DriverInventory drivers;
     std::unordered_map<const slang::ast::ValueSymbol*, Boundary> ports;
     std::unordered_map<const slang::ast::ValueSymbol*, int> storage_depths;
+    std::unordered_map<const FFNode*, std::vector<BitRange>> written_columns;
 };
 
 thread_local ExtendedWalk* g_extended = nullptr;
@@ -3792,11 +3793,39 @@ private:
     }
 
     void addFlop(Feed& feed, FFNode* ff, BitRange bits, int64_t base, bool wordRead) {
-        if (tracing()) {
-            feed.origins.push_back(Origin{ff, nullptr, shifted(bits, -base), bits});
-            feed.origins.back().word_read = wordRead;
-        } else if (std::find(feed.flops.begin(), feed.flops.end(), ff) == feed.flops.end())
-            feed.flops.push_back(ff);
+        if (!tracing()) {
+            if (std::find(feed.flops.begin(), feed.flops.end(), ff) == feed.flops.end())
+                feed.flops.push_back(ff);
+            return;
+        }
+        auto add = [&](BitRange part, bool inactive = false) {
+            if (part.empty())
+                return;
+            auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, shifted(part, -base), part});
+            origin.word_read = wordRead;
+            origin.inactive = inactive;
+        };
+        // A slice read may arrive through a wider alias. Retain the missing
+        // columns as inactive so projecting that alias can drop a dead CDC.
+        if (ff->storage_depth > kMaxIndexedRows && !base && !bits.empty()) {
+            const auto it = g_extended->written_columns.find(ff);
+            const auto stride = ff->bitSpan() / ff->storage_depth;
+            if (it != g_extended->written_columns.end() && bits.lo / stride == (bits.hi - 1) / stride) {
+                const auto row = bits.lo / stride * stride;
+                auto cursor = bits.lo;
+                for (const auto& columns : it->second) {
+                    const auto hit = intersect(bits, shifted(columns, row));
+                    if (hit.empty())
+                        continue;
+                    add({cursor, hit.lo}, true);
+                    add(hit);
+                    cursor = hit.hi;
+                }
+                add({cursor, bits.hi}, true);
+                return;
+            }
+        }
+        add(bits);
     }
 
     // The flop `signal` is, or the signals feeding it.
@@ -5283,6 +5312,24 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
         auto [it, _] = context.storage_depths.try_emplace(&canonicalSignal(*ff->variable), int(depth));
         if (!ff->parts.empty() || ff->bitSpan() <= 0 || uint64_t(ff->bitSpan()) != type.getSelectableWidth())
             it->second = 0;
+    }
+    for (const auto& ff : ff_nodes_) {
+        if (ff->storage_depth <= kMaxIndexedRows || ff->storage_depth != uniformReadDepth(ff->variable))
+            continue;
+        const int stride = ff->bitSpan() / ff->storage_depth;
+        std::vector<BitRange> columns;
+        for (const auto* target : ff->targets) {
+            const auto write = signalBits(*target, false, nullptr, ff->storage_depth);
+            if (!write || !write->exact || write->stride != stride || write->count != ff->storage_depth ||
+                write->bits.lo < 0 || write->bits.hi > stride || write->bits.empty() ||
+                (write->bits.lo == 0 && write->bits.hi == stride)) {
+                columns.clear();
+                break;
+            }
+            columns.push_back(write->bits);
+        }
+        if (!columns.empty())
+            context.written_columns.emplace(ff.get(), merged(std::move(columns)));
     }
     findFFtoFFEdges(drivers, boundaries ? boundaries : &unused, &outputs);
     if (ports && drivers.size() != ff_nodes_.size()) {

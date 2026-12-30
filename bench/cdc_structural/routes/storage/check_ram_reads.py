@@ -44,6 +44,60 @@ endmodule
 """
 
 
+def split(depth, lo, *, fixed=False, alias=False, high_first=False):
+    address = (depth - 1).bit_length()
+    read = str(depth // 2) if fixed else "idx"
+    value = "word" if alias else f"mem[{read}]"
+    wire = f"wire [7:0] word = mem[{read}];" if alias else ""
+    writes = ["always @(posedge a) mem[wa][3:0] <= r[3:0];",
+              "always @(posedge b) mem[wb][7:4] <= r[7:4];"]
+    if high_first:
+        writes.reverse()
+    return f"""module top(input logic a, b, c, input logic [{address - 1}:0] idx, wa, wb,
+           input logic [7:0] data, output logic [3:0] q);
+    logic [7:0] mem [0:{depth - 1}], r;
+    always_ff @(posedge c) r <= data;
+    {writes[0]}
+    {writes[1]}
+    {wire}
+    always_ff @(posedge b) q <= {value}[{lo + 3}:{lo}];
+endmodule
+"""
+
+
+def split_cases():
+    for depth in (256, 257, 512):
+        for lo in (0, 2, 4):
+            for fixed in (False, True):
+                for alias in (False, True):
+                    for high_first in (False, True):
+                        rtl = split(depth, lo, fixed=fixed, alias=alias, high_first=high_first)
+                        yield depth, lo, fixed, alias, high_first, rtl
+
+
+def split_joins():
+    for depth in (256, 257, 512):
+        for capture in (False, True):
+            for bit in (2, 3):
+                hop = "logic [3:0] word; always_ff @(posedge b) word <= mem[idx];" if capture else ""
+                name = "word" if capture else "mem[idx]"
+                yield depth, bit, capture, f"""module top(input logic a, b, d, e,
+           input logic [{(depth - 1).bit_length() - 1}:0] wa, idx, output logic y);
+    logic s1, s2, a1, a2, b1, b2;
+    logic [3:0] mem [0:{depth - 1}];
+    always_ff @(posedge a) begin s1 <= d; s2 <= e; end
+    always_ff @(posedge b) begin
+        a1 <= s1; a2 <= a1;
+        b1 <= s2; b2 <= b1;
+        mem[wa][3:2] <= {{a2, 1'b0}};
+        mem[wa][1:0] <= 2'b00;
+    end
+    {hop}
+    always_ff @(posedge b) y <= {name}[{bit}] ^ b2;
+endmodule
+"""
+
+
 def netlist(text):
     with TemporaryDirectory() as tmp:
         Path(tmp, "top.sv").write_text(text)
@@ -85,6 +139,57 @@ def check_dual():
         assert rd["DATA"] == ff["D"] and ff["Q"] == n["q" + port]
 
 
+def check_split(depth, lo, fixed, text):
+    m = netlist(text)
+    assert m["memories"]["mem"]["size"] == depth
+    n = wires(m)
+    src, = [c for c in pins(m, "$dff") if c["Q"] == n["r"]]
+    dest, = [c for c in pins(m, "$dff") if c["Q"] == n["q"]]
+    assert src["D"] == n["data"] and src["CLK"] == n["c"] and dest["CLK"] == n["b"]
+    rd, = pins(m, "$memrd_v2")
+    if fixed:
+        assert int("".join(reversed(rd["ADDR"])), 2) == depth // 2
+    else:
+        assert rd["ADDR"] == n["idx"]
+    assert rd["DATA"][lo:lo + 4] == dest["D"]
+    for start, clock in ((0, "a"), (4, "b")):
+        wr, = [c for c in pins(m, "$memwr_v2") if c["CLK"] == n[clock]]
+        active = [i for i, bit in enumerate(wr["EN"]) if bit == "1"]
+        assert set(wr["EN"]) == {"0", "1"} and active == list(range(start, start + 4))
+        assert wr["ADDR"] == n["w" + clock] and all(wr["DATA"][i] == src["Q"][i] for i in active)
+        cross = wr["CLK"] != dest["CLK"] and any(rd["DATA"][i] in dest["D"] for i in active)
+        assert cross == (start == 0 and lo < 4)
+
+
+def check_join(depth, bit, capture, text):
+    m = netlist(text)
+    n = wires(m)
+    assert m["memories"]["mem"]["size"] == depth
+    ff = {tuple(c["Q"]): c for c in pins(m, "$dff")}
+    for driver, receiver, clock in (("d", "s1", "a"), ("e", "s2", "a"), ("s1", "a1", "b"),
+                                    ("a1", "a2", "b"), ("s2", "b1", "b"), ("b1", "b2", "b")):
+        reg = ff[tuple(n[receiver])]
+        assert reg["D"] == n[driver] and reg["CLK"] == n[clock]
+    data = {}
+    for wr in pins(m, "$memwr_v2"):
+        assert wr["ADDR"] == n["wa"] and wr["CLK"] == n["b"]
+        for i, enabled in enumerate(wr["EN"]):
+            if enabled == "1":
+                assert i not in data
+                data[i] = wr["DATA"][i]
+    assert data == {0: "0", 1: "0", 2: "0", 3: n["a2"][0]}
+    rd, = pins(m, "$memrd_v2")
+    assert rd["ADDR"] == n["idx"]
+    if capture:
+        stage = ff[tuple(n["word"])]
+        assert stage["D"] == rd["DATA"] and stage["CLK"] == n["b"]
+    word = n["word"] if capture else rd["DATA"]
+    xor, = pins(m, "$xor")
+    assert xor["Y"] == ff[tuple(n["y"])]["D"] and xor["B"] == n["b2"]
+    assert xor["A"] == [word[bit]]
+    assert (data[word.index(xor["A"][0])] == n["a2"][0]) == (bit == 3)
+
+
 def check_reset():
     m = netlist(reset())
     n = wires(m)
@@ -111,4 +216,10 @@ if __name__ == "__main__":
     check_copy()
     check_dual()
     check_reset()
+    for size, column, constant, _, _, design in split_cases():
+        check_split(size, column, constant, design)
+    for size, column, stage_ff, design in split_joins():
+        check_join(size, column, stage_ff, design)
+    print("Checked 12 split writer joins with and without a registered read")
+    print("Checked 72 split writes with fixed or dynamic reads")
     print("Checked two independent addresses, both dual-port receivers and 257 reset rows")

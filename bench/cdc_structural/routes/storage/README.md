@@ -133,3 +133,16 @@ Each port can read previous writes from either clock. The test excludes
 any guarantee about concurrent writes to the same address. In the
 reset case, all 257 four-bit registers clear asynchronously and only
 bits 2 and 1 feed the two-bit receiver.
+
+The split-writer cohort has 72 circuits. The two write enables cover
+disjoint nibbles on different clocks. The capture clock matches the
+upper writer. A four-bit read of bits 7 through 4 must have no
+asynchronous RAM input. Reading 5 through 2 or 3 through 0 must expose
+the lower writer. Both declaration orders, direct and aliased reads,
+fixed and dynamic addresses, and depths 256, 257 and 512 are included.
+The read and write labels come from Yosys memory masks and FF pins.
+
+Twelve additional circuits write synchronized data to bit 3 and a
+constant to bit 2. Reading bit 3 into the XOR with a second synchronizer
+must report a join. Reading bit 2 must leave the two paths separate.
+The second read variant inserts a register before the XOR.

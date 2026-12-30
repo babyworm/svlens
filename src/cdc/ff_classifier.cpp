@@ -3924,6 +3924,18 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         }
                     }
 
+                    // A writer such as mem[addr][3:0] can retain the full
+                    // array coordinates without naming the array as a whole.
+                    if (!ff->storage_bits && ff->parts.empty() && ff->variable && ff->width > 0) {
+                        const auto& type = ff->variable->getType();
+                        if (type.isUnpackedArray() && type.hasFixedRange() &&
+                            type.getArrayElementType()->isIntegral() &&
+                            type.getSelectableWidth() == uint64_t(ff->width)) {
+                            ff->storage_bits = ff->width;
+                            ff->storage_depth = static_cast<int>(type.getFixedRange().width());
+                        }
+                    }
+
                     // Populate fanin_signals from all assignments to this variable
                     for (const auto* ai : var_infos) {
                         for (auto& rhs : ai->rhs_signals) {

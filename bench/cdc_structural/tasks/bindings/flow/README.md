@@ -41,3 +41,17 @@ and the RTL replay cover these designs too. The separate
 `tasks/bindings/loop` score keeps two expected asynchronous alerts, four
 negative controls and six graph labels, even when the tool reports an
 unresolved write.
+
+## Two-state selectors and results
+
+The 12 `two_state_cases()` score 12 asynchronous transfers, 24 alert
+negatives and 36 graph pairs. A one-bit `bit` selector always takes one
+of the two binary case labels, so a previous result containing `u`
+cannot reach the output. With a four-state selector and a fresh `bit`
+result, X or Z skips both writes and the result is initially zero.
+
+For these last cases the script checks the default during elaboration
+in both Slang and Icarus, then reports any runtime X on an unmatched
+selector as `runtime_default_differences`. We observed this difference
+in Icarus 12. The binary captures and D-pin checks remain mandatory.
+Run with the `slang` command on PATH in addition to the Yosys plugin.

@@ -23,7 +23,10 @@ from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
 from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
 from bench.cdc_structural.tasks.bindings.flow.check_flow import cases as flow
-from bench.cdc_structural.tasks.bindings.flow.check_flow import loop_cases
+from bench.cdc_structural.tasks.bindings.flow.check_flow import (
+    loop_cases,
+    two_state_cases,
+)
 from bench.cdc_structural.tasks.bindings.predecessors import (
     check_labels as predecessors,
 )
@@ -59,6 +62,16 @@ class BoundedTasks(unittest.TestCase):
         for case in flow():
             expected = {("top." + src, "top.q"): role for src, role in case.roles.items() if role != "absent"}
             self.check_routes(case, expected, case.local)
+
+    def test_two_state_case_drops_dead_input_and_has_a_zero_initial_result(self):
+        for case in two_state_cases():
+            self.check_routes(case, {("top.p", "top.q"): "data", ("top.t", "top.q"): "control"}, case.local)
+
+    def test_four_state_case_can_preserve_a_prior_value_on_an_unknown_selector(self):
+        case = next(two_state_cases())
+        rtl = case.rtl.replace("bit k;", "logic k;")
+        _, net = analyze(BIN, rtl, ("--network-json",), graph=True)
+        self.assertEqual(observe(net)["top.u", "top.q"][0]["role"], "data")
 
     def test_final_return_only_follows_a_branch_that_exits(self):
         base = next(c for c in flow() if c.name == "early_inner_src")

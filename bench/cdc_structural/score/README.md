@@ -181,7 +181,8 @@ python3 -B "$d/tasks/bindings/references/check_labels.py" --sat
   argument. The graph has 128 active and 64 absent pairs. The two
   additional loop variants add six labels to each view. A missing
   positive pair still counts as a miss when `Setup_task` identifies
-  the unresolved write.
+  the unresolved write. The two-state selector and result contrasts
+  add 12 alert positives, 24 negatives and 36 graph labels.
 * [Ordered function effects](../tasks/bindings/effects/README.md) add
   34 active and 30 absent pairs across 16 circuits. Score only the two
   launch FFs against the two receivers. Seven contrasts and two calls

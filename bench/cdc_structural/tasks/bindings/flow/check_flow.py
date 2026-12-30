@@ -70,6 +70,32 @@ endmodule
                 yield Sample(f"{name}_{site}_{domain}", rtl, domain == "dst", name)
 
 
+def two_state_cases():
+    for case in cases():
+        if case.style != "binary":
+            continue
+        task = "_task_" in case.name
+        name = "v" if task else "choose"
+        selector = case.rtl.replace("case (l)", f"bit k; k = l; {name} = z; case (k)")
+        yield Sample(
+            case.name.replace("binary", "bit_select"),
+            selector,
+            case.local,
+            "bit_select",
+        )
+        if task:
+            result = case.rtl.replace("logic v;", "bit v;")
+        else:
+            result = (
+                case.rtl.replace("case (l)", "bit v; case (l)")
+                .replace(": choose =", ": v =")
+                .replace("endcase", "endcase choose = v;")
+            )
+        yield Sample(
+            case.name.replace("binary", "bit_result"), result, case.local, "bit_result"
+        )
+
+
 def loop_cases():
     # The first iteration reads u, but only the second reaches q.
     for case in cases():
@@ -96,10 +122,21 @@ def run(cwd, *args):
 
 def capture(case, cwd, netlist=False):
     source = "net.sv" if netlist else "top.sv"
-    lines = [
-        "module tb; logic a, b, x, y, z; wire q, u; top dut(a,b,x,y,z,q,u);",
-        "initial begin a=0; b=0;",
-    ]
+    lines = ["module tb; logic a, b, x, y, z; wire q, u; top dut(a,b,x,y,z,q,u);"]
+    if case.style == "bit_result":
+        lines.append("""
+    function automatic logic unmatched(input logic selector);
+        bit result;
+        case (selector)
+            1'b0: result = 1;
+            1'b1: result = 1;
+        endcase
+        unmatched = result;
+    endfunction
+    if (unmatched(1'bx) !== 0 || unmatched(1'bz) !== 0)
+        UnexpectedBitDefault fail();
+""")
+    lines.append("initial begin a=0; b=0;")
     for p, t, u in product("01xz", repeat=3):
         lines.append(
             f"x=1'b{p}; y=1'b{t}; z=1'b{u}; #1 a=1; #1 a=0; #1 b=1; #1 b=0; #1 b=1; #1 b=0;"
@@ -107,6 +144,8 @@ def capture(case, cwd, netlist=False):
         lines.append(f'$display("{p}{t}{u} %b %b", q,u);')
     lines.append("end endmodule")
     (cwd / "tb.sv").write_text("\n".join(lines))
+    if case.style == "bit_result" and not netlist:
+        run(cwd, "slang", "--top", "tb", source, "tb.sv")
     run(cwd, "iverilog", "-g2012", "-s", "tb", "-o", "sim", source, "tb.sv")
     rows = {}
     for line in run(cwd, "vvp", "sim").splitlines():
@@ -118,7 +157,16 @@ def capture(case, cwd, netlist=False):
         expected = p if t == "1" else inv
         if t in "xz" and case.style in ("binary", "ternary"):
             expected = "x"
-        if q != expected and (not netlist or set(inputs) <= set("01")):
+        if case.style == "bit_result" and (t in "xz" or p in "xz"):
+            expected = "0"
+        # Some Icarus runtimes return X even though their constant
+        # evaluator and Slang both initialize the automatic bit to 0.
+        runtime_x = case.style == "bit_result" and t in "xz" and q == "x"
+        if (
+            q != expected
+            and not runtime_x
+            and (not netlist or set(inputs) <= set("01"))
+        ):
             raise ValueError(f"{case.name} {source}: saw {line}, expected q={expected}")
         rows[inputs] = q
     if len(rows) != 64:
@@ -219,7 +267,7 @@ def main():
     if args.save:
         args.save.mkdir(parents=True, exist_ok=True)
     verified = Counter()
-    for case in chain(cases(), loop_cases()):
+    for case in chain(cases(), loop_cases(), two_state_cases()):
         with TemporaryDirectory() as tmp:
             cwd = Path(tmp)
             (cwd / "top.sv").write_text(case.rtl)
@@ -230,6 +278,10 @@ def main():
             net = capture(case, cwd, netlist=True)
             verified["circuits"] += 1
             verified["rtl"] += len(observed)
+            if case.style == "bit_result":
+                verified["runtime_default_differences"] += sum(
+                    k[1] in "xz" and v == "x" for k, v in observed.items()
+                )
             verified["binary_net"] += 8
             verified["xz_differences"] += sum(observed[k] != net[k] for k in observed)
             if args.native and case.style not in ("returns", "early", "case_return"):

@@ -106,11 +106,12 @@ def cases():
         case.notice = task, kind, None
         yield case
 
-    for sample in chain(check_flow.cases(), check_flow.loop_cases()):
-        graph = [(src, "q", role) for src, role in sample.roles.items()]
-        alerts = [(s, d, "absent" if sample.local or r == "absent" else "raw") for s, d, r in graph]
-        family = "loop" if sample.name.startswith("loop_") else "control_flow"
-        yield Case("tasks/bindings/" + family, sample.name, sample.rtl, alerts, graph)
+    for family, samples in (("control_flow", check_flow.cases()), ("loop", check_flow.loop_cases()),
+                            ("two_state", check_flow.two_state_cases())):
+        for sample in samples:
+            graph = [(src, "q", role) for src, role in sample.roles.items()]
+            alerts = [(s, d, "absent" if sample.local or r == "absent" else "raw") for s, d, r in graph]
+            yield Case("tasks/bindings/" + family, sample.name, sample.rtl, alerts, graph)
 
     for call in chain(
         bindings(), binding_boundaries(), binding_branches(), binding_actuals(), binding_effects(), predecessors(),

@@ -126,8 +126,14 @@ add 336 pairs before and after a selector changes.
 [Fixed selector bits](../tasks/bindings/branch_effects/constant_index.md)
 add 240 pairs where the reachable lanes depend on the last write. A caller
 may sample the previous or updated value depending on the index and
-statement order. Count active pairs in pressure cases as misses when
-only a coverage notice is available.
+statement order. [Shared selector writes](../tasks/bindings/branch_effects/shared_updates/README.md)
+add 360 pairs, including a return to the same selector. [Opposite
+branches](../tasks/bindings/branch_effects/correlated/README.md) add
+228 pairs judged against the sampled RTL value. A warning caused by
+unequal arrivals counts as an extra alert against that reference.
+The [split arrival experiment](../tasks/bindings/branch_effects/correlated/arrivals/README.md)
+scores pulse evidence separately. Count active pairs in pressure cases
+as misses when only a coverage notice is available.
 
 * `alerts` follows the same policy as `datasets`. `observed` is a row
   histogram by rule, category and severity. Duplicate rows still score

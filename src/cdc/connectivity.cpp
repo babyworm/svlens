@@ -2377,14 +2377,48 @@ struct BlockValue {
 };
 struct LocalValue {
     std::vector<std::pair<SignalBits, Projection>> routes;
+    svlens::IndexMask known;
 
     // More than one statement can have stored it.
     void setLogic() {
+        known = {};
         for (auto& [_, via] : routes)
             via.logic = true;
     }
 };
 using LocalValues = std::unordered_map<const slang::ast::ValueSymbol*, LocalValue>;
+
+// A blocking store can use the address captured by a previous one.
+// Only a direct local copy is a substitute for a named selector.
+svlens::IndexMask snapshotBits(const slang::ast::Expression& expr, const LocalValues& locals) {
+    if (const auto* name = expr.as_if<slang::ast::NamedValueExpression>()) {
+        if (const auto it = locals.find(&name->symbol); it != locals.end())
+            return it->second.known;
+        return {};
+    }
+    return svlens::fixedIndexBits(expr);
+}
+
+std::optional<SignalBits> storedTarget(const slang::ast::Expression& expr, const LocalValues& locals) {
+    using namespace slang::ast;
+    if (const auto* bit = expr.as_if<ElementSelectExpression>(); bit && bit->value().type->isSimpleBitVector() &&
+                                                                 bit->value().type->hasFixedRange() &&
+                                                                 bit->selector().kind == ExpressionKind::NamedValue) {
+        const auto range = bit->value().type->getFixedRange();
+        const auto known = snapshotBits(bit->selector(), locals);
+        if (known.fixed) {
+            const auto mask = svlens::indexMask(bit->selector(), range, known);
+            auto word = signalBits(bit->value());
+            if (mask.fixed && word && !word->uncertainSelection()) {
+                word->selectRows(range, 1, mask);
+                if (mask.fixed == UINT64_MAX && word->exact)
+                    word->stride = 0;
+                return word;
+            }
+        }
+    }
+    return signalBits(expr);
+}
 
 // Adds routes to a value in the order found, each once.
 class RouteAdder {
@@ -2626,7 +2660,7 @@ public:
         const auto counters = loopCounters(write);
         const auto *to = write.target, *value = write.value;
         const bool copies = loopCopies(counters, to, value);
-        auto target = signalBits(*to);
+        auto target = storedTarget(*to, values);
         // A runtime index can only update the rows that its fixed bits
         // allow. Use one interval for consecutive single-bit targets.
         const bool byRow = target && target->exact && target->stride && !write.in_loop;
@@ -2642,6 +2676,10 @@ public:
                     {},
                     bits,
                     target && !target->uncertainSelection() && !write.in_loop && !write.assignment->timingControl};
+        if (store.fixed && bits.lo >= 0 && bits.hi <= 32 && taken && widthOf(*value) == bits.hi - bits.lo) {
+            const auto known = snapshotBits(*value, values);
+            store.value.known = {known.fixed << bits.lo, known.value << bits.lo};
+        }
         // The loops around the write settle what their counters pick.
         std::erase_if(store.value.routes, [&](const auto& route) {
             return route.second.control && std::ranges::find(counters, route.first.signal()) != counters.end();
@@ -2727,6 +2765,7 @@ private:
         std::vector<const Store*> sources;
         bool parts = true; // writes to different parts copy what they store, as one write of the whole does
         bool stored = false;
+        uint64_t touched = 0;
         // The branches of each if and case that a later store fills on every way to the read.
         WrittenArms assigned;
         auto fills = [&](const AssignInfo& write) {
@@ -2780,7 +2819,20 @@ private:
             const auto reach = at.statement ? reaches(*store->write, at) : Reach::Some;
             if (reach == Reach::None)
                 continue;
-            const bool fillsSlice = at.statement && fillsPart(*store->write, at);
+            const auto& write = *store->write;
+            const bool direct = store->fixed && write.path.empty() && write.guards.empty() && write.jumps.empty() &&
+                                !write.assignment->isCompound();
+            const bool fillsSlice = at.statement && (direct || fillsPart(write, at));
+            // Any later store can invalidate an earlier constant bit.
+            if (touched != UINT32_MAX) {
+                if (fillsSlice && store->fixed) {
+                    const auto known = store->value.known;
+                    value.known.fixed |= known.fixed & ~touched;
+                    value.known.value |= known.value & ~touched;
+                }
+                auto lowBits = [](int64_t n) { return (uint64_t{1} << std::clamp<int64_t>(n, 0, 32)) - 1; };
+                touched |= lowBits(store->bits.hi) & ~lowBits(store->bits.lo);
+            }
             const bool part = fillsSlice && std::ranges::none_of(sources, [&](const Store* later) {
                                   return !intersect(store->bits, later->bits).empty();
                               });
@@ -2834,6 +2886,8 @@ private:
                 adder.add(std::move(source), {held.bits});
             }
         }
+        if (!passed.empty())
+            value.known = {};
         if (!last)
             keep(held, {held.bits, true});
         if (sources.empty() || !(parts || (sources.size() == 1 && last)) || !passed.empty())

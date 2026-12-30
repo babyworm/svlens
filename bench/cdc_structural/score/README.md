@@ -122,7 +122,9 @@ add 576 pairs using only blocking writes and a subsequent read.
 [Combining fixed and addressed writes](../tasks/bindings/branch_effects/address_overlay.md)
 adds 384 pairs with known bounds and different statement orders.
 [Local address copies](../tasks/bindings/branch_effects/local_index.md)
-add 336 pairs before and after a selector changes. A caller
+add 336 pairs before and after a selector changes.
+[Fixed selector bits](../tasks/bindings/branch_effects/constant_index.md)
+add 240 pairs where the reachable lanes depend on the last write. A caller
 may sample the previous or updated value depending on the index and
 statement order. Count active pairs in pressure cases as misses when
 only a coverage notice is available.

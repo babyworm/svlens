@@ -25,6 +25,7 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import undriven
 from bench.cdc_structural.tasks.bindings.branch_effects import (
     address_overlay,
+    constant_index,
     dynamic_index,
     local_index,
     overlap,
@@ -424,6 +425,9 @@ class BoundedTasks(unittest.TestCase):
             self.assertEqual(graph["top.saved", "top.snapshot"][0]["role"], "data")
             self.assertEqual(graph["top.p", "top.saved"][0]["role"], "data")
             self.assertEqual(graph["top.t", "top.saved"][0]["role"], "control")
+
+    def test_constant_addresses_prune_only_lanes_fixed_at_store_time(self):
+        self.check_branch_effects(samples=constant_index.cases)
 
     def test_nested_arguments_conflicting_with_a_conditional_write_stay_unordered(self):
         case = branch_effects.Sample("direct", "inside", "src")

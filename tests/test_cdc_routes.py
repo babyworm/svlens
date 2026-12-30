@@ -1655,6 +1655,59 @@ endmodule"""
                     _, net = self.run_case(rtl.replace("WRITES", writes), *args)
                     self.check_q_pins(net, {"p": {(i, i ^ 2, "data") for i in range(4)}, **mapping})
 
+    def test_blocking_known_address_survives_only_definite_assignments(self):
+        rtl = """module top(input logic a,b,input logic [3:0] src,input logic g_i,d_i,
+           input logic [1:0] addr, input logic [1:0] payload, output logic [3:0] q);
+  logic [3:0] p, x; logic g, d; logic [1:0] z, w, sel;
+  always_ff @(posedge a) begin p<=src; g<=g_i; d<=d_i; z<=addr; w<=payload; end
+  always_ff @(posedge b) begin
+    x=p;
+    WRITES
+    x={x[1:0],x[3:2]};
+    q<=x;
+  end
+endmodule"""
+        data = {(0, i, "data") for i in range(4)}
+        controls = {(0, i, "control") for i in range(4)}
+        narrow = {"z": {(0, i, "control") for i in (2, 3)}, "d": {(0, i, "data") for i in (2, 3)}}
+        cases = [
+            ("sel={1'b0,z[0]}; x[sel]=d;", narrow),
+            ("sel=z; sel[1]=1'b0; x[sel]=d;", narrow),
+            ("sel={1'b0,z[0]}; x[sel]=d; sel[1]=g;", narrow),
+            ("sel={1'b0,z[0]}; if (g) x[sel]=d;", {**narrow, "g": narrow["z"]}),
+            ("sel={1'b0,z[0]}; if (g) sel[1]=1'b1; x[sel]=d;",
+             {"z": controls, "g": controls, "d": data}),
+            ("sel={1'b0,z[0]}; sel[g]=d; x[sel]=w[0];",
+             {"z": controls, "g": controls, "d": controls, "w": data}),
+            ("sel={1'bx,z[0]}; x[sel]=d;", {"z": controls, "d": data}),
+            ("sel=2'b11; if (g) x[sel]=d;", {"g": {(0, 1, "control")}, "d": {(0, 1, "data")}}),
+        ]
+        for args in ((), ("--extended-checks",)):
+            for writes, mapping in cases:
+                with self.subTest(writes=writes, args=args):
+                    _, net = self.run_case(rtl.replace("WRITES", writes), *args)
+                    self.check_q_pins(net, {"p": {(i, i ^ 2, "data") for i in range(4)}, **mapping})
+
+    def test_blocking_known_address_hides_only_the_literal_target(self):
+        rtl = """module top(input logic a,b,input logic [3:0] src,input logic g_i,d_i,
+           input logic [1:0] addr, input logic [1:0] payload, output logic [3:0] q);
+  logic [3:0] p, x; logic g, d; logic [1:0] z, w, sel;
+  always_ff @(posedge a) begin p<=src; g<=g_i; d<=d_i; z<=addr; w<=payload; end
+  always_ff @(posedge b) begin
+    x=p;
+    sel=2'b11; x[sel]=d;
+    x={x[1:0],x[3:2]};
+    q<=x;
+  end
+endmodule"""
+        for decl in ("[3:0]", "[0:3]"):
+            replaced = 3 if decl == "[3:0]" else 0
+            with self.subTest(decl=decl):
+                _, net = self.run_case(rtl.replace("logic [3:0] p, x;", f"logic [3:0] p; logic {decl} x;")
+                                       .replace("{x[1:0],x[3:2]}", "x"))
+                self.check_q_pins(net, {"p": {(i, i, "data") for i in range(4) if i != replaced},
+                                        "d": {(0, replaced, "data")}})
+
     def test_word_lookup_keeps_matching_columns(self):
         for name, rtl, pins in selected_words():
             if not name.startswith("lookup_"):

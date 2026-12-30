@@ -2724,32 +2724,33 @@ void coalesce(Feed& feed, LogicPaths* evidence) {
 // Repeating one source thousands of times must not evict an unrelated FF.
 bool keepExamples(Feed& feed) {
     auto& paths = feed.origins;
-    // Preserve active data and selects separately from masked reads.
-    // Drop the second example first if most sources have only two lanes.
-    auto sample = [&](bool both) {
+    auto sample = [&](size_t minSize) {
         size_t kept = 0;
         for (size_t i = 0; i < paths.size();) {
             auto group = [](const Origin& o) { return std::tie(o.ff, o.port, o.inactive, o.control); };
             size_t last = i;
             while (last + 1 < paths.size() && group(paths[i]) == group(paths[last + 1]))
                 ++last;
+            if (last - i + 1 < minSize) {
+                while (i <= last)
+                    paths[kept++] = paths[i++];
+                continue;
+            }
             // Each survivor carries the loss through cached aliases and
             // coalescing. A hard cut that loses a source taints the whole FF.
-            if (last - i >= (both ? 2u : 1u)) {
-                auto loss = Origin::Loss::SameSource;
-                for (size_t j = i; j <= last; ++j) {
-                    const auto& o = paths[j];
-                    // A later slice can narrow a multi-bit positional source.
-                    if (o.loss == Origin::Loss::Mixed || o.source != paths[i].source || o.broadcast ||
-                        (o.positional && o.source.hi - o.source.lo != 1)) {
-                        loss = Origin::Loss::Mixed;
-                        break;
-                    }
+            auto loss = Origin::Loss::SameSource;
+            for (size_t j = i; j <= last; ++j) {
+                const auto& o = paths[j];
+                // A later slice can narrow a multi-bit positional source.
+                if (o.loss == Origin::Loss::Mixed || o.source != paths[i].source || o.broadcast ||
+                    (o.positional && o.source.hi - o.source.lo != 1)) {
+                    loss = Origin::Loss::Mixed;
+                    break;
                 }
-                paths[i].loss = paths[last].loss = loss;
             }
+            paths[i].loss = paths[last].loss = loss;
             paths[kept++] = paths[i];
-            if (both && i != last)
+            if (minSize > 2)
                 paths[kept++] = paths[last];
             i = last + 1;
         }
@@ -2757,7 +2758,10 @@ bool keepExamples(Feed& feed) {
         feed.compacted = kept;
         return kept < TraceGap::maxOrigins;
     };
-    return sample(true) || sample(false);
+    // Sample operands that use at least a quarter of the slots first.
+    // If none qualify, keep both ends of each group, falling back to
+    // one witness per source and role.
+    return sample(TraceGap::maxOrigins / 4) || sample(3) || sample(2);
 }
 
 LogicPaths::Id recordStep(LogicPaths& paths, std::string_view name, std::string_view op, slang::SourceLocation site,

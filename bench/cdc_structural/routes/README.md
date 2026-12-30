@@ -162,6 +162,23 @@ still needs a limit notice when a sibling is sampled. Only FF pairs
 missing mappings should show a partial path in these designs. Losing a
 whole source in [distinct.sv](distinct.sv) leaves every pair uncertain.
 
+## Small operands on a saturated bus
+
+Run `python3 -B check_groups.py` with Yosys on PATH. Each of the 36
+designs interleaves the bits of three launch registers of widths 3, 5
+and 17 next to copies of a two-bit payload. They supply data, mux
+selects or both. The group appears below, above or between the copies.
+The four route counts per layout are 4,096, 4,097, 4,096 plus the size
+of the group, and 8,193. Each copy takes one aligned route.
+
+The oracle checks both launch and capture clocks, the launch data and
+732,852 capture D pins, including mux input order and selects. The
+direct and aliased captures give 288 unprotected FF pairs. Across the
+216 pairs from small operands, all 2,400 source bit, capture bit and
+role combinations should remain visible. Check every payload example
+against its pins and mark any omitted mapping as partial. A capture
+can carry a trace limit notice while some of its input maps are complete.
+
 ## Dynamic reads of sampled buses
 
 Run `python3 -B check_sampled_select.py` with Icarus and Yosys on PATH.

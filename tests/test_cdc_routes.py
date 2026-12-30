@@ -19,6 +19,8 @@ from bit_maps.check_maps import RTL as mapped_rtl
 from bit_maps.check_maps import pins as mapped_pins
 from bit_maps.check_maps import with_wires
 from case_fields.check_fields import cases as case_fields
+from check_groups import cases as grouped_reads
+from check_groups import labels as grouped_pins
 from check_pads import pads
 from check_project import (
     captures,
@@ -553,6 +555,17 @@ endmodule""")
                         self.assertEqual(end, start + 1, src)
                 self.assertCountEqual(found, [s for s, (_, offsets) in labels.items() if offsets])
 
+    def mapping_pins(self, item):
+        lanes = [item[k] for k in ("primary", "alternate") if k in item] + item.get("more", [])
+        self.assertEqual(len(lanes), item["count"])
+        for lane in lanes:
+            left, right = range(*lane["source"]), range(*lane["dest"])
+            role = "control" if lane["kind"] == "control" else "data"
+            if lane["kind"] == "aligned" or lane.get("aligned"):
+                yield from ((i, j, role) for i, j in zip(left, right, strict=True))
+            else:
+                yield from ((i, j, role) for i in left for j in right)
+
     def check_q_pins(self, net, expected):
         actual = {src: set() for src in expected}
         for (a, b, flags, *path), ref in zip(net["edges"], net["edge_bits"], strict=True):
@@ -562,16 +575,7 @@ endmodule""")
             self.assertFalse(flags & 64)
             self.assertTrue(path)
             self.assertEqual(self.path_names(net, path[0])[-1], "top.q")
-            item = net["bit_maps"][ref]
-            lanes = [item[k] for k in ("primary", "alternate") if k in item] + item.get("more", [])
-            self.assertEqual(len(lanes), item["count"])
-            for lane in lanes:
-                left, right = range(*lane["source"]), range(*lane["dest"])
-                role = "control" if lane["kind"] == "control" else "data"
-                if lane["kind"] == "aligned" or lane.get("aligned"):
-                    actual[source].update((i, j, role) for i, j in zip(left, right, strict=True))
-                else:
-                    actual[source].update((i, j, role) for i in left for j in right)
+            actual[source].update(self.mapping_pins(net["bit_maps"][ref]))
         self.assertEqual(actual, expected)
 
     def test_word_lookup_keeps_matching_columns(self):
@@ -1163,6 +1167,34 @@ endmodule"""
                                              [{"kind": "origin_limit", "limit": 4096}])
                 self.assertFalse(expected)
 
+    def test_small_sources_keep_their_own_data_and_control_routes(self):
+        for name, rtl, pins in grouped_reads():
+            labels = grouped_pins(pins)
+            sampled = not name.endswith("_4096")
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    expected = {(f"top.{s}", f"top.{d}") for s in labels for d in ("q", "replay")}
+                    self.assertCountEqual([(r["source"], r["dest"]) for r in rows
+                                           if r["category"] == "VIOLATION"], expected)
+                    self.assertEqual(any(r["rule"] == "Setup_trace" for r in rows), bool(args) and sampled)
+                    for (a, b, flags, *path), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                        src, dst = net["nodes"][a], net["nodes"][b]
+                        expected.remove((src["name"], dst["name"]))
+                        self.assertTrue(path)
+                        self.assertEqual(self.path_names(net, path[0])[-1], dst["name"])
+                        s = src["name"].removeprefix("top.")
+                        self.assertEqual(dst.get("trace_issues", []),
+                                         [{"kind": "origin_limit", "limit": 4096}] if sampled else [])
+                        actual = set(self.mapping_pins(net["bit_maps"][ref]))
+                        roles = {r for _, _, r in labels[s]}
+                        self.assertEqual(flags & 48, 32 if len(roles) == 2 else 16 if "control" in roles else 0)
+                        self.assertTrue(actual and actual <= labels[s], s)
+                        self.assertEqual(bool(flags & 64), actual != labels[s], s)
+                        if s != "payload" or not sampled:
+                            self.assertEqual(actual, labels[s], s)
+                    self.assertFalse(expected)
+
     def test_sampled_bus_keeps_complete_tag_routes_per_pair(self):
         for mode, n, rtl, lo, repeat in sampled_pairs():
             for args in ((), ("--extended-checks",)):
@@ -1184,8 +1216,7 @@ endmodule"""
                         self.assertTrue(0 < bits["count"] <= total)
                         self.assertEqual(bool(flags & 64), bits["count"] < total)
                         if src["name"] == "top.tag":
-                            if repeat or n <= 2:
-                                self.assertEqual(bits["count"], total)
+                            self.assertEqual(bits["count"], total)
                             if repeat and n > 1:
                                 self.assertEqual(bits["primary"], {"source": [0, 1], "dest": [lo, lo + n],
                                                                    "kind": "broadcast"})
@@ -1198,6 +1229,8 @@ endmodule"""
                     self.assertFalse(expected)
 
     def test_saturated_lane_examples_are_independent_of_ff_allocation_order(self):
+        spread = "yyxx" * 1024
+        pins = spread + "z" + spread
         first = None
         for rtl in declaration_orders():
             _, net = self.run_case(rtl)
@@ -1207,9 +1240,12 @@ endmodule"""
                 self.assertIsNotNone(ref, src)
                 routes[src] = (edge[2], net["bit_maps"][ref])
             self.assertEqual(set(routes), {"top.x", "top.y", "top.z"})
-            self.assertFalse(routes["top.z"][0] & 64)
-            self.assertTrue(routes["top.x"][0] & 64)
-            self.assertTrue(routes["top.y"][0] & 64)
+            for src, (flags, item) in routes.items():
+                expected = {(0, j, "data") for j, s in enumerate(pins) if s == src[-1]}
+                actual = set(self.mapping_pins(item))
+                self.assertTrue(actual and actual <= expected, src)
+                self.assertEqual(bool(flags & 64), actual != expected, src)
+                self.assertEqual(bool(flags & 64), src != "top.z", src)
             if first is None:
                 first = routes
             self.assertEqual(routes, first)

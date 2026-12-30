@@ -3620,6 +3620,7 @@ public:
 
     bool isRetry() const { return g_extended && &memo_ == &g_extended->selector_retry; }
     const WriteConditions* conditions() const { return write_; }
+    bool selectedInput() const { return selectedInput_; }
     static constexpr int maxSplitDepth = 6;
 
     // Resolve crowded output muxes in slices. Feed storage stays in the
@@ -3666,6 +3667,7 @@ public:
             push(std::move(index), {});
         for (const auto* guard : assign.guards) {
             const auto* selected = write_->simplify(write_->root, *guard);
+            selectedInput_ |= selected != nullptr;
             routeReads(*guard, {}, {.inactive = selected != nullptr}, push);
             if (selected)
                 routeReads(*selected, {}, {}, push);
@@ -3673,8 +3675,10 @@ public:
         std::unordered_set<std::string> visited;
         std::unordered_set<FFNode*> blocked, live;
         if (!visitAll(std::move(todo), visited, 4096,
-                      [&](const Origin& origin, bool inactive) { (inactive ? blocked : live).insert(origin.ff); }))
+                      [&](const Origin& origin, bool inactive) { (inactive ? blocked : live).insert(origin.ff); })) {
+            selectedInput_ = false;
             return {};
+        }
         for (auto* ff : live)
             blocked.erase(ff);
         return blocked;
@@ -4079,6 +4083,7 @@ private:
                     task.feed.scalar = scalarPath(connection);
                 task.feed.logic |= !isWholeSignal(connection);
                 const auto* selected = write && frame.parent ? write->simplify(*frame.parent, connection) : nullptr;
+                selectedInput_ |= selected != nullptr;
                 auto push = [&](SignalBits read, Projection via) {
                     task.pending.push_back({frame.parent, std::move(read), false, via, connection.sourceRange.start(),
                                             via.operation.empty() ? "input port" : via.operation});
@@ -4233,6 +4238,7 @@ private:
                     }
                     const auto* selected = write && driver->continuous ? write->simplify(from, *value) : nullptr;
                     if (selected) {
+                        selectedInput_ = true;
                         routeReads(*value, value_bits, {target, driver->exact, false, {}, true}, push);
                         routeReads(*selected, value_bits, {target, driver->exact}, push);
                     } else if (write && driver->loop && write->blockedRows.contains({from.path, driver})) {
@@ -4314,6 +4320,7 @@ private:
     WalkMemo& memo_;
     InstanceFactsCache& facts_;
     const WriteConditions* write_;
+    bool selectedInput_ = false;
     std::optional<std::deque<InstanceFrame>> frames_;
     std::vector<WalkEntry*> loop_; // the signals that wait for the first one of their loop
     size_t expansions_ = 0;
@@ -4336,14 +4343,13 @@ std::unordered_set<FFNode*> excludedWriteSources(const AssignInfo& assign, const
             continue;
         if (!conditions.needed(assign, reads))
             return {};
-        // A single selection of guards and grants can be applied directly
-        // during bit tracing. A packed FF can supply both mux arms.
-        if (alternatives == 1) {
-            projection.emplace(std::move(conditions));
-            return {};
-        }
         HierarchyWalk walk(output_map, g_extended->memo, *g_instance_facts, &conditions);
         auto blocked = walk.excludedSources(assign);
+        // Replaying an unchanged cone on every write can exhaust the
+        // chip's path budget. Specialize only a complete, single choice
+        // that actually selects an operand on the way to this register.
+        if (alternatives == 1 && walk.selectedInput())
+            projection.emplace(std::move(conditions));
         if (excluded.empty())
             excluded = std::move(blocked);
         else

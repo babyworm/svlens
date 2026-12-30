@@ -165,15 +165,17 @@ function drawGraph(state) {
   if (!focus) {
     bounds = null;
     if (f?.task_limit) {
-      const panel = $('empty'), loc = site(f,'dest');
+      const panel = $('empty'), loc = f.task_context?.file ? f.task_context : site(f,'dest');
       panel.replaceChildren();
       const signal = taskSignal(f);
-      const title = f.task_limit.kind==='local_value' ? 'Local value unknown' :
+      const title = f.task_context && f.task_context.target_kind!=='register' ? taskStopLabel(f)+' unresolved' :
+        f.task_limit.kind==='local_value' ? 'Local value unknown' :
         f.task_limit.kind==='write_value' ? 'Register write unresolved' :
         signal ? 'Argument order conflict' : 'Task expansion stopped';
       badge(panel,title,'var(--amber)');
       add(panel,'h3',signal || f.source);
-      add(panel,'p',(signal ? taskStopLabel(f)+' · ' : '') + fmtSite(loc));
+      const label = loc===f.task_context ? taskCauseLabel(f) : signal ? taskStopLabel(f) : '';
+      add(panel,'p',[label,fmtSite(loc)].filter(Boolean).join(' · '));
       if (rtl && loc.file) renderExcerpt(add(panel,'div',null,'nx-lines'),loc);
       $('hint').textContent = 'No register path available for this call';
       return;

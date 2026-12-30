@@ -285,6 +285,7 @@ function inspect(state) {
         add(source,'code',f.source);
         reference(source,'Task call',site(f,'source'));
         reference(source,taskStopLabel(f),site(f,'dest'),'dest');
+        if (f.task_context) reference(source,taskCauseLabel(f),f.task_context,'dest');
         add(dest,'h3','Review');
         add(dest,'p',f.recommendation);
         return;

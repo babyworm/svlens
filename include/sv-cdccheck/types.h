@@ -705,7 +705,13 @@ struct TaskLimit {
     std::string task, kind;
     size_t limit;
     slang::SourceLocation call, stopped_at;
-    std::string signal; // shared state or a local with an unresolved prior value
+    std::string signal; // shared state or the destination of a value that could not be resolved
+    struct Context {
+        std::string cause;
+        slang::SourceLocation location;
+        std::string target_kind;
+    };
+    std::optional<Context> context;
 };
 
 struct CrossingReport {

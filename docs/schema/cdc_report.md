@@ -255,9 +255,17 @@ unresolved; a selected bit does not establish timing or mode safety.
   required bits do not all have a known prior assignment. The destination
   location points to the read or to an update that implicitly keeps the
   previous value on its untaken branch.
-  For `kind: "write_value"`, `signal` and `dest` name the register
-  written by a nonblocking assignment whose value could not be resolved.
-  The destination location points to the expression being sampled.
+  For `kind: "write_value"`, `signal` and `dest` name the task input,
+  local or register whose value could not be resolved. The destination
+  location points to the expression supplying that value.
+  When a function containing a loop fails to expand, the crossing can
+  also have a `task_context` object. Its `target_kind` is `argument`,
+  `local` or `register`. Its `cause` identifies the part that failed
+  (`loop_header`, `loop_initial`, `loop_condition`, `loop_step` or
+  `loop_body`). A `function_body` cause points to the containing function
+  when analysis stopped without identifying a specific loop operation.
+  Optional `file`, `line` and `column` fields locate that cause separately
+  from the task call and the expression that consumes the result.
   These signal-based notices omit `limit`. Budget failures include a numeric `limit` and one
   of the kinds below. `--deep-tasks` increases all five limits for each
   expansion. The report gives the limit that actually stopped the call.

@@ -1979,6 +1979,20 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
             else
                 out << ", \"limit\": " << stop->limit;
             out << "}";
+            if (const auto& context = stop->context; context && !context->target_kind.empty()) {
+                out << ", \"task_context\": {\"target_kind\": \"" << jsonEscape(context->target_kind)
+                    << "\", \"cause\": \"" << jsonEscape(context->cause) << "\"";
+                if (const auto* sm = result_.sourceManager) {
+                    const auto loc = context->location;
+                    if (auto file = escapedFile(loc); !file.empty()) {
+                        if (rtl)
+                            rtl->add(loc);
+                        out << ", \"file\": \"" << file << "\", \"line\": " << sm->getLineNumber(loc)
+                            << ", \"column\": " << sm->getColumnNumber(loc);
+                    }
+                }
+                out << "}";
+            }
         }
         writeTraceIssues(out, c.trace_issues);
         // Rule

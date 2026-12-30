@@ -201,6 +201,10 @@ class BoundedTasks(unittest.TestCase):
                     self.assertFalse(net.edges)
                     self.assertEqual([r["rule"] for r in rows], ["Setup_task"])
                     self.assertEqual(rows[0]["task_limit"], {"kind": "write_value", "signal": target})
+                    context = rows[0]["task_context"]
+                    self.assertEqual(context["target_kind"], "argument" if declaration == "a" else "local")
+                    self.assertEqual(Path(context["file"]).name, "top.sv")
+                    self.assertTrue(context["column"] > 0)
 
     def test_unresolved_task_write_names_the_receiver_and_rhs(self):
         for sample in dynamic_loop_cases():
@@ -216,6 +220,29 @@ class BoundedTasks(unittest.TestCase):
                     self.assertIn("choose(r, l, z)", sample.rtl.splitlines()[notice["dest_line"] - 1])
                     self.assertIn("top.q", notice["rationale"])
                     self.assertNotIn("limit of", notice["rationale"])
+                    context = notice["task_context"]
+                    self.assertEqual((context["target_kind"], context["cause"]), ("register", "loop_condition"))
+                    text = sample.rtl.splitlines()[context["line"] - 1]
+                    self.assertTrue(text[context["column"] - 1:].startswith("i < (l ? 3 : 2)"))
+                    self.assertIn("loop condition", notice["rationale"])
+                    self.assertNotIn("--deep-tasks", notice["recommendation"])
+
+    def test_loop_stop_sites_distinguish_header_body_and_update(self):
+        for loop, cause, token in (
+            ("for (int k = l; k < 2; k++) choose = r;", "loop_initial", "l;"),
+            ("for (int k = 0; k < 2; k += l) choose = r;", "loop_step", "k += l"),
+            ("for (int k = 0; k < 2; k++) if (l) choose = r;", "loop_body", "if (l)"),
+            ("int n = l; for (int k = 0; k < n; k++) choose = r;", "function_body", "choose("),
+        ):
+            with self.subTest(cause=cause):
+                rtl = next(loop_cases(loop)).rtl
+                rows, net = analyze(BIN, rtl, ("--network-json",), graph=True)
+                self.assertFalse(net.edges)
+                notice, = rows
+                site = notice["task_context"]
+                self.assertEqual(site["cause"], cause)
+                line = rtl.splitlines()[site["line"] - 1]
+                self.assertTrue(line[site["column"] - 1:].startswith(token), line)
 
     def test_unwrapping_one_write_does_not_bypass_the_statement_limit(self):
         sample = next(c for c in flow() if c.name == "block_inner_src")
@@ -490,6 +517,7 @@ class BoundedTasks(unittest.TestCase):
                                      ("Setup_task", "INFO", "top." + case.task))
                     self.assertEqual(row["task_limit"], {"kind": kind, "limit": limit})
                     self.assertIn("--deep-tasks", row["recommendation"])
+                    self.assertNotIn("task_context", row)
                     self.assertIn(case.task + "(p, t)", case.rtl.splitlines()[row["source_line"] - 1])
                     self.assertEqual(Path(row["dest_file"]).name, "top.sv")
                     self.assertGreater(row["dest_line"], 0)

@@ -605,6 +605,12 @@ blocking assignments in the intended order before calling the task.
 For a **Local value unknown** notice, click **Local value** to find a
 read or a conditional update that needs a previous value. Check every
 read slice and every branch, including the path that skips the update.
+When a function loop blocks analysis, the view identifies the argument,
+local assignment or register affected. With `--rtl-context`, select
+**Loop condition** or the other reported cause to inspect it next to
+the caller. The second RTL location menu also includes the expression
+which uses the function result.
+
 For a numeric expansion limit, rerun `svlens cdc` with `--deep-tasks`
 (or `svlens all --cdc-deep-tasks`). This raises [five per-call
 limits](schema/cdc_report.md#crossings) and may cost more memory and time.

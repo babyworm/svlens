@@ -1047,6 +1047,26 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         }
         if (stop.kind == "write_value") {
             row.dest_signal = stop.signal;
+            if (const auto& context = stop.context; context && !context->target_kind.empty()) {
+                const auto& cause = context->cause;
+                const auto* target = context->target_kind == "argument" ? "task argument "
+                                     : context->target_kind == "local"  ? "task local "
+                                                                        : "register ";
+                const auto* reason = cause == "loop_condition" ? "The loop condition could not be evaluated."
+                                     : cause == "loop_initial" ? "The initial counter value is unknown."
+                                     : cause == "loop_step"    ? "The next counter value is unknown."
+                                     : cause == "loop_body"    ? "The loop body could not be expanded."
+                                     : cause == "loop_header"
+                                         ? "The loop header is unsupported."
+                                         : "The function containing the loop could not be expanded.";
+                row.rationale = std::string("Could not resolve ") + target + stop.signal + ". " + reason +
+                                " Register writes and crossings through this call may be missing.";
+                row.recommendation =
+                    cause == "loop_body" || cause == "function_body"
+                        ? "[Setup_task] Trace the function result through local assignments and branches. Check which inputs reach the sampled value."
+                        : "[Setup_task] Check the counter width, initial value, condition and step. Verify input-dependent iterations separately.";
+                continue;
+            }
             row.rationale = "Could not resolve the value sampled by " + stop.signal +
                             " in this task. Register writes and crossings through this call may be missing.";
             row.recommendation = "[Setup_task] Trace the right-hand side of this assignment through the called "

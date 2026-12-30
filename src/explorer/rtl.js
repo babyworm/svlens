@@ -87,6 +87,7 @@ function rtlTab(state, tab, box) {
       if (!pin) include('Instance',n?.instance_site);
     }
     if (cdc) include(f?.task_limit ? (side==='source'?'Task call':taskStopLabel(f)) : 'Declaration',endpoint);
+    if (side==='dest' && f?.task_context) include(taskCauseLabel(f),f.task_context);
     include('Declaration',n);
     if (pin) include('Instance',n?.instance_site);
     for (const loc of f?.[side + '_writes'] || n?.writes || []) include('Possible write',loc);

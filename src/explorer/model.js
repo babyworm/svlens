@@ -27,7 +27,11 @@ const number = n => n.toLocaleString('en-US');
 const level = f => f.category || f.severity;
 const rule = f => f.rule || f.type || 'Review';
 const taskSignal = f => f?.task_limit?.signal || '';
-const taskStopLabel = f => f?.task_limit?.kind === 'local_value' ? 'Local value' :
+const taskCauseLabel = f => ({loop_condition:'Loop condition', loop_step:'Loop step', loop_initial:'Loop initializer',
+  loop_header:'Loop header', loop_body:'Loop body'})[f?.task_context?.cause] || 'Function body';
+const taskStopLabel = f => f?.task_context?.target_kind === 'argument' ? 'Argument value' :
+  f?.task_context?.target_kind === 'local' ? 'Local assignment' :
+  f?.task_limit?.kind === 'local_value' ? 'Local value' :
   f?.task_limit?.kind === 'write_value' ? 'Sampled value' :
   taskSignal(f) ? 'Shared write' : 'Expansion stopped';
 const warning = f => f.category === 'INFO' && (!!f.task_limit || ['violated', 'conditional'].includes(f.hold_check?.status)

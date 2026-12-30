@@ -1341,13 +1341,48 @@ clock -name aclk -domain D -period 10
         panel = self.page.locator("#nx-empty")
         expect(panel).to_contain_text("Register write unresolved")
         expect(panel).to_contain_text("top.q")
-        expect(panel.locator("[aria-current=true]")).to_contain_text("q <= choose(r, l, z)")
+        expect(panel).to_contain_text("Loop condition")
+        expect(panel.locator("[aria-current=true]")).to_contain_text("i < (l ? 3 : 2)")
         self.inspector.get_by_role("button", name="Sampled value", exact=False).click()
         excerpts = self.inspector.locator(".nx-lines [aria-current=true]")
         expect(excerpts).to_have_count(2)
         expect(excerpts.first).to_contain_text("receive(p, t, u)")
         expect(excerpts.last).to_contain_text("q <= choose(r, l, z)")
         expect(self.inspector).not_to_contain_text("Shared write")
+
+    def test_unresolved_task_local_links_the_loop_condition_to_the_assignment(self):
+        rtl = next(dynamic_loop_cases()).rtl.replace("q <= choose(r, l, z);",
+                                                      "logic v; v = choose(r, l, z); q <= v;")
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        notice, = report["crossings"]
+        self.finding("Setup_task", notice["id"])
+        panel = self.page.locator("#nx-empty")
+        expect(panel).to_contain_text("Local assignment unresolved")
+        expect(panel).to_contain_text("top.receive.v")
+        expect(panel.locator("[aria-current=true]")).to_contain_text("i < (l ? 3 : 2)")
+        self.inspector.get_by_role("button", name="Loop condition", exact=False).click()
+        current = self.inspector.locator(".nx-lines [aria-current=true]")
+        expect(current).to_have_count(2)
+        expect(current.first).to_contain_text("receive(p, t, u)")
+        expect(current.last).to_contain_text("i < (l ? 3 : 2)")
+        picker = self.inspector.get_by_label("Local assignment RTL location")
+        picker.select_option(index=0)
+        expect(current.last).to_contain_text("v = choose(r, l, z)")
+
+    def test_unresolved_task_argument_explains_the_stop_without_embedded_rtl(self):
+        rtl = next(dynamic_loop_cases()).rtl.replace("receive(input logic r, l, z)", "receive(input logic a)")
+        rtl = rtl.replace("q <= choose(r, l, z);", "q <= a;").replace("receive(p, t, u)", "receive(choose(p, t, u))")
+        report = self.open_report("cdc", "top", rtl=rtl)
+        notice, = report["crossings"]
+        self.finding("Setup_task", notice["id"])
+        panel = self.page.locator("#nx-empty")
+        expect(panel).to_contain_text("Argument value unresolved")
+        expect(panel).to_contain_text("top.receive.a")
+        expect(panel).to_contain_text("Loop condition")
+        expect(panel.locator(".nx-lines")).to_have_count(0)
+        expect(self.inspector).to_contain_text("Argument value")
+        expect(self.inspector).to_contain_text("Loop condition")
+        expect(self.inspector).not_to_contain_text("Register write unresolved")
 
     def test_order_conflict_shows_caller_and_shared_write(self):
         rtl = next(order_probes()).rtl

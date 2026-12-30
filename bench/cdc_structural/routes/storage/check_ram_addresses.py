@@ -1,8 +1,13 @@
 """Enumerate legal row masks from the physical address pins of a Yosys memory."""
 
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 if __package__:
+    from .check_port_writes import samples
     from .check_ram_reads import netlist, pins, wires
 else:
+    from check_port_writes import samples
     from check_ram_reads import netlist, pins, wires
 
 
@@ -75,9 +80,77 @@ def verify(depth, fixed, value, rtl):
     assert reachable == rows(depth, fixed, value)
 
 
+def fixed_writers():
+    # Only the four initialized words can be selected. The other rows
+    # vary the declaration depth without changing the reference function.
+    for depth in (4, 512, 1024, 65536):
+        bits = (depth - 1).bit_length()
+        for descending in (False, True):
+            bounds = f"{depth - 1}:0" if descending else f"0:{depth - 1}"
+            for odd in (0, 1):
+                padding = f"{bits - 2}'d0," if bits > 2 else ""
+                address = f"{{{padding}idx, 1'b{odd}}}"
+                chain = ""
+                for select in (address, "masked", "forwarded"):
+                    if select != address:
+                        source = address if select == "masked" else "masked"
+                        chain += f"    wire [{bits - 1}:0] {select} = {source};\n"
+                    rtl = f"""module top(input logic a, b, idx, input logic [3:0] d, output logic q);
+    logic mem [{bounds}];
+    always @(posedge a) mem[1] <= d[1];
+    always @(posedge a) mem[3] <= d[3];
+    always @(posedge b) mem[0] <= d[0];
+    always @(posedge b) mem[2] <= d[2];
+{chain}    always @(posedge b) q <= mem[{select}];
+endmodule
+"""
+                    yield depth, descending, odd, select, rtl
+
+
+def verify_fixed(tmp, depth, odd, rtl):
+    m = netlist(rtl)
+    n = wires(m)
+    rd, = pins(m, "$memrd_v2")
+    ff, = pins(m, "$dff")
+    assert m["memories"]["mem"]["size"] == depth
+    assert rd["ADDR"] == [str(odd), *n["idx"]] + ["0"] * ((depth - 1).bit_length() - 2)
+    assert ff["D"] == rd["DATA"] and ff["Q"] == n["q"] and ff["CLK"] == n["b"]
+    written = set()
+    for port in pins(m, "$memwr_v2"):
+        row = int("".join(reversed(port["ADDR"])), 2)
+        assert port["EN"] == ["1"] and port["CLK"] == n["a" if row & 1 else "b"]
+        assert port["DATA"] == [n["d"][row]]
+        written.add(row)
+    assert written == set(range(4))
+
+    bench = """module tb;
+    logic a = 0, b = 0, idx;
+    logic [3:0] d;
+    wire q;
+    top dut(a, b, idx, d, q);
+    initial begin
+        for (int i=0; i<32; i++) begin
+            {idx,d} = i[4:0];
+            #1 a=1; #1 a=0;
+            repeat (2) begin #1 b=1; #1 b=0; end
+            $display("%b", q);
+        end
+    end
+endmodule
+"""
+    actual = samples(tmp, rtl, bench)
+    assert actual == [i >> (2 * (i >> 4) + odd) & 1 for i in range(32)]
+
+
 if __name__ == "__main__":
     count = 0
     for size, mask, constant, _, _, text in cases():
         verify(size, mask, constant, text)
         count += 1
     print(f"Checked {count} RAM address masks against Yosys memory and receiver pins")
+    with TemporaryDirectory() as folder:
+        count = 0
+        for size, _, parity, _, text in fixed_writers():
+            verify_fixed(Path(folder), size, parity, text)
+            count += 1
+    print(f"Checked {count} fixed writer designs with Yosys and {count * 32} Icarus samples")

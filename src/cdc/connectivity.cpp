@@ -385,8 +385,9 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
                    value.type && value.type->hasFixedRange()) {
             const auto range = value.type->getFixedRange();
             const auto& selector = expr.as<slang::ast::ElementSelectExpression>().selector();
-            const auto& index =
-                uniformDepth == kStorageRead && value.type->isUnpackedArray() ? addressDriver(selector) : selector;
+            // Discovery and pin projection must agree on reachable writers.
+            // Keep the original selector for address dependencies in both.
+            const auto& index = read && value.type->isUnpackedArray() ? addressDriver(selector) : selector;
             auto mask = svlens::indexMask(index, range);
             if (&index != &selector && index.getConstant()) {
                 const auto known = svlens::fixedIndexBits(index);

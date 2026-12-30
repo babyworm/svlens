@@ -176,6 +176,14 @@ in both index orders, directly and through one or two continuous drivers.
 A separate conservative test keeps the full word set for sequential,
 delayed, multiply driven and conditionally unrestricted addresses.
 
+The same checker also varies the read address of a bank with four
+independent one-bit writers. Odd rows use clock A. Even rows and the
+receiver use clock B. Padding the declaration to 512, 1,024 or 65,536
+rows cannot introduce another source. Yosys checks each address,
+clock, DATA and D pin. Icarus verifies all 32 combinations per design.
+Across 48 designs, 96 of 192 FF pairs are connected, of which 48 cross
+clocks. Count all FF edges, including those with no recorded bit map.
+
 Run `python3 -B check_port_writes.py` to verify 37 shared read/write
 port cases. The USB RAM shares the request and address paths across reads
 and writes. Here two one-bit storage cells model a smaller port. Icarus

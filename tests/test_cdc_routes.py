@@ -462,6 +462,24 @@ class RouteEvidence(unittest.TestCase):
                     self.assertLessEqual(mapping["count"], 64)
                     self.assertGreater(mapping["primary"]["source_repeat"]["count"], 1)
 
+    def test_deep_ram_fixed_writers_match_across_address_aliases(self):
+        for depth, descending, odd, address, rtl in ram_addresses.fixed_writers():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(depth=depth, descending=descending, odd=odd, address=address, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    expected = {f"top.mem[{odd}]", f"top.mem[{odd + 2}]"}
+                    errors = [r["source"] for r in rows if r["dest"] == "top.q" and r["rule"] == "Ac_cdc01"]
+                    self.assertCountEqual(errors, expected if odd else [])
+                    # Include edges with a missing mapping in the inventory.
+                    edges = [(net["nodes"][a]["name"], f, ref)
+                             for (a, b, f, *_), ref in zip(net["edges"], net["edge_bits"], strict=True)
+                             if net["nodes"][b]["name"] == "top.q"]
+                    self.assertCountEqual([name for name, _, _ in edges], expected)
+                    for _, flags, ref in edges:
+                        self.assertFalse(flags & 64)
+                        self.assertIsNotNone(ref)
+                        self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), {(0, 0, "data")})
+
     def test_deep_ram_folding_excludes_fixed_address_register_updates(self):
         for n in (2, 4, 16):
             for shared in (False, True):

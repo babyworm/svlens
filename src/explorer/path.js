@@ -1,4 +1,5 @@
 function operation(step) {
+  if (step.indexed_read && !step.control && !step.op) return 'Indexed read ('+step.indexed_read.direction+')';
   if (step.possible && !step.control && !step.op) return 'Variable selection';
   if (step.op==='?:') return step.control ? 'MUX select' : 'MUX data';
   if (step.op==='if') return 'Condition';
@@ -7,6 +8,70 @@ function operation(step) {
     '&&':'Logical AND', '||':'Logical OR'})[step.op];
   if (label) return label+' ('+step.op+')';
   return step.op || (step.control ? 'Control' : 'Signal');
+}
+
+// Only a direct, complete set of matching FF lanes can drive navigation.
+// Window offsets on an intermediate operand are local to that operand.
+function directWindows(edge, read) {
+  const {a, b, route, bitMap:map} = edge;
+  const width = read.elements * read.element_bits;
+  const [left,right] = read.declared;
+  if (!(route>0) || edge.fork || edge.flags & 64 || edge.mixed || map?.count!==read.offsets.length ||
+      a.width!==(Math.abs(left-right)+1)*read.element_bits || b.width!==width ||
+      network.steps[route-1].indexed_read!==read || network.steps[route-1].control) return;
+  const lanes = [map.primary].concat(map.alternate || [], map.more || []);
+  const byOffset = new Map();
+  for (const [i,lane] of lanes.entries()) {
+    if (lane.kind!=='aligned' || lane.dest[0]!==0 || lane.dest[1]!==width ||
+        lane.source[1]-lane.source[0]!==width || (i>=2 && extraPath(edge,i-2)!==route)) return;
+    byOffset.set(lane.source[0],lane);
+  }
+  if (byOffset.size===map.count && read.offsets.every(o=>byOffset.has(o))) return byOffset;
+}
+
+function indexedWindows(parent, read, edge, state) {
+  const lanes = directWindows(edge,read);
+  const panel = add(parent,'div',null,'nx-windows');
+  const row = add(panel,'div',null,'nx-window-choices');
+  add(row,'code','[index '+read.direction+' '+read.elements+']');
+  const [left,right] = read.declared;
+  const sign = left>=right ? 1 : -1;
+  const windowAt = offset=>{
+    const lo = right + sign * (offset / read.element_bits);
+    const hi = lo + sign * (read.elements-1);
+    const index = read.direction==='+:' ? Math.min(lo,hi) : Math.max(lo,hi);
+    return {index, range:'['+hi+':'+lo+']', lane:lanes?.get(offset)};
+  };
+  const options = read.offsets.map(windowAt);
+  function followWindow(w) {
+    if (w.lane===state.routeBits) return;
+    selectMapping(state,edge.bitMap,w.lane,true);
+    $('details').querySelector('.nx-windows :is(select,[aria-pressed=true])')?.focus({preventScroll:true});
+  }
+  if (!lanes) add(row,'span','Operand preview','nx-muted');
+  if (options.length<=4) {
+    for (const w of options) {
+      const text = w.index+' → '+w.range;
+      if (!lanes) add(row,'code',text);
+      else {
+        const pick = button(row,text,()=>followWindow(w));
+        pick.setAttribute('aria-pressed',String(state.routeBits===w.lane));
+      }
+    }
+  } else {
+    add(row,'span',number(options.length)+' candidate indices','nx-muted');
+    const picker = add(row,'select');
+    picker.setAttribute('aria-label','Candidate read index');
+    for (const w of options) option(picker,String(w.index),String(w.index));
+    const value = add(row,'code');
+    value.setAttribute('role','status');
+    if (lanes) picker.selectedIndex = options.findIndex(w=>w.lane===state.routeBits);
+    const preview = ()=>{ value.textContent = '→ '+options[picker.selectedIndex].range; };
+    picker.onchange = lanes ? ()=>followWindow(options[picker.selectedIndex]) : preview;
+    preview();
+  }
+  if (read.review_arithmetic)
+    add(panel,'div','Index arithmetic can add mux inputs. Check the mapped D pins.','nx-window-review');
 }
 
 // Only expand the selected route. Positive IDs name steps, negative IDs
@@ -199,7 +264,7 @@ function pathTab(state,tab,box) {
       const evidence = add(info,'div',null,'nx-bit-map');
       add(evidence,'span',dependency);
       add(evidence,'code',leaf(a.name)+ranges[0]+' → '+leaf(b.name)+ranges[1]);
-      if (step.possible) add(evidence,'small','Selection may vary at this step.');
+      if (step.possible && !step.indexed_read) add(evidence,'small','Selection may vary at this step.');
     }
     if (i===path.length) add(info,'p',input+' · '+clockLabel(b.domain));
     if (i===0) add(info,'p',clockLabel(a.domain));
@@ -228,6 +293,7 @@ function pathTab(state,tab,box) {
     const declaration = !i && launch===a && a.writes?.length>1;
     add(source,'div',(declaration ? 'Declaration · multiple writes · ' : '')+
       (location || 'No RTL location recorded'),'nx-file');
+    if (step.indexed_read) indexedWindows(source,step.indexed_read,edge,state);
     if (rtl && step.file) renderExcerpt(add(source,'div',null,'nx-lines'),step);
     else if (step.file) add(source,'p','Run with --rtl-context to include source excerpts.','nx-muted');
   });

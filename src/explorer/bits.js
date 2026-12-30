@@ -25,6 +25,15 @@ function extraPath(edge,index) {
   return Array.isArray(edge.morePaths) ? edge.morePaths[index] : edge.morePaths;
 }
 
+function selectMapping(state,map,lane,ordered) {
+  saveView();
+  state.mapping = ordered && (lane===map.primary || lane===map.alternate) ? null : lane;
+  state.branch = lane===map.alternate ? 1 : 0;
+  delete state.hop;
+  inspect(state);
+  drawGraph(state);
+}
+
 function bitsTab(state,tab,box,edge,ordered) {
   const {a,b,bitMap:map} = edge;
   const button = tab('Bits · '+number(map.count),()=>{
@@ -65,12 +74,7 @@ function bitsTab(state,tab,box,edge,ordered) {
       add(box,'p','Partial mapping · further dependencies may be missing.','nx-muted');
     const rows = add(box,'div',null,'nx-bit-rows');
     function choose(lane) {
-      saveView();
-      state.mapping = ordered && (lane===map.primary || lane===map.alternate) ? null : lane;
-      state.branch = lane===map.alternate ? 1 : 0;
-      delete state.hop;
-      inspect(state);
-      drawGraph(state);
+      selectMapping(state,map,lane,ordered);
       box.querySelector('[data-mapping][aria-pressed=true]')?.focus({preventScroll:true});
     }
     function render() {

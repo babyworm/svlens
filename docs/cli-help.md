@@ -448,6 +448,13 @@ and diagnostic evidence. Share it with the same care as the RTL.
    `meta`. The inspector shows clock edges, reset details, RTL locations and
    possible writes when recorded. Use **Signals** to start from any exported
    signal, including one without a finding.
+   On a CDC **Path**, select a step with an indexed read. The inspector
+   shows each candidate index and its range on the operand. For a direct
+   FF connection with complete matching lanes, selecting an index also
+   highlights that lane in the graph and **Bits** tab. **Operand preview**
+   leaves the route unchanged when the mapping cannot be established.
+   An index arithmetic advisory means the target synthesis tool may retain
+   extra mux inputs. Compare the mapped D pins before excluding a path.
 3. Set **Depth** from 1 to 5 to change the visible neighbourhood. This leaves
    analysis limits unchanged. Select **Pair only** on a CDC path to focus
    on its two endpoints. Select it again to restore the previous depth.

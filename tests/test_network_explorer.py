@@ -19,6 +19,7 @@ sys.path.insert(0, str(BENCH.parent / "cdc_structural"))
 from routes.bit_maps.check_maps import RTL as mapped_rtl
 from routes.bit_maps.check_maps import with_wires
 from routes.fsm_influence.check_fsm import cases as fsm_influence_cases
+from routes.index_reads.check_reads import cases as indexed_cases
 from tasks.bindings.boundaries.check_labels import undriven
 from tasks.bindings.effects.check_labels import order_probes
 from tasks.bounded.check_labels import cases as bounded_tasks
@@ -867,6 +868,66 @@ clock -name aclk -domain D -period 10
                 self.finding(row["id"], row["id"])
                 self.page.locator(f'#nx-path [data-hop-name$=".{name}"]').click()
                 self.assertEqual(self.path_bits(kind), (source, "capture_q"))
+
+    def test_indexed_read_paths_explain_index_direction_and_possible_mapping_changes(self):
+        designs = {k: rtl for k, rtl, _ in indexed_cases()}
+        for name, src, expected, review in (
+            ("carry", "payload", ("2 → [2:1]", "3 → [3:2]"), True),
+            ("carry", "addr", ("2 → [2:1]", "3 → [3:2]"), True),
+            ("spaced_up", "payload", ("1 → [1:2]", "5 → [5:6]"), False),
+        ):
+            with self.subTest(name=name, src=src):
+                report = self.open_report("cdc", "top", "--rtl-context", rtl=designs[name])
+                row, = [r for r in report["crossings"] if r["source"] == "top." + src]
+                self.finding(row["id"], row["id"])
+                self.page.locator('#nx-path [data-hop-name="top.q"]').click()
+                panel = self.page.locator("#nx-details .nx-windows")
+                expect(panel).to_contain_text("index -: 2" if name == "carry" else "index +: 2")
+                for text in expected:
+                    expect(panel).to_contain_text(text)
+                expect(panel.locator(".nx-window-review")).to_have_count(int(review))
+                if src == "addr":
+                    expect(panel.locator("button")).to_have_count(0)
+                else:
+                    panel.get_by_role("button", name=expected[-1]).click()
+                    self.assertEqual(self.path_bits("Possible dependency"),
+                                     ("payload" + expected[-1].split()[-1], "q[1:0]"))
+                expect(self.inspector.locator(".nx-lines")).to_contain_text("q <= payload[")
+                self.page.locator('#nx-path [data-hop-name="top.' + src + '"]').click()
+                expect(panel).to_have_count(0)
+
+    def test_indexed_read_links_all_direct_filter_windows_to_the_selected_graph_lane(self):
+        path = BENCH.parent / "opentitan/spi_filter/filter.sv"
+        report = self.open_report("cdc", "top", path=path)
+        row, = [r for r in report["crossings"] if r["source"] == "top.cfg_q" and r["rule"] == "Ac_cdc01"]
+        self.finding(row["id"], row["id"])
+        self.page.locator('#nx-path [data-hop-name="top.cmd_filter"]').click()
+        picker = self.inspector.get_by_label("Candidate read index")
+        expect(picker.locator("option")).to_have_count(128)
+        for idx in (254, 2, 0, 54):
+            picker.select_option(str(idx))
+            expect(picker).to_have_value(str(idx))
+            self.assertEqual(self.path_bits("Possible dependency"),
+                             (f"cfg_q[{idx + 1}:{idx}]", "cmd_filter[1:0]"))
+            expect(self.inspector.locator(".nx-windows")).to_contain_text(f"→ [{idx + 1}:{idx}]")
+        self.page.locator("#nx-route-select").select_option(index=1)
+        expect(picker).to_have_value("2")
+
+    def test_indexed_read_preview_never_relabels_a_permuted_launch_bus(self):
+        path = BENCH.parent / "opentitan/spi_filter/filter.sv"
+        rtl = path.read_text().replace("    always_ff @(posedge dst_clk",
+                                       "    wire [255:0] flipped = {cfg_q[127:0], cfg_q[255:128]};\n"
+                                       "    always_ff @(posedge dst_clk").replace("<= cfg_q[", "<= flipped[")
+        report = self.open_report("cdc", "top", rtl=rtl)
+        row, = [r for r in report["crossings"] if r["source"] == "top.cfg_q" and r["rule"] == "Ac_cdc01"]
+        self.finding(row["id"], row["id"])
+        self.page.locator('#nx-path [data-hop-name="top.cmd_filter"]').click()
+        panel = self.inspector.locator(".nx-windows")
+        expect(panel).to_contain_text("Operand preview")
+        original = self.path_bits("Possible dependency")
+        panel.get_by_label("Candidate read index").select_option("254")
+        expect(panel).to_contain_text("→ [255:254]")
+        self.assertEqual(self.path_bits("Possible dependency"), original)
 
     def test_path_bits_keep_variable_selections_local_to_the_branch(self):
         self.open_path("candidates")

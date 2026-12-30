@@ -92,6 +92,8 @@ checks, conditional results and unresolved checks separate. A
 witness. The two autonomous positive controls must reach the capture
 on their first parent event. See the [phase controls](phase/README.md)
 for the paired SGDC runs with and without a shared clock domain.
+The [reset release cases](release/README.md) check both polarities,
+auxiliary clocks and the first three generated edges after a two-FF release.
 
 In `results.csv`, `grade` evaluates the original circuit. The
 `if_reused` column records what would go wrong if the verdict for

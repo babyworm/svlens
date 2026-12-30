@@ -89,3 +89,29 @@ A witness demonstrates a possible binary sequence under independent
 first-load arrivals. The model does not establish physical pulse
 width, feasible delay order, filtering, metastability, or capture in a
 sampling aperture. A missing witness cannot establish glitch freedom.
+
+## Reproduce a diagnostic
+
+Run these commands after creating the stage directories above.
+
+```sh
+python3 -B test_probes.py
+python3 -B score_probes.py /path/to/svlens out --save result.json --strict
+```
+
+The [scorer](score_probes.py) evaluates each reported expression using
+the one-bit operators in this fixture. It verifies all 64 settled launch
+states, every change of D in the indicated order and, for a condition,
+the experiment with that input flipped. A diagnostic is invalid if it
+comes with a temporal data-hold counterexample. These checks apply to
+the settled-absent sources with a warning. Use the [parent score](../README.md)
+to count missed dependencies and extra graph paths.
+
+The per-stage `_role` count asks if the source plays the same part in
+any order or input assignment. The stricter `_replay` count requires
+the reported fixed inputs, number of loads, D sequence and applicable
+flipped sequence. Pin identifiers are local to each synthesis stage.
+The scorer searches that stage's orders and records one matching order
+if it finds one. It cannot prove that the same physical pin switched.
+The `--strict` option requires at least one probe and a replay after
+proc for every warning on a settled-absent source in this fixture.

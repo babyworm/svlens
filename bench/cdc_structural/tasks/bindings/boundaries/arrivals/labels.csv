@@ -1,0 +1,12 @@
+case,invert,noopt,proc,opt,synth,pulse,unknown,overlap
+alias_ternary,0,1,0,0,0,,,
+repeated_not,1,1,1,0,0,,,
+repeated_not_inner,1,1,1,0,0,,,
+repeated_not_actual,1,1,1,0,0,,,
+binary_identity,0,1,0,0,0,,,
+xor_lane,0,1,0,0,0,,,
+complementary_if,0,2,2,0,0,,01,
+binary_case,0,2,2,0,0,,01,01
+binary_casez,0,2,2,0,0,,01,01
+gap,0,2,2,2,2,1,,
+overlap,0,2,2,2,2,0,,

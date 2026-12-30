@@ -15,6 +15,9 @@ from bench.cdc_structural.tasks.bindings.actuals.check_labels import (
     controls as actual_controls,
 )
 from bench.cdc_structural.tasks.bindings.actuals.designs import order_probe
+from bench.cdc_structural.tasks.bindings.boundaries.arrivals.check_arrivals import (
+    designs as arrival_cases,
+)
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
     cases as boundary,
 )
@@ -256,6 +259,24 @@ class BoundedTasks(unittest.TestCase):
 
     def test_function_branches_preserve_both_result_inputs_and_other_arguments(self):
         self.check_branch_cases("function_branches")
+
+    def test_reconvergent_arrivals_keep_the_warning_when_only_the_settled_value_is_known(self):
+        # Two positive binary pulse controls and three unknown/overlap controls.
+        controls = {"gap", "overlap", "complementary_if", "binary_case", "binary_casez"}
+        examples = dict(arrival_cases())
+        for name in sorted(controls):
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=name, args=args):
+                    rows, net = analyze(BIN, examples[name], (*args, "--network-json"), graph=True)
+                    pair = ("top.t", "top.q")
+                    row, = [r for r in rows if (r["source"], r["dest"]) == pair]
+                    self.assertEqual((row["rule"], row["category"]), ("Ac_cdc01", "VIOLATION"))
+                    check = row["hold_check"]
+                    self.assertEqual(check["status"], "unproven")
+                    self.assertTrue(check["settled_data_independent"])
+                    self.assertIn("glitch", row["recommendation"])
+                    role = "data" if name in ("gap", "overlap") else "control"
+                    self.assertEqual(observe(net)[pair][0]["role"], role)
 
     def test_complementary_branches_cover_both_binary_values_without_hiding_gaps(self):
         self.check_branch_cases("complementary_branches")

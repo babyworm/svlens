@@ -130,8 +130,8 @@ endmodule
             counts[stage + "_xz_differences"] += 1
 
 
-def cone(netlist, dest):
-    """Trace one capture, keeping each distinct launch fanout pin."""
+def endpoints(netlist, dest):
+    """Check the launch and capture clocks before cutting fanout pins."""
     mod = netlist["modules"]["top"]
 
     def bit(name):
@@ -165,7 +165,12 @@ def cone(netlist, dest):
             if flop(src, "src_clk")["D"] != [bit(src + "_i")]:
                 raise ValueError(f"Wrong launch wiring for {src}")
             launches[bit(src)] = src
-    receiver = flop(dest, "dst_clk")
+    return mod, drivers, launches, flop(dest, "dst_clk")
+
+
+def cone(netlist, dest):
+    """Trace one capture, keeping each distinct launch fanout pin."""
+    mod, drivers, launches, receiver = endpoints(netlist, dest)
     (root,) = receiver["D"]
     # An optimized FF may implement a mux arm with synchronous reset.
     stack = [(root, False)] + [(v, True) for pin in ("SRST", "R") for v in receiver.get(pin, [])]

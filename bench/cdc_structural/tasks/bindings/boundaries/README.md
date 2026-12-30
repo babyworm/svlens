@@ -105,3 +105,6 @@ equivalence.
 X on `q` and the correct low bit on `snapshot` for all 16 input vectors.
 Yosys `check -assert` must specifically flag the undriven high lane.
 This control contributes no positive or negative CDC pairs.
+
+The [arrival-order check](arrivals/README.md) separates binary pulses,
+unknown values and overlapping selects on the same receiver.

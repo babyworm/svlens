@@ -5527,6 +5527,21 @@ static std::vector<svlens::IndexMask> writtenRows(const FFNode& ff, slang::Const
     return writes;
 }
 
+// A row mask can exceed the write projection budget while every packed
+// suffix above the row address still names the same columns in each word.
+static BitRange fixedColumns(const slang::ast::Expression& target) {
+    BitRange columns{0, widthOf(target)};
+    const auto* field = &target;
+    while (isSelect(*field) && selectedBase(*field).type->isIntegral()) {
+        const auto part = constantPart(*field);
+        if (!part)
+            return {};
+        columns = shifted(columns, part->lo);
+        field = &selectedBase(*field);
+    }
+    return columns;
+}
+
 // A control dependency covers every Q/D pair in its rectangle. If the
 // retained rectangles cover the entire pair of FFs, dropped control
 // occurrences cannot add a pin. A data occurrence could add another role.
@@ -5605,13 +5620,16 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
         std::vector<BitRange> columns;
         for (const auto* target : ff->targets) {
             const auto write = signalBits(*target, false, nullptr, ff->storage_depth);
-            if (!write || !write->exact || write->stride != stride || write->count != ff->storage_depth ||
-                write->bits.lo < 0 || write->bits.hi > stride || write->bits.empty() ||
-                (write->bits.lo == 0 && write->bits.hi == stride)) {
+            BitRange part;
+            if (write && write->exact && write->stride == stride && write->count == ff->storage_depth)
+                part = write->bits;
+            else if (context.written_rows.contains(ff.get()))
+                part = fixedColumns(*target);
+            if (part.lo < 0 || part.hi > stride || part.empty() || (part.lo == 0 && part.hi == stride)) {
                 columns.clear();
                 break;
             }
-            columns.push_back(write->bits);
+            columns.push_back(part);
         }
         if (!columns.empty())
             context.written_columns.emplace(ff.get(), merged(std::move(columns)));

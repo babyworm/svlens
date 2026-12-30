@@ -226,3 +226,11 @@ the address, data, clock and enable pins. The 256 simulation samples use
 a shared row in the selected group and toggle both data inputs. Unwritten
 rows in the fixed-writer cases have no expected value. The route checks
 compare the full incoming FF set and `Ac_cdc01` sources in both modes.
+
+Another 32 designs write even-low and odd-high columns on clock A.
+Clock B writes the complementary row and column pairs. Both a fixed
+address and a variable address exercise each of these four choices,
+directly and through a word wire. Yosys checks which two column enables
+each port drives. The 512 Icarus samples cover every input combination
+at the first row of each group. The graph must retain one writer and
+the matching Q pin in every reachable row.

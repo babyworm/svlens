@@ -532,6 +532,22 @@ endmodule
                 self.assertCountEqual(incoming, ["top.mem[1]", "top.mem"])
                 self.assertEqual([r["source"] for r in rows if r["rule"] == "Ac_cdc01"], ["top.mem[1]"])
 
+    def test_read_uses_the_writer_of_both_the_row_and_column(self):
+        for descending, alias, fixed, odd, high, rtl in ram_writers.column_cases():
+            with self.subTest(descending=descending, alias=alias, fixed=fixed, odd=odd, high=high):
+                rows, net = self.run_case(rtl)
+                incoming = [(net["nodes"][a], ref) for (a, b, *_), ref in zip(net["edges"], net["edge_bits"], strict=True)
+                            if net["nodes"][b]["name"] == "top.q"]
+                self.assertEqual(len(incoming), 1)
+                (source, ref), = incoming
+                self.assertEqual(source["clock"], "top.a" if odd == high else "top.b")
+                self.assertTrue(source["name"].endswith("[3:2]" if high else "[1:0]"))
+                alarms = [r["source"] for r in rows if r["dest"] == "top.q" and r["rule"] == "Ac_cdc01"]
+                self.assertEqual(alarms, [source["name"]] if odd == high else [])
+                selected = [int(odd)] if fixed else range(int(odd), 1024, 2)
+                expected = {((i if descending else 1023 - i) * 4 + (3 if high else 1), 0, "data") for i in selected}
+                self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), expected)
+
     def test_deep_ram_folding_excludes_fixed_address_register_updates(self):
         for n in (2, 4, 16):
             for shared in (False, True):

@@ -36,6 +36,9 @@ class GuardDomains(unittest.TestCase):
     def test_wrong_clock(self):
         self.reject(Sample("task_if", "ctrl_pos"), "posedge ctrl_clk", "posedge dst_clk")
 
+    def test_inverted_wire(self):
+        self.reject(Sample("mux", "ctrl_pos", True), "enable = tap", "enable = ~tap", "wrong (selector alias|mux inputs)")
+
     def test_wrong_fallback(self):
         self.reject(Sample("mux", "dst_pos"), "src : 1'b0", "src : 1'b1", "wrong mux inputs")
 

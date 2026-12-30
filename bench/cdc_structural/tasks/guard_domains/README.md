@@ -27,15 +27,18 @@ python3 -B "$b/test_guard_domains.py"
 python3 -B "$b/check_labels.py" --save build/guard-domains
 ```
 
-Omit `--save` to discard generated files. The verifier runs 1,344 binary
-RTL vectors. It varies the source bit and the three selector values
+Omit `--save` to discard generated files. Each row also runs with two intervening
+wires. The simulator checks 2,688 binary vectors across 42 designs.
+It varies the source bit and the three selector values
 independently. Each trace records the selector after those three edges,
 stage1 after the next destination rise and q one rise later.
 
-Yosys native and Slang check 42 lowered netlists for FF clock pins and
+Yosys native and Slang check 84 lowered netlists for FF clock pins and
 polarities, mux arms and control, the stage1 to stage2 connection and the
-output. The tests require both simulation and native pin checks to detect
-a reversed selector edge, a changed clock and a nonzero fallback.
+output. The two wire names must refer to the original signal or a
+chain of width-preserving buffers. Both simulation and native pin checks
+must reject a reversed selector edge, a changed clock, a nonzero fallback
+and an inverted wire.
 
 These facts describe ideal binary behavior under the stated stimuli and
 the synthesized topology. No clock relationship, physical CDC safety,

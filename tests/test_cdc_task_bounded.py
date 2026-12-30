@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 from dataclasses import replace
-from itertools import chain
+from itertools import chain, product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -299,7 +299,7 @@ endmodule"""
                 self.assertEqual(actual, case.roles)
 
     def test_guard_domain_depends_on_the_selector_edge_in_every_form(self):
-        for case in guard_domains.cases():
+        for case in chain(guard_domains.cases(), (replace(c, via_wire=True) for c in guard_domains.cases())):
             with self.subTest(name=case.name):
                 rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
                 local = case.selector_clock == "dst_clk" and case.selector_edge == "posedge"
@@ -307,7 +307,7 @@ endmodule"""
                 data, = (row for row in rows if row["source"] == "top.src")
                 expected = ("INFO", "two_ff") if local else ("VIOLATION", "none")
                 self.assertEqual((data["category"], data["sync_type"]), expected)
-                self.assertEqual(data["capture_conditions"], ["sel"])
+                self.assertEqual(data["capture_conditions"], ["enable" if case.via_wire else "sel"])
                 connections = observe(net)
                 for name, role in (("src", "data"), ("sel", "control")):
                     route, = connections[("top." + name, "top.stage1")]
@@ -318,6 +318,16 @@ endmodule"""
                     for clue in ("top.sel", f"{case.selector_edge} {case.selector_clock}", "posedge dst_clk"):
                         self.assertIn(clue, data["rationale"])
 
+    def test_guard_domain_does_not_accept_a_modified_or_ambiguous_wire(self):
+        for site in ("mux", "task_if"):
+            rtl = guard_domains.Sample(site, "dst_pos", True).rtl
+            for expr in ("tap & sel_i", "tap; assign enable = sel_i", "sel_i"):
+                with self.subTest(site=site, expr=expr):
+                    body = rtl.replace("assign enable = tap;", f"assign enable = {expr};")
+                    rows, _ = analyze(BIN, body, ("--network-json",), graph=True)
+                    data, = (row for row in rows if row["source"] == "top.src")
+                    self.assertEqual((data["category"], data["sync_type"]), ("VIOLATION", "none"))
+
     def test_guard_domain_requires_matching_sgdc_period_and_waveform(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "guard.sgdc")
@@ -326,9 +336,9 @@ endmodule"""
                 path.write_text("current_design top\nclock -name src_clk -domain A -period 11\n"
                                 "clock -name dst_clk -domain B -period 10 -edge {0 5}\n"
                                 f"clock -name ctrl_clk -domain {ctrl}\n")
-                for site in guard_domains.SITES:
-                    with self.subTest(site=site, ctrl=ctrl):
-                        rtl = guard_domains.Sample(site, "ctrl_pos").rtl
+                for site, via_wire in product(guard_domains.SITES, (False, True)):
+                    with self.subTest(site=site, ctrl=ctrl, via_wire=via_wire):
+                        rtl = guard_domains.Sample(site, "ctrl_pos", via_wire).rtl
                         rows, _ = analyze(BIN, rtl, ("--sgdc", str(path), "--network-json"), graph=True)
                         data, = (row for row in rows if row["source"] == "top.src")
                         expected = ("INFO", "two_ff") if matched else ("VIOLATION", "none")

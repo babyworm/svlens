@@ -9,9 +9,9 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING or __package__:
-    from .designs import cases
+    from .designs import Sample, cases
 else:
-    from designs import cases
+    from designs import Sample, cases
 
 from bench.cdc_structural.tasks.bindings.branch_effects.check_labels import run
 
@@ -60,6 +60,15 @@ def pins(work, case, frontend):
         if test["type"] != "$logic_not":
             raise ValueError(f"{case.name}: expected a zero test")
         select = test["connections"]["A"]
+    if case.via_wire:
+        if select != wires["enable"]:
+            raise ValueError(f"{case.name}: selector bypassed its alias")
+        for src in ("tap", "sel"):
+            if select != wires[src]:
+                buf = drivers[select[0]]
+                if buf["type"] != "$buf" or buf["connections"] != {"A": wires[src], "Y": select}:
+                    raise ValueError(f"{case.name}: wrong selector alias")
+            select = wires[src]
     if len(select) != case.width or select != wires["sel"]:
         raise ValueError(f"{case.name}: wrong mux selector")
     if d_pin("stage2", "dst_clk") != wires["stage1"]:
@@ -114,6 +123,7 @@ endmodule
 def verify(out):
     suite = list(cases())
     labels(suite)
+    suite += [Sample(c.site, c.domain, True) for c in suite]
     vectors = checks = 0
     for case in suite:
         work = out / case.name

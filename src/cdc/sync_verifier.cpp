@@ -1,6 +1,7 @@
 #include "sv-cdccheck/sync_verifier.h"
 #include "bit_model.h"
 #include "slang/ast/symbols/VariableSymbols.h"
+#include "slang/ast/types/Type.h"
 #include "sv-cdccheck/sdc_parser.h"
 
 #include <algorithm>
@@ -27,29 +28,16 @@ struct ResolvedFFDriver {
     bool inverted;
 };
 
-AliasPredecessors buildAliasPredecessors(const ClockDatabase& clock_db, bool includeResetInversions = false) {
-    AliasPredecessors predecessors;
-    for (const auto& [source, destinations] : clock_db.directed_aliases) {
+void addPredecessors(AliasPredecessors& target, const auto& aliases, bool inverted = false) {
+    for (const auto& [source, destinations] : aliases)
         for (const auto& dest : destinations)
-            predecessors[dest].emplace_back(source, false);
-    }
-    if (includeResetInversions) {
-        for (const auto& [source, destinations] : clock_db.reset_inversions) {
-            for (const auto& dest : destinations)
-                predecessors[dest].emplace_back(source, true);
-        }
-        for (const auto& [source, destinations] : clock_db.reset_selected_aliases) {
-            for (const auto& dest : destinations)
-                predecessors[dest].emplace_back(source, false);
-        }
-    }
-    return predecessors;
+            target[dest].emplace_back(source, inverted);
 }
 
-// Resolve the asserted level only across unique reset aliases. A mux or
-// ambiguous bit selection cannot establish that two reset pins are tied.
-std::optional<SignalLevel> resetRoot(SignalLevel pin, const AliasPredecessors& predecessors,
-                                     const ClockDatabase* clocks, const std::unordered_set<std::string>& ambiguous) {
+// A mux, multi-driver or cycle cannot establish a unique pin origin.
+std::optional<SignalLevel> uniqueAliasRoot(SignalLevel pin, const AliasPredecessors& predecessors,
+                                           const ClockDatabase* clocks,
+                                           const std::unordered_set<std::string>& ambiguous) {
     std::unordered_set<std::string> seen;
     while (seen.insert(pin.path).second) {
         // A second driver (e.g. a gate) may have no alias edge.
@@ -822,7 +810,7 @@ void SyncVerifier::reviewSgdcPorts(std::vector<CrossingReport>& boundaries) cons
             const auto* ff = it->second;
             const auto* reset = clock_db_->declaredReset(*ff);
             if (reset) {
-                const auto root = resetRoot(ff->async_guard, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
+                const auto root = uniqueAliasRoot(ff->async_guard, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
                 if (reset->path == source || (root && root->path == source)) {
                     allProtected = false;
                     continue;
@@ -1118,7 +1106,7 @@ void SyncVerifier::detectResetSyncIssues() {
         bool operator==(const ResetDriver&) const = default;
     };
     auto uniqueRoute = [&](const std::string& path, const ResolvedFFDriver& expected) {
-        const auto root = resetRoot({path, true}, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
+        const auto root = uniqueAliasRoot({path, true}, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
         const auto it = root ? ff_by_path_.find(root->path) : ff_by_path_.end();
         return it != ff_by_path_.end() && it->second == expected.ff && root->high != expected.inverted;
     };
@@ -1342,6 +1330,24 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
             violation_counter_ = std::max(violation_counter_, std::stoi(digits));
     }
 
+    // Keep reset-only arcs out of the selector walk.
+    AliasPredecessors direct;
+    if (clock_db_)
+        addPredecessors(direct, clock_db_->directed_aliases);
+    auto controlEdge = [&](const std::string& path, const FFNode& dest,
+                           const slang::ast::ValueSymbol* selector = nullptr) -> const FFEdge* {
+        if (!direct.contains(path)) {
+            const auto* gate = findEdge(path, dest.hier_path);
+            return gate && (!selector || (gate->source && gate->source->variable == selector)) ? gate : nullptr;
+        }
+        const auto root = uniqueAliasRoot({path, true}, direct, clock_db_, ambiguous_ff_paths_);
+        const auto* gate = root ? findEdge(root->path, dest.hier_path) : nullptr;
+        if (!gate || !gate->source || !gate->source->variable ||
+            (selector && !selector->getType().isMatching(gate->source->variable->getType())))
+            return nullptr;
+        return gate;
+    };
+
     // Phase 1: Detect sync patterns (existing)
     for (auto& crossing : crossings_) {
         // Ac_cdc05 records describe a flop's clock, not a data transfer; a
@@ -1381,15 +1387,16 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         // rather than data. A copy downstream cannot resolve that ambiguity.
         const bool unresolved = edge && edge->has_comb_logic && edge->bit_mapping_missing;
         bool multiple = dest_ff && !dest_ff->self_shift && (dest_ff->overlaps || isMixture(*dest_ff));
+        const FFEdge* selected_gate = nullptr;
         if (dest_ff && dest_ff->selected_copy.selector && edge && !dest_ff->overlaps && dest_ff->width == 1 &&
             edge->source && edge->source->variable == dest_ff->selected_copy.data) {
             // Accept a selected copy only with a direct, independent control
             // edge from a register in the receiving clock domain.
             const auto* selector = dest_ff->selected_copy.selector;
-            const auto* gate = findEdge(selector->getHierarchicalPath(), dest_ff->hier_path);
-            multiple = !gate || !gate->source || gate->source->variable != selector || gate->dest != dest_ff ||
-                       !gate->source->domain || !dest_ff->domain || gate->bit_mapping_partial ||
-                       gate->bit_mapping_missing || gate->bit_routes.empty() ||
+            const auto* gate = controlEdge(selector->getHierarchicalPath(), *dest_ff, selector);
+            selected_gate = gate;
+            multiple = !gate || !gate->source || gate->dest != dest_ff || !gate->source->domain || !dest_ff->domain ||
+                       gate->bit_mapping_partial || gate->bit_mapping_missing || gate->bit_routes.empty() ||
                        !std::ranges::all_of(gate->bit_routes, &BitRoute::control);
         }
         // An intermediate wire can hide multiple inputs from the first
@@ -1412,9 +1419,9 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         // both feed the first D pin. A downstream copy cannot synchronize
         // a second launch domain controlling which value is sampled.
         if (stages >= 2 && dest_ff && dest_ff->width == 1 && dest_ff->domain &&
-            (dest_ff->plain_capture || dest_ff->selected_copy.selector)) {
+            (dest_ff->plain_capture || selected_gate)) {
             for (const auto& path : dest_ff->load_condition_reads) {
-                const auto* gate = findEdge(path, dest_ff->hier_path);
+                const auto* gate = selected_gate ? selected_gate : controlEdge(path, *dest_ff);
                 if (!gate || !gate->source || !gate->source->domain || gate->dest != dest_ff ||
                     sameCaptureDomain(gate->source->domain, dest_ff->domain) ||
                     (!gate->control_only && !std::ranges::any_of(gate->bit_routes, &BitRoute::control)))
@@ -1508,7 +1515,11 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
     detectSyncedEnableCapture();
 
     // Gray encoding and async reset checks use the same reset aliases.
-    reset_predecessors_ = clock_db_ ? buildAliasPredecessors(*clock_db_, true) : AliasPredecessors{};
+    reset_predecessors_ = std::move(direct);
+    if (clock_db_) {
+        addPredecessors(reset_predecessors_, clock_db_->reset_inversions, true);
+        addPredecessors(reset_predecessors_, clock_db_->reset_selected_aliases);
+    }
 
     // Phase 3: Detect reconvergence. Bit-level analysis only flags
     // crossings whose bits actually meet downstream; the legacy
@@ -1717,8 +1728,8 @@ bool SyncVerifier::hasGrayForm(const FFNode& ff) const {
             return false;
         if (a.path == b.path)
             return a.high == b.high;
-        const auto root = resetRoot(a, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
-        return root && root == resetRoot(b, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
+        const auto root = uniqueAliasRoot(a, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
+        return root && root == uniqueAliasRoot(b, reset_predecessors_, clock_db_, ambiguous_ff_paths_);
     };
     return sameReset() && ff.update_guard && ff.update_guard == counter->update_guard &&
            (ff.gray_next.empty() || ff.gray_next == counter->counter_next);
@@ -3353,7 +3364,8 @@ void SyncVerifier::detectDataAsClock() {
     if (!clock_db_)
         return;
 
-    const auto predecessors = buildAliasPredecessors(*clock_db_);
+    AliasPredecessors predecessors;
+    addPredecessors(predecessors, clock_db_->directed_aliases);
 
     for (const auto& clock : clock_db_->sources) {
         // An explicitly modeled generated clock carries timing intent. This

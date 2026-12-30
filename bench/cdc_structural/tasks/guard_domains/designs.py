@@ -21,6 +21,7 @@ DOMAINS = {
 class Sample:
     site: str
     domain: str
+    via_wire: bool = False
     stages = 2
 
     def __post_init__(self):
@@ -29,7 +30,7 @@ class Sample:
 
     @property
     def name(self):
-        return f"guard_{self.site}_{self.domain}"
+        return f"guard_{self.site}_{self.domain}" + ("_wire" if self.via_wire else "")
 
     @property
     def selector_edge(self):
@@ -48,7 +49,13 @@ class Sample:
         rtl = Receiver(self.site).rtl
         if self.selector_clock == "ctrl_clk":
             rtl = rtl.replace("dst_clk, src_i", "dst_clk, ctrl_clk, src_i")
-        return rtl.replace("posedge dst_clk) sel", f"{self.selector_edge} {self.selector_clock}) sel")
+        rtl = rtl.replace("posedge dst_clk) sel", f"{self.selector_edge} {self.selector_clock}) sel")
+        if self.via_wire:
+            size = "[1:0] " if self.width == 2 else ""
+            before, after = rtl.split("sel <= sel_i;")
+            before += f"sel <= sel_i;\n    wire {size}tap = sel;\n    wire {size}enable;\n    assign enable = tap;"
+            rtl = before + after.replace("sel", "enable")
+        return rtl
 
 
 def cases():

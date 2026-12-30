@@ -5775,6 +5775,8 @@ private:
                     if (divider_ && !replayDivider(*divider_)) {
                         clock_replay_ = divider_->blocked;
                         doubt_ = divider_->reason;
+                        if (divider_->blocked->cycle)
+                            explainDriver(divider_->edge, *divider_->blocked);
                         return Outcome::Changes;
                     }
                     noteStarts();

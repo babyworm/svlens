@@ -214,7 +214,13 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     if (hold?.clock_replay) {
       const stop = hold.clock_replay;
       result.push('Clock replay blocked after ' + stop.candidate_rounds + ' candidate rounds.' + progress(stop));
-      if (['parent_depth','stationary_driver','control_reasserted'].includes(stop.blocker)) {
+      if (stop.blocker === 'cycle_without_edge' && stop.cycle) {
+        const {start,period,state_bits,reset,reset_active} = stop.cycle;
+        result.push('Stopped at candidate step ' + stop.failed_step + ' after ' + stop.parent_edges + ' parent edges.',
+          'After releasing ' + reset + '=' + reset_active + ', all ' + state_bits +
+          ' divider bits repeat from parent edge ' + start + ' every ' + period +
+          ' parent edges without the required edge. Check the reset history and mode assumptions.');
+      } else if (['parent_depth','stationary_driver','control_reasserted'].includes(stop.blocker)) {
         result.push('Stopped at candidate step ' + stop.failed_step + ' after ' + stop.parent_edges + ' parent edges.',
           stop.blocker === 'parent_depth' ? 'Increase --data-hold-depth to allow more parent edges.' :
           stop.blocker === 'control_reasserted' ? 'The internal control asserted again. Check for an asynchronous reset.' :

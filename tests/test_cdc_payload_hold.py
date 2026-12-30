@@ -1527,6 +1527,8 @@ set_case_analysis -name enable -value 1
                                                      "reset": "cycle_driver.rst_n", "reset_active": 0})
                     self.assertIn("3 parent edges", hold["reason"])
                     self.assertNotIn("--data-hold-depth", hold["reason"])
+                    phase = [pin for pin in stop["driver_inputs"] if pin.get("register") == "cycle_driver.phase"]
+                    self.assertEqual({pin["signal"] for pin in phase}, {f"cycle_driver.phase[{i}]" for i in range(3)})
 
     def test_divider_cycle_preserves_late_real_edges_reset_reassertion_and_short_depth(self):
         late = self.divider_cycle("LATE")

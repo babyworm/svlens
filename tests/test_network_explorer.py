@@ -1941,6 +1941,33 @@ set_case_analysis -name enable -value 1
                 expect(details).to_contain_text("--data-hold-depth")
                 expect(details).not_to_contain_text("timing of this internal clock is unknown")
 
+    def test_divider_cycle_shows_the_repeat_and_no_counterexample_steps(self):
+        path = Path(__file__).resolve().parents[1] / "bench/data_hold/divider_replay/cycle"
+        report = self.open_report("cdc", "cycle_driver", "-D", "PREFIX", "--sgdc", path / "mode.sgdc",
+                                  "--data-hold-direct", "cycle_driver.stage1", path=path / "cycle.sv")
+        row, = [r for r in report["crossings"]
+                if r["source"] == "cycle_driver.payload" and r["dest"] == "cycle_driver.stage1"]
+        self.finding(row["id"], row["id"])
+        tabs = self.inspector.locator("#nx-evidence-tabs")
+        expect(tabs.get_by_role("button", name="Events")).to_have_count(0)
+        tabs.get_by_role("button", name="Evidence").click()
+        details = self.page.locator("#nx-details")
+        for hint in ("candidate step 2", "4 divider bits", "parent edge 1", "every 3 parent edges",
+                     "cycle_driver.rst_n=0", "without the required edge"):
+            expect(details).to_contain_text(hint)
+        expect(details).not_to_contain_text("timing of this internal clock is unknown")
+        expect(details).not_to_contain_text("--data-hold-depth")
+        clocks = tabs.get_by_role("button", name="Clocks", exact=True)
+        clocks.click()
+        phase = details.locator('[data-follow="cycle_driver.phase"]')
+        expect(phase).to_contain_text("3 bits")
+        phase.click()
+        expect(self.page.locator("#nx-current")).to_have_text("cycle_driver.phase")
+        self.page.locator("#nx-back").click()
+        expect(clocks).to_have_attribute("aria-pressed", "true")
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator("#detail-hold")).to_contain_text("every 3 parent edges")
+
     def test_divider_replay_links_the_register_releasing_the_local_reset(self):
         path = Path(__file__).resolve().parent / "cdc/hold/clock_controls.sv"
         mode = self.work / "release.sgdc"

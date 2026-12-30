@@ -2840,6 +2840,15 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         return conflict ? expansion.stop("argument_order", 0, site, conflict) : result;
     };
+    // Resolve the guard after binding this call. Procedural tests use case
+    // equality, while an X/Z ternary may still merge its operands.
+    auto boundChoice = [&](const Expression& test) -> std::optional<bool> {
+        EvalContext eval(*sub);
+        const auto value = test.eval(eval);
+        if (!value.isInteger() || value.integer().hasUnknown())
+            return std::nullopt;
+        return value.isTrue();
+    };
     auto bind = [&](auto&& self, const Expression& e, unsigned depth, bool underlying = false,
                     bool allowWrites = false) -> Expression* {
         if (depth > taskBudget().depth)
@@ -3143,12 +3152,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             const auto* select = self(self, *mux->conditions.front().expr, depth + 1);
             if (!select)
                 return nullptr;
-            // Evaluate the bound guard per call. An if or case has already
-            // become a case equality, but a raw X/Z mux can still merge bits.
-            EvalContext eval(*sub);
-            const auto choice = select->eval(eval);
-            if (choice.isInteger() && !choice.integer().hasUnknown()) {
-                const auto& arm = choice.isTrue() ? mux->left() : mux->right();
+            if (const auto choice = boundChoice(*select)) {
+                const auto& arm = *choice ? mux->left() : mux->right();
                 if (arm.type->isEquivalent(*e.type))
                     return self(self, arm, depth + 1);
             }
@@ -3281,6 +3286,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         auto* test = bind(bind, *taskGuard(nodes, *branch.conditions.front().expr, where), 0);
         if (!test)
             return nullptr;
+        if (const auto choice = boundChoice(*test)) {
+            const auto* body = *choice ? &branch.ifTrue : branch.ifFalse;
+            return body ? evaluate(*body) : nodes.emplace<EmptyStatement>(where);
+        }
         const auto testSize = start - expansion.expressions;
         const auto saved = locals;
         const auto slices = parts;

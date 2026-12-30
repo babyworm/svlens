@@ -67,6 +67,7 @@ from bench.cdc_structural.tasks.bindings.temporaries.check_labels import (
     cases as temporary_cases,
 )
 from bench.cdc_structural.tasks.bounded.check_labels import cases
+from bench.cdc_structural.tasks.constant_guards import check_labels as constants
 from bench.cdc_structural.tasks.guard_domains import designs as guard_domains
 from bench.cdc_structural.tasks.guarded_capture import designs as guarded
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
@@ -157,6 +158,29 @@ class BoundedTasks(unittest.TestCase):
                                           [("top.u", "top.q", "VIOLATION"), ("top.t", "top.snapshot", "VIOLATION")])
                 else:
                     self.assertIn(("top.p", "top.a"), observe(net))
+
+    def test_bound_task_guards_keep_only_observable_drivers_on_every_output(self):
+        for case, tables in constants.labels(constants.cases()).items():
+            expected = {("top." + src, "top." + dst): "data" for dst, table in tables.items()
+                        for src, used in zip(("src", "here"), constants.live(table), strict=True) if used}
+            self.check_routes(case, expected, alert_pairs=[p for p in expected if p[0] == "top.src"])
+
+    def test_bound_task_guards_use_each_call_site_and_preserve_dynamic_control(self):
+        case = next(c for c in constants.cases() if c.form == "swap" and c.state == "x")
+        first = "choose_swap(1'bx, src, here, dto, dto_b);"
+        rtl = case.rtl.replace("dto, dto_b);", "dto, dto_b, next0, next1);", 1)
+        for arg, sources in (("1'b1", ("src", "here")), ("1'bz", ("here", "src")), ("here", None)):
+            block = f"begin {first} choose_swap({arg}, src, here, next0, next1); end"
+            expected = {("top.here", "top.dto"): "data", ("top.src", "top.dto_b"): "data"}
+            for i in range(2):
+                if sources:
+                    expected["top." + sources[i], "top.next" + str(i)] = "data"
+                else:
+                    expected["top.here", "top.next" + str(i)] = "both"
+                    expected["top.src", "top.next" + str(i)] = "data"
+            with self.subTest(arg=arg):
+                _, net = analyze(BIN, rtl.replace(first, block), ("--network-json",), graph=True)
+                self.assertEqual({p: v[0]["role"] for p, v in observe(net).items()}, expected)
 
     def test_partial_reads_only_keep_bits_needed_from_a_prior_edge(self):
         for case in parts.cases():

@@ -430,7 +430,22 @@ class BoundedTasks(unittest.TestCase):
             self.assertEqual(graph["top.t", "top.saved"][0]["role"], "control")
 
     def test_shared_updates_reach_the_selector_before_the_store(self):
-        self.check_branch_effects(("task", "inline"), shared_updates.cases)
+        self.check_branch_effects(shared_updates.SITES, shared_updates.cases)
+
+    def test_function_return_commits_after_writes_to_the_same_selector(self):
+        base = shared_updates.SharedUpdate("function", "rise").rtl
+        for target, result, controls in (
+                ("sel[0]", "1'b1", ("p",)),
+                ("sel[0]", "1'b0", ()),
+                ("sel[1]", "t", ("t", "a0")),
+                ("sel[0]", "t", ("p", "t"))):
+            rtl = base.replace("unused[0] = update(p)", f"{target} = update(p)")
+            rtl = rtl.replace("update = 1'b0", f"update = {result}")
+            expected = {("top.u", "top." + dst): "data" for dst in ("q", "snapshot")}
+            if controls:
+                expected[("top.d", "top.snapshot")] = "data"
+                expected.update({("top." + pin, "top.snapshot"): "control" for pin in controls})
+            self.check_routes(SimpleNamespace(name=f"{target}={result}", rtl=rtl), expected)
 
     def test_constant_addresses_prune_only_lanes_fixed_at_store_time(self):
         self.check_branch_effects(samples=constant_index.cases)

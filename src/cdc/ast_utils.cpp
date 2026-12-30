@@ -2533,7 +2533,7 @@ bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansio
 }
 
 const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, TaskExpansion& expansion, size_t level,
-                                        const slang::ast::NamedValueExpression* destination = nullptr) {
+                                        const slang::ast::Expression* destination = nullptr) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
     const auto* sub =
@@ -3308,11 +3308,31 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         return nodes.emplace<ExpressionStatement>(*copy, expr.sourceRange);
     };
     const Statement* body = nullptr;
+    std::vector<Expression*> left, right;
+    uint64_t width = 0;
     if (destination) {
+        const auto before = expansion.expressions;
         auto* value = bind(bind, *call, 0, false, true);
         if (!value || !destination->type->isEquivalent(*value->type))
             return nullptr;
-        save(*destination, {value});
+        if (const auto* named = destination->as_if<NamedValueExpression>())
+            save(*named, {value});
+        else if (const auto* base = packedTaskBase(*destination); base && locals.contains(&base->symbol)) {
+            // The function itself wrote this word. Its return overwrites
+            // only the selected bits after those writes have taken effect.
+            parts[&base->symbol].push_back(
+                {*constantBitSpan(*destination), {value, before - expansion.expressions - 1}});
+            auto* word = reassemble(bind, *base, 0);
+            if (!word)
+                return nullptr;
+            save(*base, {word});
+        } else {
+            // Preserve the exact destination. Other bits may have a
+            // different writer and need no call-entry self dependency.
+            left.push_back(const_cast<Expression*>(destination));
+            right.push_back(value);
+            width = destination->type->getBitWidth();
+        }
     } else {
         body = expand(expand, sub->getBody(), false);
         if (!body || effects.empty())
@@ -3320,8 +3340,6 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     }
     // Bound expressions refer to the call-entry state. Commit all blocking
     // results together so first = exchange(first) can still read old first.
-    std::vector<Expression*> left, right;
-    uint64_t width = 0;
     for (const auto* lhs : effects) {
         left.push_back(const_cast<NamedValueExpression*>(lhs));
         right.push_back(locals.at(&lhs->symbol).value);
@@ -3350,14 +3368,17 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
 static BoundTask boundTask(const slang::ast::Expression& expr) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
-    const NamedValueExpression* destination = nullptr;
+    const Expression* destination = nullptr;
     if (const auto* assignment = expr.as_if<AssignmentExpression>()) {
         if (assignment->isNonBlocking() || assignment->isCompound() || assignment->timingControl ||
             assignment->isLValueArg())
             return {};
         call = assignment->right().as_if<CallExpression>();
-        destination = assignment->left().as_if<NamedValueExpression>();
-        if (!destination || !instanceSignal(destination->symbol) || !destination->type->isSimpleBitVector())
+        destination = &assignment->left();
+        const auto* base = destination->as_if<NamedValueExpression>();
+        if (!base)
+            base = packedTaskBase(*destination);
+        if (!base || !instanceSignal(base->symbol) || !destination->type->isSimpleBitVector())
             return {};
     }
     const auto* entry =

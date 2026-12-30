@@ -171,6 +171,8 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     const gates = d.folded_gates ? ' · ' + d.folded_gates + ' folded gate' + (d.folded_gates===1?'':'s') : '';
     return {
       driver: d.generated_event + ' ' + d.generated_clock,
+      release: d.release && ('Local reset ' + d.release.register + '=' + d.release.active +
+        ' releases after parent edge ' + d.release.parent_edge),
       summary: 'Parent ' + parent + gates + '. Start with ' + d.reset + '=' + d.reset_active +
         ', then release reset. The parent may pause between steps.',
       steps: new Map(d.ticks.map(t=>[t.step,t.parent_edges+' × '+parent]))
@@ -203,12 +205,13 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     if (hold?.clock_replay) {
       const stop = hold.clock_replay;
       result.push('Clock replay blocked after ' + stop.candidate_rounds + ' candidate rounds.' + progress(stop));
-      if (stop.blocker === 'parent_depth' || stop.blocker === 'stationary_driver') {
+      if (['parent_depth','stationary_driver','control_reasserted'].includes(stop.blocker)) {
         result.push('Stopped at candidate step ' + stop.failed_step + ' after ' + stop.parent_edges + ' parent edges.',
           stop.blocker === 'parent_depth' ? 'Increase --data-hold-depth to allow more parent edges.' :
+          stop.blocker === 'control_reasserted' ? 'The internal control asserted again. Check for an asynchronous reset.' :
           'The divider stopped changing. Check its enable and reset.');
       } else if (stop.blocker === 'related_parent') {
-        result.push('The parent cannot advance independently of the opposite clock. Check the SGDC relationship.');
+        result.push('The parent cannot advance independently of another participating clock. Check the SGDC relationship.');
       } else if (stop.blocker === 'additional_clocks') {
         result.push('Replay all participating clocks together, including reset release.');
       } else if (stop.blocker === 'internal_control') {
@@ -331,6 +334,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
            'capture at step ' + hold.vcd_capture_step + ' (10 ticks per step).'] : []),
          ...window.holdLimits(hold),
          ...(divider ? ['Clock driver ' + divider.driver + '.',divider.summary] : []),
+         ...(divider?.release ? [divider.release + '.'] : []),
          ...(fan ? ['Fanout Sensitivity · For the transition from ' + fan.source + ' through ' + fan.stage +
            ', assume ' + fan.delayed_sampler + '=' + Number(fan.delayed_value ?? fan.old_value) + ' and ' +
            fan.other_sampler + '=' + Number(fan.other_value ?? !fan.old_value) + ' at edge ' + fan.split_edge + '.',

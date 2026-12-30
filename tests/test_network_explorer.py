@@ -1892,6 +1892,35 @@ set_case_analysis -name enable -value 1
                 expect(details).to_contain_text("--data-hold-depth")
                 expect(details).not_to_contain_text("timing of this internal clock is unknown")
 
+    def test_divider_replay_links_the_register_releasing_the_local_reset(self):
+        path = Path(__file__).resolve().parent / "cdc/hold/clock_controls.sv"
+        mode = self.work / "release.sgdc"
+        mode.write_text("""current_design clock_controls
+clock -name s -domain DATA -period 10
+clock -name p -domain PARENT -period 10
+reset -name rst_n -value 0 -async
+set_case_analysis -name mode -value 0
+""")
+        report = self.open_report("cdc", "clock_controls", "--sgdc", mode, "-D", "TWO", "--rtl-context",
+                                  "--data-hold-direct", "clock_controls.stage1", path=path)
+        row, = [r for r in report["crossings"] if r["rule"] == "Ac_cdc04"]
+        self.finding(row["id"], row["id"])
+        tabs = self.inspector.locator("#nx-evidence-tabs")
+        details = self.page.locator("#nx-details")
+        for pane in ("Evidence", "Events"):
+            tabs.get_by_role("button", name=pane).click()
+            release = details.locator('[data-follow="clock_controls.sync2"]')
+            expect(release).to_contain_text("clock_controls.sync2=0")
+            expect(release).to_contain_text("after parent edge 2")
+            release.click()
+            expect(self.page.locator("#nx-current")).to_have_text("clock_controls.sync2")
+            self.page.locator("#nx-back").click()
+            expect(tabs.get_by_role("button", name=pane)).to_have_attribute("aria-pressed", "true")
+        expect(details).to_contain_text("3 × posedge clock_controls.p")
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator("#detail-hold")).to_contain_text("clock_controls.sync2=0")
+        expect(self.page.locator("#detail-hold")).to_contain_text("after parent edge 2")
+
     def test_clock_replay_groups_register_bits_and_links_to_the_reset_ff(self):
         path = Path(__file__).resolve().parent / "cdc/hold/clock_controls.sv"
         for extra in ((), ("-D", "WIDE")):

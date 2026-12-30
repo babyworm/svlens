@@ -338,10 +338,14 @@ function inspect(state) {
       else add(box,'p',text);
     };
     const divider = hold?.divider_replay && window.dividerTiming(hold.divider_replay);
+    const dividerLinks = () => {
+      clockLink(hold.divider_replay.generated_clock,divider.driver);
+      if (divider.release) clockLink(hold.divider_replay.release.register,divider.release);
+    };
     tab('Evidence',()=>{
       if (divider) {
         add(box,'strong','Divider replay');
-        clockLink(hold.divider_replay.generated_clock,divider.driver);
+        dividerLinks();
         add(box,'p',divider.summary);
       }
       const search = (attempt,limits,replay) => {
@@ -403,7 +407,7 @@ function inspect(state) {
       tab(label + ' · ' + data.trace.length,()=>{
         add(box,'p',data.reason || data.failure);
         const parent = data===hold && divider ? divider.steps : null;
-        if (parent) clockLink(hold.divider_replay.generated_clock,divider.driver);
+        if (parent) dividerLinks();
         if (data.capture_window) return captureWindow(box,data,parent);
         const list = add(box,'ol','','nx-trace');
         let index = 0;

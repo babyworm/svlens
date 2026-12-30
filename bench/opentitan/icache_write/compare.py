@@ -11,6 +11,7 @@ if not __package__:
 
 from bench.cdc_structural.repeat.compare import columns
 from bench.opentitan.icache_write.labels import DEPTH, LINE, inventory
+from bench.opentitan.pin_ranges import decode_lane
 
 WIDTH = LINE * DEPTH
 ROW_MASK = (1 << LINE) - 1
@@ -38,26 +39,11 @@ def data_bits(mapping):
         raise ValueError("Incomplete bit map")
     masks = [0] * 32
     for lane in entries:
-        lo, hi = lane["source"]
-        start, end = lane["dest"]
-        kind = lane["kind"]
-        aligned = lane.get("aligned", kind == "aligned")
-        if (kind not in ("control", "aligned", "broadcast", "dependency")
-                or not all(type(x) is int for x in (lo, hi, start, end))
-                or not (0 <= lo < hi <= 32 and 0 <= start < end <= WIDTH)
-                or type(aligned) is not bool or (kind == "aligned" and not aligned)
-                or (kind == "broadcast" and hi - lo != 1)
-                or (aligned and (kind in ("dependency", "broadcast") or hi - lo != end - start))):
-            raise ValueError("Invalid instruction cache lane")
-        if kind == "control":
-            continue
-        if aligned:
-            for i in range(lo, hi):
-                masks[i] |= 1 << (start + i - lo)
-        else:
-            bits = (1 << end) - (1 << start)
-            for i in range(lo, hi):
-                masks[i] |= bits
+        decoded = decode_lane(lane, 32, WIDTH)
+        if not decoded.control:
+            for lo, hi, bits in decoded.bitsets():
+                for i in range(lo, hi):
+                    masks[i] |= bits
     return masks
 
 

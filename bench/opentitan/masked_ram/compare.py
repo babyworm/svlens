@@ -12,6 +12,7 @@ if not __package__:
 
 from bench.cdc_structural.repeat.compare import columns
 from bench.opentitan.masked_ram.labels import inventory
+from bench.opentitan.pin_ranges import decode_lane
 
 
 class Observed(NamedTuple):
@@ -26,23 +27,9 @@ def decode(mapping, source_width, width):
         raise ValueError("Incomplete bit map")
     spans = defaultdict(int)
     for lane in entries:
-        lo, hi = lane["source"]
-        a, b = lane["dest"]
-        kind = lane["kind"]
-        ctrl = kind == "control"
-        aligned = lane.get("aligned", kind == "aligned")
-        if (kind not in ("aligned", "broadcast", "dependency", "control")
-                or any(type(x) is not int for x in (lo, hi, a, b))
-                or not (0 <= lo < hi <= source_width and 0 <= a < b <= width)
-                or type(aligned) is not bool or (kind == "aligned" and not aligned)
-                or (kind == "broadcast" and hi != lo + 1)
-                or (aligned and (kind in ("broadcast", "dependency") or hi - lo != b - a))):
-            raise ValueError("Malformed RAM pin range")
-        if aligned:
-            for i in range(lo, hi):
-                spans[i, i + 1, ctrl] |= 1 << (a + i - lo)
-        else:
-            spans[lo, hi, ctrl] |= (1 << b) - (1 << a)
+        decoded = decode_lane(lane, source_width, width)
+        for lo, hi, bits in decoded.bitsets():
+            spans[lo, hi, decoded.control] |= bits
     # Combine repeated rows before expanding a wide dependency rectangle.
     data, control = [0] * source_width, [0] * source_width
     for (lo, hi, ctrl), mask in spans.items():

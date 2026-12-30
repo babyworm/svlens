@@ -12,6 +12,7 @@ if not __package__:
 
 from bench.cdc_structural.repeat.compare import columns
 from bench.opentitan.flash_write.labels import inventory
+from bench.opentitan.pin_ranges import decode_lane
 
 
 def rectangles(width, start, span, count, stride):
@@ -34,33 +35,8 @@ def rectangles(width, start, span, count, stride):
 
 
 def add_lane(lane, pair, masks):
-    lo, hi = lane["source"]
-    a, b = lane["dest"]
-    kind = lane["kind"]
-    if (kind not in ("aligned", "control", "dependency", "broadcast")
-            or any(type(v) is not int for v in (lo, hi, a, b))
-            or not (0 <= lo < hi <= pair.size and 0 <= a < b <= pair.depth * pair.width)
-            or (kind == "broadcast" and hi != lo + 1)):
-        raise ValueError("Invalid flash lane")
-    if "repeat" in lane:
-        rep = lane["repeat"]
-        count, stride = rep["count"], rep["stride"]
-        if (kind == "aligned" or "aligned" in lane or type(count) is not int or count < 1
-                or type(stride) is not int or stride <= 0):
-            raise ValueError("Invalid flash repeat")
-        span = b - a - (count - 1) * stride
-        aligned = rep.get("aligned")
-        if not 0 < span <= stride:
-            raise ValueError("Invalid repeated column span")
-    else:
-        count, stride, span = 1, pair.width, b - a
-        aligned = lane.get("aligned", kind == "aligned")
-        if (kind == "aligned" and not aligned) or (aligned and kind in ("broadcast", "dependency")):
-            raise ValueError("Invalid alignment flag")
-    if type(aligned) is not bool or (aligned and span != hi - lo):
-        raise ValueError("Invalid aligned column count")
-
-    role = "address" if kind == "control" else "data"
+    lo, hi, a, span, stride, count, aligned, control = decode_lane(lane, pair.size, pair.depth * pair.width)
+    role = "address" if control else "data"
     shared = [] if aligned else list(rectangles(pair.width, a, span, count, stride))
     for i in range(lo, hi):
         if role == "address" and pair.address(i) is None:

@@ -12,6 +12,7 @@ if not __package__:
 from bench.cdc_structural.repeat.compare import columns
 from bench.opentitan.csr_snapshot import check_snapshot
 from bench.opentitan.i2c_index import check_index
+from bench.opentitan.pin_ranges import decode_lane
 from bench.opentitan.spi_filter import check_filter
 from bench.opentitan.word_index import check_words
 
@@ -74,20 +75,10 @@ def measure(net, widths, truth, *, roles=False):
             raise ValueError("Incomplete bit mapping")
         observed_roles = set()
         for lane in entries:
-            lo, hi = lane["source"]
-            start, end = lane["dest"]
-            kind = lane["kind"]
-            aligned = lane.get("aligned", kind == "aligned")
-            if (kind not in ("aligned", "broadcast", "dependency", "control") or type(aligned) is not bool
-                    or (kind == "aligned" and not aligned) or (kind in ("dependency", "broadcast") and aligned)
-                    or not all(type(x) is int for x in (lo, hi, start, end))
-                    or (kind == "broadcast" and hi - lo != 1)
-                    or not (0 <= lo < hi <= widths[src] and 0 <= start < end <= widths[dst])):
-                raise ValueError(f"Invalid pin range {src} -> {dst}")
-            left, right = range(lo, hi), range(start, end)
-            role = "control" if kind == "control" else "data"
+            decoded = decode_lane(lane, widths[src], widths[dst])
+            role = "control" if decoded.control else "data"
             observed_roles.add(role)
-            pairs = zip(left, right, strict=True) if aligned else ((i, j) for i in left for j in right)
+            pairs = decoded.pairs()
             actual[src, dst].update(((i, j, role) for i, j in pairs) if roles else pairs)
         role_flag = 32 if len(observed_roles) == 2 else 16 if "control" in observed_roles else 0
         if flags & 48 != role_flag:

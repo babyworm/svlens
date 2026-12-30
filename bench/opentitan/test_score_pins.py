@@ -8,6 +8,8 @@ if __package__:
 else:
     from score_pins import labels, measure
 
+from bench.opentitan.pin_ranges import decode_lane
+
 WIDTHS = {"s": 2, "t": 1, "q": 2}
 TRUTH = {("s", "q"): {(0, 0), (1, 1)}, ("t", "q"): set()}
 
@@ -26,6 +28,36 @@ def graph():
 class Measure(unittest.TestCase):
     def run_graph(self, net):
         return measure(net, WIDTHS, TRUTH)
+
+    def test_repeated_spans_distinguish_aligned_data_from_a_selector(self):
+        for control in (False, True):
+            net = graph()
+            net["nodes"][2]["width"] = 16
+            net["edges"][0][2] = 16 if control else 0
+            lane = {"source": [0, 2], "dest": [1, 15], "kind": "control" if control else "dependency",
+                    "repeat": {"stride": 4, "count": 4, "aligned": not control}}
+            net["bit_maps"][0]["primary"] = lane
+            pins = {(i, 4 * row + 1 + j, "control" if control else "data")
+                    for row in range(4) for i in range(2) for j in range(2) if control or i == j}
+            expected = {("s", "q"): pins}
+            result = measure(net, {"s": 2, "q": 16}, expected, roles=True)
+            self.assertEqual(result["counts"], {"tp": len(pins), "fp": 0, "fn": 0, "tn": 64 - len(pins)})
+            for malformed in ({"stride": 5}, {"stride": 3}, {"count": False}, {"aligned": 1}):
+                bad = copy.deepcopy(net)
+                bad["bit_maps"][0]["primary"]["repeat"].update(malformed)
+                with self.assertRaises(ValueError):
+                    measure(bad, {"s": 2, "q": 16}, expected, roles=True)
+
+    def test_bitsets_do_not_fill_holes_between_words(self):
+        for stride in (3, 5, 9):
+            for count in (2, 7, 257):
+                for aligned in (True, False):
+                    lane = {"source": [1, 3], "dest": [1, (count - 1) * stride + 3], "kind": "dependency",
+                            "repeat": {"stride": stride, "count": count, "aligned": aligned}}
+                    decoded = decode_lane(lane, 3, stride * count)
+                    actual = [(i, j) for lo, hi, mask in decoded.bitsets() for i in range(lo, hi)
+                              for j in range(stride * count) if (mask >> j) & 1]
+                    self.assertCountEqual(actual, decoded.pairs())
 
     def test_reference_populations_are_independent_of_graph_coverage(self):
         populations = {

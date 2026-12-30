@@ -67,6 +67,7 @@ from bench.cdc_structural.tasks.bindings.temporaries.check_labels import (
     cases as temporary_cases,
 )
 from bench.cdc_structural.tasks.bounded.check_labels import cases
+from bench.cdc_structural.tasks.guard_domains import designs as guard_domains
 from bench.cdc_structural.tasks.guarded_capture import designs as guarded
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 from bench.cdc_structural.tasks.stage_order import designs as order
@@ -296,6 +297,42 @@ endmodule"""
                 actual = {src[4:]: paths[0]["role"] for (src, dst), paths in observe(net).items()
                           if dst == "top.stage1"}
                 self.assertEqual(actual, case.roles)
+
+    def test_guard_domain_depends_on_the_selector_edge_in_every_form(self):
+        for case in guard_domains.cases():
+            with self.subTest(name=case.name):
+                rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+                local = case.selector_clock == "dst_clk" and case.selector_edge == "posedge"
+                self.assertCountEqual([r["source"] for r in rows], ["top.src"] if local else ["top.src", "top.sel"])
+                data, = (row for row in rows if row["source"] == "top.src")
+                expected = ("INFO", "two_ff") if local else ("VIOLATION", "none")
+                self.assertEqual((data["category"], data["sync_type"]), expected)
+                self.assertEqual(data["capture_conditions"], ["sel"])
+                connections = observe(net)
+                for name, role in (("src", "data"), ("sel", "control")):
+                    route, = connections[("top." + name, "top.stage1")]
+                    self.assertEqual((route["role"], route["complete"]), (role, True))
+                if not local:
+                    gate, = (row for row in rows if row["source"] == "top.sel")
+                    self.assertEqual(gate["category"], "CAUTION" if case.domain == "dst_neg" else "VIOLATION")
+                    for clue in ("top.sel", f"{case.selector_edge} {case.selector_clock}", "posedge dst_clk"):
+                        self.assertIn(clue, data["rationale"])
+
+    def test_guard_domain_requires_matching_sgdc_period_and_waveform(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "guard.sgdc")
+            for ctrl, matched in (("B -period 10 -edge {0 5}", True), ("B -period 10 -edge {1 6}", False),
+                                  ("B -period 11 -edge {0 5}", False), ("C -period 10 -edge {0 5}", False)):
+                path.write_text("current_design top\nclock -name src_clk -domain A -period 11\n"
+                                "clock -name dst_clk -domain B -period 10 -edge {0 5}\n"
+                                f"clock -name ctrl_clk -domain {ctrl}\n")
+                for site in guard_domains.SITES:
+                    with self.subTest(site=site, ctrl=ctrl):
+                        rtl = guard_domains.Sample(site, "ctrl_pos").rtl
+                        rows, _ = analyze(BIN, rtl, ("--sgdc", str(path), "--network-json"), graph=True)
+                        data, = (row for row in rows if row["source"] == "top.src")
+                        expected = ("INFO", "two_ff") if matched else ("VIOLATION", "none")
+                        self.assertEqual((data["category"], data["sync_type"]), expected)
 
     def test_a_local_mux_does_not_clear_an_unverified_capture_control(self):
         for site in ("mux", "mux_case", "task_if", "task_local", "task_case"):

@@ -1390,8 +1390,7 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
             multiple = !gate || !gate->source || gate->source->variable != selector || gate->dest != dest_ff ||
                        !gate->source->domain || !dest_ff->domain || gate->bit_mapping_partial ||
                        gate->bit_mapping_missing || gate->bit_routes.empty() ||
-                       !std::ranges::all_of(gate->bit_routes, &BitRoute::control) ||
-                       !sameCaptureDomain(gate->source->domain, dest_ff->domain);
+                       !std::ranges::all_of(gate->bit_routes, &BitRoute::control);
         }
         // An intermediate wire can hide multiple inputs from the first
         // flop's syntactic fan-in. Use the bit graph for scalar logic.
@@ -1408,7 +1407,30 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
             multiple = !sameCaptureDomain(it->second.front()->source->domain, it->second.back()->source->domain);
         }
         const auto* inverter = crossing.relationship == "asynchronous" ? invertingStage(edge) : nullptr;
-        const int stages = control || unresolved || multiple ? 0 : countSyncStages(dest_ff, edge, inverter);
+        int stages = control || unresolved || multiple ? 0 : countSyncStages(dest_ff, edge, inverter);
+        // Procedural guards and mux selectors have different syntax but
+        // both feed the first D pin. A downstream copy cannot synchronize
+        // a second launch domain controlling which value is sampled.
+        if (stages >= 2 && dest_ff && dest_ff->width == 1 && dest_ff->domain &&
+            (dest_ff->plain_capture || dest_ff->selected_copy.selector)) {
+            for (const auto& path : dest_ff->load_condition_reads) {
+                const auto* gate = findEdge(path, dest_ff->hier_path);
+                if (!gate || !gate->source || !gate->source->domain || gate->dest != dest_ff ||
+                    sameCaptureDomain(gate->source->domain, dest_ff->domain) ||
+                    (!gate->control_only && !std::ranges::any_of(gate->bit_routes, &BitRoute::control)))
+                    continue;
+                auto clock = [](const ClockDomain& domain) {
+                    return std::string(edgeName(domain.edge)) + " " +
+                           (domain.source ? domain.source->name : domain.canonical_name);
+                };
+                crossing.rationale += " Selector " + gate->source->hier_path + " (" + clock(*gate->source->domain) +
+                                      ") controls " + dest_ff->hier_path + " (" + clock(*dest_ff->domain) +
+                                      "). Its capture domain differs from the receiver's. A downstream copy cannot "
+                                      "synchronize this selector.";
+                stages = 0;
+                break;
+            }
+        }
         if (stages >= 2) {
             crossing.sync_stages = stages;
             crossing.sync_type = flopChainSyncType(stages);

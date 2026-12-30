@@ -343,6 +343,18 @@ class RouteEvidence(unittest.TestCase):
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
 
+    def test_deep_ram_folding_excludes_fixed_address_register_updates(self):
+        for n in (2, 4, 16):
+            for shared in (False, True):
+                with self.subTest(n=n, shared=shared):
+                    rows, net = self.run_case(ram_reads.fixed_bank(n, shared))
+                    sources = [r["source"] for r in rows if r["rule"] == "Ac_cdc01"]
+                    self.assertEqual(sources, ["top.payload"])
+                    ref, = net["edge_bits"]
+                    expected = {(i % 8 if shared else i, i, "data") for i in range(8 * n)}
+                    actual = set(self.mapping_pins(net["bit_maps"][ref]))
+                    self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
+
     def test_deep_ram_nested_packed_count_cannot_repeat_a_fixed_row(self):
         for row in (0, 1):
             rtl = f"""module top(input logic a, b, wa, sel, j, input logic [7:0] data, output logic [1:0] q);

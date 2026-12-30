@@ -154,3 +154,10 @@ downward and single-bit reads must preserve both control sources and
 match the DATA pins of an equivalent wire alias. The graph regression
 limits the separate data-hold search to 64 steps. These labels cover
 structural dependencies only.
+
+The six fixed-bank controls reduce the fixed array index and looped
+part-select in Earlgrey's `hw/ip/kmac/rtl/kmac.sv` to byte enables.
+The receiver writes one entire register at a fixed row address. Its
+per-byte update may use the matching input byte or reuse one input
+byte. The independent check follows each enable and its two mux arms
+from the previous Q and the launch payload to the D pin.

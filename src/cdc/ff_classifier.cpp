@@ -116,6 +116,18 @@ static std::string dynamicWriterPath(const slang::ast::Expression& target) {
     return visible && !address.empty() ? base + "[" + address + "]" : std::string{};
 }
 
+// A variable byte within bank[0] still writes a fixed register.
+static bool dynamicRow(const slang::ast::Expression* target) {
+    using namespace slang::ast;
+    while (target->kind == ExpressionKind::RangeSelect || target->kind == ExpressionKind::ElementSelect) {
+        const auto& base = selectedBase(*target);
+        if (base.type->isUnpackedArray())
+            return target->kind == ExpressionKind::ElementSelect && !selectedIndices(*target, base);
+        target = &base;
+    }
+    return false;
+}
+
 // Whether `target` is a field of a struct or a part of one.
 static bool inField(const slang::ast::Expression& target) {
     using EK = slang::ast::ExpressionKind;
@@ -3930,7 +3942,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                         const auto& type = ff->variable->getType();
                         if (type.isUnpackedArray() && type.hasFixedRange() &&
                             type.getArrayElementType()->isIntegral() &&
-                            type.getSelectableWidth() == uint64_t(ff->width)) {
+                            type.getSelectableWidth() == uint64_t(ff->width) &&
+                            std::ranges::any_of(ff->targets, dynamicRow)) {
                             ff->storage_bits = ff->width;
                             ff->storage_depth = static_cast<int>(type.getFixedRange().width());
                         }

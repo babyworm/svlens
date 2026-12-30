@@ -98,6 +98,25 @@ endmodule
 """
 
 
+def fixed_bank(lanes, shared):
+    width = 8 * lanes
+    hi = 7 if shared else width - 1
+    source = "payload" if shared else "payload[8*i +: 8]"
+    return f"""module top(input logic a, b, rst_n, input logic [{hi}:0] d,
+           input logic [{lanes - 1}:0] enable, output logic [{width - 1}:0] q);
+    logic [{hi}:0] payload;
+    logic [{width - 1}:0] bank[1];
+    always_ff @(posedge a) payload <= d;
+    always_ff @(posedge b or negedge rst_n) begin
+        if (!rst_n) bank[0] <= '0;
+        else for (int i = 0; i < {lanes}; i++)
+            if (enable[i]) bank[0][8*i +: 8] <= {source};
+    end
+    assign q = bank[0];
+endmodule
+"""
+
+
 def windows():
     shapes = [
         ("{sel,2'b00} +: 4", 4, (0, 4)),
@@ -217,6 +236,21 @@ def check_join(depth, bit, capture, text):
     assert (data[word.index(xor["A"][0])] == n["a2"][0]) == (bit == 3)
 
 
+def check_bank(lanes, shared):
+    m = netlist(fixed_bank(lanes, shared))
+    n = wires(m)
+    src, = pins(m, "$dff")
+    dest, = pins(m, "$aldff") + pins(m, "$adff")
+    assert src["CLK"] == n["a"] and src["D"] == n["d"] and src["Q"] == n["payload"]
+    assert dest["CLK"] == n["b"] and dest["Q"] == n["q"]
+    assert dest.get("ALOAD", dest.get("ARST")) == n["rst_n"]
+    for i, enable in enumerate(n["enable"]):
+        mux, = [p for p in pins(m, "$mux") if p["S"] == [enable]]
+        dest_bits = slice(8 * i, 8 * (i + 1))
+        assert mux["Y"] == dest["D"][dest_bits] and mux["A"] == dest["Q"][dest_bits]
+        assert mux["B"] == (src["Q"] if shared else src["Q"][dest_bits])
+
+
 def check_window(depth, width, starts, text):
     m = netlist(text)
     n = wires(m)
@@ -270,6 +304,10 @@ if __name__ == "__main__":
         check_join(size, column, stage_ff, design)
     for size, _, bits, offsets, design in windows():
         check_window(size, bits, offsets, design)
+    for count in (2, 4, 16):
+        for shared_source in (False, True):
+            check_bank(count, shared_source)
+    print("Checked six fixed-address register banks")
     print("Checked 24 packed selections under a variable RAM read address")
     print("Checked 12 split writer joins with and without a registered read")
     print("Checked 72 split writes with fixed or dynamic reads")

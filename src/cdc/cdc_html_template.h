@@ -165,6 +165,15 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
       return {name:pin.register,label:labels[pin.role] || pin.role,text,isClock,signals};
     });
   };
+  window.arrivalSummary = a => {
+    if (!a) return [];
+    const result = ['Boolean arrival probe. Raise ' + a.trigger + ' in order ' +
+      a.order.map(i=>'@'+i).join(', ') + '. ' + a.dest_bit + ' D=' + a.d + '.'];
+    if (a.flipped_d) result.push('Flipping only ' + a.source_bit + ' gives D=' + a.flipped_d + '.');
+    if (a.fixed_inputs.length) result.push('Hold ' + a.fixed_inputs.map(p=>p.signal+'='+p.value).join(', ') + '.');
+    result.push('Expression ' + a.expression + '. Check the synthesized fanout, delays and sampling time.');
+    return result;
+  };
   window.dividerTiming = d => {
     if (!d) return;
     const parent = d.parent_event + ' ' + d.parent_clock;
@@ -333,6 +342,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
            (hold.vcd_change_step ? 'source change at step ' + hold.vcd_change_step + ', ' : '') +
            'capture at step ' + hold.vcd_capture_step + ' (10 ticks per step).'] : []),
          ...window.holdLimits(hold),
+         ...window.arrivalSummary(hold.arrival_probe),
          ...(divider ? ['Clock driver ' + divider.driver + '.',divider.summary] : []),
          ...(divider?.release ? [divider.release + '.'] : []),
          ...(fan ? ['Fanout Sensitivity · For the transition from ' + fan.source + ' through ' + fan.stage +

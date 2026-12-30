@@ -29,6 +29,7 @@ from routes.storage import check_ram_limits as ram_limits
 from routes.storage import check_ram_reads as ram_reads
 from tasks.bindings.boundaries.arrivals.check_arrivals import designs as arrival_cases
 from tasks.bindings.boundaries.check_labels import undriven
+from tasks.bindings.branch_effects.correlated.designs import Sample as Correlated
 from tasks.bindings.branch_effects.dynamic_index import nested_write
 from tasks.bindings.effects.check_labels import order_probes
 from tasks.bindings.flow.check_flow import dynamic_loop_cases
@@ -1282,6 +1283,54 @@ clock -name aclk -domain D -period 10
         self.page.locator("#nx-back").click()
         expect(query).to_have_value("G[12]")
         expect(source).to_be_visible()
+
+    def test_arrival_probe_follows_the_trigger_and_replays_the_condition(self):
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=Correlated("inline", "closed_high").rtl)
+        for source in ("top.d", "top.p", "top.u"):
+            row, = [r for r in report["crossings"] if r["source"] == source and r["dest"] == "top.snapshot"]
+            self.finding(row["id"], row["id"])
+            tab = self.inspector.get_by_role("button", name="Arrivals", exact=True)
+            if source == "top.u":
+                expect(tab).to_have_count(0)
+                continue
+            tab.click()
+            panel = self.inspector.locator(".nx-arrival")
+            expect(panel).to_contain_text("unproven")
+            expect(panel).to_contain_text("top.snapshot")
+            expect(panel).to_contain_text("synthesized")
+            expect(panel.locator(".nx-pulse-row")).to_have_count(2 if source == "top.d" else 1)
+            expect(panel.locator(".nx-pulse-row").first.locator(".nx-level")).to_have_text(["1", "0", "1"])
+            if source == "top.d":
+                expect(panel.locator(".nx-pulse-row").last.locator(".nx-level")).to_have_text(["1", "1", "1"])
+                expect(panel.locator('[data-follow="top.d"]')).to_contain_text("Condition")
+            expect(panel.locator("output")).to_contain_text("@1=1")
+            expect(panel.locator("output")).to_contain_text("@2=0")
+            panel.locator('[data-arrival="2"]').click()
+            expect(panel.locator("output")).to_contain_text("@2=1")
+            trigger = panel.locator('[data-follow="top.p"]')
+            expect(trigger).to_contain_text("Trigger")
+            trigger.click()
+            expect(self.page.locator("#nx-current")).to_have_text("top.p")
+            self.page.locator("#nx-back").click()
+            expect(tab).to_have_attribute("aria-pressed", "true")
+            expect(panel.locator('[data-arrival="2"]')).to_have_attribute("aria-pressed", "true")
+
+    def test_arrival_probe_shows_four_ordered_copies_and_the_full_report(self):
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=Correlated("inline", "guard").rtl)
+        row, = [r for r in report["crossings"] if r["source"] == "top.a1" and r["dest"] == "top.snapshot"]
+        self.finding(row["id"], row["id"])
+        self.inspector.get_by_role("button", name="Arrivals", exact=True).click()
+        panel = self.inspector.locator(".nx-arrival")
+        expect(panel.locator("[data-arrival]")).to_have_count(5)
+        expect(panel.locator("code")).to_contain_text("@4")
+        panel.locator('[data-arrival="0"]').click()
+        expect(panel.locator("output")).to_contain_text("@4=0")
+        self.page.locator("#nx-report").click()
+        hold = self.page.locator("#detail-hold")
+        expect(hold).to_contain_text("top.p")
+        expect(hold).to_contain_text("top.a1")
+        expect(hold).to_contain_text(row["hold_check"]["arrival_probe"]["d"])
+        expect(hold).to_contain_text(row["hold_check"]["arrival_probe"]["flipped_d"])
 
     def test_fsm_independence_and_route_delay_are_distinct(self):
         rtl = next(rtl for name, rtl, _ in fsm_influence_cases() if name == "start_lead")

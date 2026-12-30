@@ -87,6 +87,57 @@ function pages(container, values, render, first = 40, remember) {
   }
   append();
 }
+function arrivalView(box, a, state) {
+  const panel = add(box,'div',null,'nx-arrival');
+  const main = add(panel,'div'), inputs = add(panel,'div');
+  const link = (parent,name,text) => {
+    const n = names.get(name);
+    if (n && !n.ambiguous) jump(parent,n,text);
+    else add(parent,'p',text);
+  };
+  add(main,'h3','Boolean pulse · data-hold unproven');
+  link(inputs,a.trigger,'Trigger ↑ · '+a.trigger);
+  const fixed = a.fixed_inputs.find(pin=>pin.signal===a.source_bit);
+  if (fixed) link(inputs,fixed.signal,'Condition · '+fixed.signal+'='+fixed.value);
+  link(inputs,a.dest_bit,'Receiver · '+a.dest_bit);
+  const others = a.fixed_inputs.filter(pin=>pin!==fixed);
+  if (others.length) {
+    add(inputs,'strong','Other fixed inputs');
+    for (const pin of others) link(inputs,pin.signal,pin.signal+'='+pin.value);
+  }
+  const grid = add(main,'div',null,'nx-pulse-grid');
+  grid.style.setProperty('--steps',a.d.length);
+  const labels = add(grid,'div',null,'nx-pulse-order');
+  add(labels,'span','Rise order');
+  const buttons = ['Start',...a.order.map(pin=>'@'+pin+' ↑')].map((title,i)=>{
+    const b = button(labels,title,()=>show(i));
+    b.dataset.arrival = i;
+    return b;
+  });
+  const rows = [];
+  function row(label,values) {
+    const line = add(grid,'div',null,'nx-pulse-row');
+    add(line,'span',label);
+    rows.push([...values].map(value=>add(line,'span',value,'nx-level')));
+  }
+  row('Receiver D',a.d);
+  if (fixed) row('Flip '+fixed.signal,a.flipped_d);
+  const status = add(main,'output');
+  status.setAttribute('aria-live','polite');
+  add(main,'code',a.expression);
+  add(main,'p','Each @ marks a load of the trigger. Check the synthesized fanout, delays and sampling time.');
+  function show(step) {
+    state.arrivalStep = step;
+    buttons.forEach((b,i)=>{
+      b.setAttribute('aria-pressed',String(step===i));
+      for (const cells of rows) cells[i].classList.toggle('nx-sample',step===i);
+    });
+    const values = a.order.map((_,i)=>'@'+(i+1)+'='+Number(a.order.indexOf(i+1)<step));
+    status.textContent = values.join('   ')+'   ·   D='+a.d[step];
+  }
+  show(state.arrivalStep ?? [...a.d].findIndex(value=>value!==a.d[0]));
+}
+
 // One-based indices refer to this replay only. A periodic recheck can
 // reach a different bit or a different capture from the free-clock trace.
 function captureWindow(box, data, parent) {
@@ -400,6 +451,7 @@ function inspect(state) {
         if (pins.childElementCount===1) add(pins,'p','No additional input pins were listed.','nx-muted');
       });
     }
+    if (hold?.arrival_probe) tab('Arrivals',()=>arrivalView(box,hold.arrival_probe,state));
     clockTab('Clocks',hold?.clock_replay);
     clockTab('Periodic clocks',hold?.periodic?.clock_replay);
     function trace(label, data) {

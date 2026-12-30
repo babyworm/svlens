@@ -583,6 +583,16 @@ rows contribute to this mapping. Enter `[1022][7]` under **Launch bit**
 and `7` under **Capture bit** to check that pair. The viewer uses the
 declared row order and shows `[*]` when every row is included.
 
+When a warning has **Arrivals**, the sender cannot change the settled
+D value in the binary model. A transition can still produce a pulse
+when its copies reach different logic inputs in sequence. Select
+**Start** or a numbered rise to see the input levels and D result.
+The `@` numbers refer to loads in the displayed expression. **Flip**
+shows what happens if just the indicated fixed input changes level.
+Follow **Trigger**, **Condition** or **Receiver** to inspect that FF.
+**Back** restores the selected step. Check the synthesized fanout,
+delays and sampling time before deciding whether to change the RTL.
+
 For a shared RAM port, a **MUX true input** step can show the exact
 signal that must be high during a write. Select **Follow enable** to
 inspect a recorded control path into the same receiver. **Back** restores

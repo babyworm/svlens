@@ -72,8 +72,11 @@ function bitsTab(state,tab,box,edge,ordered) {
     }
     if (edge.flags & 64 || lanes.length!==map.count)
       add(box,'p','Partial mapping · further dependencies may be missing.','nx-muted');
-    const repeated = lanes.find(lane=>lane.repeat)?.repeat;
-    if (repeated) add(box,'p','[*] covers all '+number(repeated.count)+' words. Filter by [row][bit].','nx-muted');
+    const read = lanes.find(lane=>lane.source_repeat)?.source_repeat;
+    const write = lanes.find(lane=>lane.repeat)?.repeat;
+    const words = [read && 'Launch [*] covers '+number(read.count)+' words',
+      write && 'Capture [*] covers '+number(write.count)+' words'].filter(Boolean);
+    if (words.length) add(box,'p',words.join(' · ')+'. Filter by [row][bit].','nx-muted');
     const rows = add(box,'div',null,'nx-bit-rows');
     function choose(lane) {
       selectMapping(state,map,lane,ordered);
@@ -83,18 +86,20 @@ function bitsTab(state,tab,box,edge,ordered) {
       const src = bitOffset(a,source.value), dst = bitOffset(b,dest.value);
       source.setAttribute('aria-invalid',String(Number.isNaN(src)));
       dest.setAttribute('aria-invalid',String(Number.isNaN(dst)));
-      const inside = (bit,[lo,hi]) => bit==null || (bit>=lo && bit<hi);
+      function column(bit,range,repeat) {
+        if (bit==null) return null;
+        if (!(bit>=range[0] && bit<range[1])) return -1;
+        const offset = bit-range[0];
+        const col = repeat ? offset%repeat.stride : offset;
+        return col<rangeWidth(range,repeat) ? col : -1;
+      }
       const matches = [];
       lanes.forEach((lane,i)=>{
         if (role.value && (lane.kind==='control')!==(role.value==='control')) return;
-        if (!inside(src,lane.source) || !inside(dst,lane.dest)) return;
-        if (dst!=null) {
-          const offset = dst-lane.dest[0];
-          const col = lane.repeat ? offset%lane.repeat.stride : offset;
-          if (col>=rangeWidth(lane.dest,lane.repeat)) return;
-          if (src!=null && (lane.kind==='aligned' || lane.aligned || lane.repeat?.aligned) &&
-              src-lane.source[0]!==col) return;
-        }
+        const from = column(src,lane.source,lane.source_repeat);
+        const to = column(dst,lane.dest,lane.repeat);
+        if (from===-1 || to===-1) return;
+        if (from!=null && to!=null && alignedLane(lane) && from!==to) return;
         matches.push(i);
       });
       const start = filter.page*size, end = Math.min(start+size,matches.length);
@@ -110,12 +115,12 @@ function bitsTab(state,tab,box,edge,ordered) {
         item.setAttribute('aria-pressed',String(state.routeBits===lane));
         item.onclick = ()=>choose(lane);
         badge(item,control ? 'Control' : 'Data',control ? 'var(--amber)' : 'var(--accent)');
-        for (const [node,range] of [[a,lane.source],[b,lane.dest]]) {
+        for (const [node,range,repeat] of [[a,lane.source,lane.source_repeat],[b,lane.dest,lane.repeat]]) {
           if (node===b) add(item,'span','→','nx-muted');
-          const suffix = ffRange(node,range,node===b && lane.repeat);
+          const suffix = ffRange(node,range,repeat);
           add(item,'code',leaf(node.name)+suffix,'nx-elide').title = node.name+suffix;
         }
-        const kind = lane.aligned || lane.kind==='aligned' || lane.repeat?.aligned ? 'Aligned' : lane.kind==='broadcast' ? 'Replicated' :
+        const kind = alignedLane(lane) ? 'Aligned' : lane.kind==='broadcast' ? 'Replicated' :
           control ? 'Selector' : 'Range';
         add(item,'span',kind,'nx-muted');
         const examples = map.alternate ? 2 : 1;

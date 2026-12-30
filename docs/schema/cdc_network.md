@@ -62,7 +62,7 @@ For example, `source: [0,2]`, `dest: [1,11]` and
 offsets 1, 5, 9 and bit 1 to 2, 6, 10. These are structurally possible
 rows. Only the addressed word is written in a transaction. The HTML
 viewer uses `[*]` for the repeated dimension and accepts a concrete
-`[row][bit]` in the capture filter.
+`[row][bit]` in both the launch and capture filters.
 
 In the reverse direction, `source: [1,11]` with the same descriptor
 under `source_repeat` and `dest: [0,2]` maps offsets 1, 5, 9 to receiver

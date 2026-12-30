@@ -99,6 +99,9 @@ function pathSteps(id, fork) {
 function rangeWidth(range,repeat) {
   return range[1]-range[0] - (repeat ? (repeat.count-1)*repeat.stride : 0);
 }
+function alignedLane(lane) {
+  return lane?.kind==='aligned' || lane?.aligned || lane?.source_repeat?.aligned || lane?.repeat?.aligned;
+}
 function ffRange(node, range, repeat) {
   if (!range) return '';
   if (repeat) {
@@ -146,7 +149,7 @@ function pathTab(state,tab,box) {
   const reaches = steps => steps?.length && steps[steps.length-1]?.name===b.name;
   const ordered = reaches(primary);
   const extra = state.mapping && pathSteps(extraPath(edge,map?.more?.indexOf(state.mapping)));
-  if (map && (map.count>1 || map.primary.repeat || !ordered)) bitsTab(state,tab,box,edge,ordered);
+  if (map && (map.count>1 || map.primary.source_repeat || map.primary.repeat || !ordered)) bitsTab(state,tab,box,edge,ordered);
   // The endpoint ranges survive even when a particular lane has no
   // saved RTL steps. Never pair it with another lane's example path.
   if (state.mapping && !reaches(extra)) {
@@ -155,7 +158,7 @@ function pathTab(state,tab,box) {
     state.routeBits = state.mapping;
     const label = add(strip,'strong',edge.flags & 64 ? 'Partial trace' : 'Bit mapping');
     add(label,'small',state.routeKind==='control' ? 'Control' : 'Data');
-    add(strip,'code',leaf(a.name)+ffRange(a,state.mapping.source));
+    add(strip,'code',leaf(a.name)+ffRange(a,state.mapping.source,state.mapping.source_repeat));
     add(strip,'span','→');
     add(strip,'code',leaf(b.name)+ffRange(b,state.mapping.dest,state.mapping.repeat));
     add(strip,'span',extra===null ? 'Path exceeds the display limit of 2,048 steps' :
@@ -179,10 +182,10 @@ function pathTab(state,tab,box) {
   const diff = valid ? primary.findIndex((step,i)=>step!==other[i]) : -1;
   function describe(steps, mapping) {
     const control = mapping ? mapping.kind==='control' : steps.some(s=>s.control);
-    const ranges = [ffRange(a,mapping?.source),ffRange(b,mapping?.dest,mapping?.repeat)];
+    const ranges = [ffRange(a,mapping?.source,mapping?.source_repeat),ffRange(b,mapping?.dest,mapping?.repeat)];
     const possible = steps.some(s=>s.possible);
     const label = control ? 'Control dependency' : possible ? 'Possible dependency' :
-      mapping?.kind==='aligned' || mapping?.repeat?.aligned ? 'Lane mapping' : mapping?.kind==='broadcast' ? 'Bit replication' : 'Range dependency';
+      alignedLane(mapping) ? 'Lane mapping' : mapping?.kind==='broadcast' ? 'Bit replication' : 'Range dependency';
     return {steps, ranges, mapping, label, role:control ? 'Control' : 'Data'};
   }
   const choices = ordered ? [describe(primary,map?.primary)] : [];

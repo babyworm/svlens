@@ -283,9 +283,10 @@ function drawGraph(state) {
   for (const e of links) if (!primary.has(e)) wire(e);
   for (const e of primary) wire(e);
   for (const [n,p] of positions) {
-    const selection = n===state.routeEdge?.a ? state.routeBits?.source :
-      n===state.routeEdge?.b ? state.routeBits?.dest : undefined;
-    drawNode(n,p,roots.has(n),n===state.node,compact,selection,n===state.routeEdge?.b && state.routeBits?.repeat);
+    const launch = n===state.routeEdge?.a;
+    const lane = (launch || n===state.routeEdge?.b) && state.routeBits;
+    drawNode(n,p,roots.has(n),n===state.node,compact,launch ? lane?.source : lane?.dest,
+      launch ? lane?.source_repeat : lane?.repeat);
   }
   bounds = {x:minX,y:minY,w:maxX-minX,h:maxY-minY};
   const hint = [positions.size+(positions.size===1?' signal':' signals'),links.size+(links.size===1?' link':' links')];

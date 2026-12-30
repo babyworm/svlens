@@ -24,6 +24,7 @@ from routes.bit_maps.check_maps import with_wires
 from routes.fsm_influence.check_fsm import cases as fsm_influence_cases
 from routes.index_reads.check_reads import cases as indexed_cases
 from routes.storage import check_ram_limits as ram_limits
+from routes.storage import check_ram_reads as ram_reads
 from tasks.bindings.boundaries.check_labels import undriven
 from tasks.bindings.effects.check_labels import order_probes
 from tasks.bindings.flow.check_flow import loop_cases
@@ -1084,6 +1085,52 @@ clock -name aclk -domain D -period 10
             item.click()
             expect(self.page.locator("#nx-path")).to_contain_text("mem[*][15:8]")
             expect(self.inspector).to_contain_text("512 words")
+
+    def test_deep_ram_read_and_write_bit_filters_track_independent_words(self):
+        rtl = ram_reads.copy().replace("<= mem[ra];", "<= {1'b0, mem[ra][2:1], 1'b0};")
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        row, = [r for r in report["crossings"] if r["source"] == "top.mem" and r["dest"] == "top.second"]
+        self.finding(row["id"], row["id"])
+        self.inspector.locator("#nx-bits-tab").click()
+        launch = self.inspector.get_by_label("Launch bit")
+        capture = self.inspector.get_by_label("Capture bit")
+        item = self.inspector.locator("[data-mapping]")
+        for src in ("[0][1]", "[256][1]", "[23][1]"):
+            launch.fill(src)
+            capture.fill("[329][1]")
+            expect(item).to_have_count(1)
+            expect(item).to_contain_text("mem[*][2:1]")
+            expect(item).to_contain_text("second[*][2:1]")
+        capture.fill("[329][2]")
+        expect(item).to_have_count(0)
+        capture.fill("")
+        launch.fill("[23][3]")
+        expect(item).to_have_count(0)
+        launch.fill("[257][1]")
+        expect(launch).to_have_attribute("aria-invalid", "true")
+        launch.fill("[23][1]")
+        capture.fill("[329][1]")
+        item.click()
+        expect(self.page.locator("#nx-path")).to_contain_text("mem[*][2:1]")
+        expect(self.inspector).to_contain_text("257 words")
+        expect(self.inspector).to_contain_text("512 words")
+
+    def test_deep_ram_single_read_mapping_has_a_launch_filter(self):
+        rtl = ram_limits.design(1, 512, group=8, loop=False).replace(
+            "assign q = mem[addr];", "always_ff @(posedge src) q <= mem[addr];")
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        row, = [r for r in report["crossings"] if r["source"] == "top.mem" and r["dest"] == "top.q"]
+        self.finding(row["id"], row["id"])
+        expect(self.page.locator("#nx-path")).to_contain_text("mem[*][7:0]")
+        self.inspector.locator("#nx-bits-tab").click()
+        self.inspector.get_by_label("Launch bit").fill("[185][4]")
+        dest = self.inspector.get_by_label("Capture bit")
+        dest.fill("4")
+        item = self.inspector.locator("[data-mapping]")
+        expect(item).to_have_count(1)
+        expect(item).to_contain_text("Aligned")
+        dest.fill("3")
+        expect(item).to_have_count(0)
 
     def test_ram_limit_opens_the_masked_write_from_the_partial_crossing(self):
         report = self.open_report("cdc", "top", "--extended-checks", "--rtl-context", rtl=ram_limits.design(17, 256))

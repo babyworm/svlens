@@ -106,6 +106,31 @@ def add_route(result, case, rows, net, *, deep_tasks=False):
         }
 
 
+def stage_empty():
+    return {"designs": 0, "views": defaultdict(route_empty), "differences": {}}
+
+
+def add_stages(report, case, rows, net):
+    if case.stages is None:
+        return
+    report["designs"] += 1
+    for stage, variant in route_pairs.stage_cases(case):
+        add_route(report["views"][stage], variant, rows, net)
+    for src, dst, _ in case.graph:
+        roles = {stage: labels[dst][src] for stage, labels in case.stages.items()}
+        if len(set(roles.values())) == 1:
+            continue
+        pair = "top." + src, "top." + dst
+        key = f"{case.name}:{pair[0]}->{pair[1]}"
+        graph = route_pairs.observe(net).get(pair, [])
+        alerts = [row["category"] for row in rows
+                  if row["rule"].startswith("Ac_cdc") and (row["source"], row["dest"]) == pair]
+        report["differences"][key] = {
+            "family": case.family, "roles": roles, "categories": alerts,
+            "graph_roles": [edge["role"] for edge in graph],
+        }
+
+
 def add(result, case, labels, rows):
     expected = {("top." + s, "top." + d): role for s, d, role in labels}
     if not expected or len(expected) != len(labels):
@@ -195,6 +220,16 @@ def rates(data):
     data["fpr"] = data["fp"] / neg if neg else None
 
 
+def summarize_routes(results, title, summary):
+    print(title, "alerts TP FN FP TN graph TP FN FP TN verified wrong_role", file=summary)
+    for name, result in results.items():
+        scores = []
+        for view in ("alerts", "graph"):
+            rates(result[view])
+            scores.extend(result[view][k] for k in ("labels", "tp", "fn", "fp", "tn"))
+        print(name, *scores, result["graph"]["verified"], len(result["graph"]["wrong_role"]), file=summary)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("svlens", type=Path)
@@ -225,6 +260,7 @@ def main():
         print(family, *(data[k] for k in ("labels", "tp", "fn", "fp", "tn")),
               len(data["wrong_rule"]), len(data["omitted"]), file=summary)
     routes = defaultdict(route_empty)
+    comparison = stage_empty()
     options = profile.copy()
     if args.network_json:
         options.append("--network-json")
@@ -235,15 +271,11 @@ def main():
         try:
             rows, net = analyze(binary, case.rtl, options, graph=True)
             add_route(routes[case.family], case, rows, net, deep_tasks=args.deep_tasks)
+            add_stages(comparison, case, rows, net)
         except Exception as error:
             raise RuntimeError(f"{case.family}/{case.name}: {error}") from error
-    print("dataset alerts TP FN FP TN graph TP FN FP TN verified wrong_role", file=summary)
-    for family, result in routes.items():
-        scores = []
-        for view in ("alerts", "graph"):
-            rates(result[view])
-            scores.extend(result[view][k] for k in ("labels", "tp", "fn", "fp", "tn"))
-        print(family, *scores, result["graph"]["verified"], len(result["graph"]["wrong_role"]), file=summary)
+    summarize_routes(routes, "dataset", summary)
+    summarize_routes({"reference " + k: v for k, v in comparison["views"].items()}, "reference stage", summary)
     report = json.dumps(
         {
             "tool": binary.name,
@@ -252,6 +284,7 @@ def main():
             "deep_tasks": args.deep_tasks,
             "datasets": datasets,
             "routes": routes,
+            "stage_comparison": comparison,
         },
         indent=2,
     )

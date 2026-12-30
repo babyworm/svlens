@@ -134,6 +134,30 @@ class RouteScores(unittest.TestCase):
             },
         )
 
+    def test_identical_evidence_is_rescored_against_all_four_task_references(self):
+        report = score.stage_empty()
+        with tempfile.TemporaryDirectory() as tmp:
+            html = Path(tmp, "report.html")
+            html.write_text('<script id="network-data" type="application/json">{"nodes":[],"edges":[]}</script>')
+            graph = routes.Network(html)
+            for case in routes.cases():
+                score.add_stages(report, case, [], graph)
+        self.assertEqual(report["designs"], 113)
+        self.assertEqual(len(report["differences"]), 13)
+        for stage, positive in (("settled", 233), ("noopt", 242), ("proc", 239), ("opt", 233)):
+            for view in ("alerts", "graph"):
+                result = report["views"][stage][view]
+                self.assertEqual((result["labels"], result["fn"], result["tn"]), (384, positive, 384 - positive))
+        roles = report["differences"]["repeated_not:top.t->top.q"]["roles"]
+        self.assertEqual(roles, {"settled": "absent", "noopt": "control", "proc": "control", "opt": "absent"})
+
+    def test_a_missing_pin_label_cannot_change_the_denominator_between_stages(self):
+        case = next(c for c in routes.cases() if c.name == "repeated_not")
+        assert case.stages
+        del case.stages["opt"]["q"]["t"]
+        with self.assertRaisesRegex(ValueError, "opt.*pair"):
+            list(routes.stage_cases(case))
+
     def test_a_same_clock_function_write_changes_the_graph_without_a_cdc_alert(self):
         case = next(c for c in routes.cases() if c.family == "tasks/bindings/branch_effects"
                     and c.name == "direct_after_dst")

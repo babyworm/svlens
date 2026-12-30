@@ -75,6 +75,35 @@ Keep the sets separate. The 240 packed reader examples are correlated
 variants of one template. These scores measure regression coverage under
 the stated policies and provide no estimate of chip-level error rates.
 
+## What changes with the reference stage
+
+`stage_comparison` reuses the same svlens evidence on 113 automatic-task
+designs (384 candidate pairs). It includes the boundary, branch, actual,
+effect, predecessor, reference and reference-update sets. These pairs
+already occur in `routes`. Never add the four views to the primary score.
+
+| View | Reference | Active pairs |
+| --- | --- | ---: |
+| `settled` | Change one binary launch input and compare sampled values | 233 |
+| `noopt` | Yosys pins after `proc -noopt` | 242 |
+| `proc` | Yosys pins after `proc`, also the primary reference | 239 |
+| `opt` | Yosys pins after `proc; opt` | 233 |
+
+Each entry in `views` has `alerts` and `graph` scores. A missing pair in
+one reference invalidates the comparison. The 13 entries in `differences`
+give each pair's expected roles at all stages, reported categories and
+graph roles. A repeated selector can reach a mux pin yet have no effect
+on settled data. An INFO exclusion still counts as a missed alert under
+a positive structural label. A warning on a binary-independent selector
+still counts as a false alert under `settled`.
+
+These are alternative definitions of the target. A logical dependency
+does not establish a timing hazard, and binary sensitivity cannot test
+glitches or X/Z propagation. Where a frontend cannot lower the original
+task, the pin checks use an [inline receiver](../tasks/bindings/references/README.md).
+The original RTL is replayed separately. See the generator in each
+family for the exact reference and scope.
+
 ## Additional route and alert checks
 
 Each family in `routes` has two views. Their populations overlap. Do

@@ -42,6 +42,7 @@ class Case:
     graph: list
     notice: tuple | None = None
     offset: int | None = None
+    stages: dict[str, dict[str, dict[str, str]]] | None = None
 
 
 def raw(name, rtl, family, labels, target="first_q"):
@@ -53,6 +54,27 @@ def raw(name, rtl, family, labels, target="first_q"):
 def inputs(data, sync=False):
     suffix = "_sync" if sync else ""
     return {s + suffix: "data" if data in (s, "xor") else "absent" for s in ("p", "t")}
+
+
+def task_case(family, name, rtl, roles):
+    graph = [(s, d, role) for d, reads in roles.items() for s, role in reads.items()]
+    alerts = [(s, d, "absent" if r == "absent" else "raw") for s, d, r in graph]
+    return Case(family, name, rtl, alerts, graph)
+
+
+def stage_cases(case):
+    if case.stages is None:
+        return
+    if set(case.stages) != {"settled", "noopt", "proc", "opt"}:
+        raise ValueError(f"{case.name}: incomplete reference stages")
+    pairs = {(s, d) for s, d, _ in case.graph}
+    for stage, labels in case.stages.items():
+        variant = task_case(case.family, case.name, case.rtl, labels)
+        if {(s, d) for s, d, _ in variant.graph} != pairs:
+            raise ValueError(f"{case.name}/{stage}: changed reference pairs")
+        if stage == "proc" and set(variant.graph) != set(case.graph):
+            raise ValueError(f"{case.name}: proc roles differ from primary graph labels")
+        yield stage, variant
 
 
 def cases():
@@ -128,9 +150,11 @@ def cases():
         references.cases(), references.controls(),
     ):
         # Preserve mux arms that disappear when tied selectors settle.
-        graph = [(s, d, role) for d, reads in call.pin_roles.items() for s, role in reads.items()]
-        alerts = [(s, d, "absent" if r == "absent" else "raw") for s, d, r in graph]
-        yield Case("tasks/bindings/" + call.family, call.name, call.rtl, alerts, graph)
+        case = task_case("tasks/bindings/" + call.family, call.name, call.rtl, call.pin_roles)
+        stages = getattr(call, "stage_roles", None)
+        if stages is not None:
+            case.stages = {"settled": call.roles, **stages}
+        yield case
 
     for base, samples in (("bounded", bounded()), ("bounded", bounded(boundaries=True)), ("priority", priority())):
         for work in samples:

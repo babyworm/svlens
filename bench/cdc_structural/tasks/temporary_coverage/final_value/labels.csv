@@ -1,0 +1,11 @@
+case,q0_data,q0_control,q1_data,snapshot0_data,snapshot1_data
+whole,u,,,t,
+ifelse,u v,p,,t,
+guard,t u,p,,t,
+read,t u,,,t,
+if_read,t u v,p,,t,
+union,p,,v,u,t
+union_one,p,,t,u,t
+union_high,u,,v,u,t
+union_concat,p,,v,u,t
+union_read,p,,t v,u,t

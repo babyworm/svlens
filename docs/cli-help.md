@@ -574,6 +574,11 @@ that violates data-hold. A **proven** data-hold result applies to the
 modeled bits and assumptions. The structural check can still report an
 asynchronous crossing without a recognized synchronizer.
 
+In **Bits**, a label such as `mem[0,2,…,1022][7:0]` means only even
+rows contribute to this mapping. Enter `[1022][7]` under **Launch bit**
+and `7` under **Capture bit** to check that pair. The viewer uses the
+declared row order and shows `[*]` when every row is included.
+
 For a shared RAM port, a **MUX true input** step can show the exact
 signal that must be high during a write. Select **Follow enable** to
 inspect a recorded control path into the same receiver. **Back** restores

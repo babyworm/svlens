@@ -72,10 +72,19 @@ function bitsTab(state,tab,box,edge,ordered) {
     }
     if (edge.flags & 64 || lanes.length!==map.count)
       add(box,'p','Partial mapping · further dependencies may be missing.','nx-muted');
-    const read = lanes.find(lane=>lane.source_repeat)?.source_repeat;
-    const write = lanes.find(lane=>lane.repeat)?.repeat;
-    const words = [read && 'Launch [*] covers '+number(read.count)+' words',
-      write && 'Capture [*] covers '+number(write.count)+' words'].filter(Boolean);
+    function wordCounts(label,node,key) {
+      const counts = new Set(lanes.map(lane=>lane[key]?.count));
+      counts.delete(undefined);
+      if (!counts.size) return;
+      if (counts.size>1) return label+' rows vary by mapping';
+      const [count] = counts;
+      const dim = node.dimensions?.[0];
+      const depth = dim && Math.abs(dim[0]-dim[1])+1;
+      if (depth && count<depth)
+        return label+' · '+number(count)+' of '+number(depth)+' words'+(lanes.length>1 ? ' per repeated mapping' : '');
+      return label+' [*] covers '+number(count)+' words';
+    }
+    const words = [wordCounts('Launch',a,'source_repeat'),wordCounts('Capture',b,'repeat')].filter(Boolean);
     if (words.length) add(box,'p',words.join(' · ')+'. Filter by [row][bit].','nx-muted');
     const rows = add(box,'div',null,'nx-bit-rows');
     function choose(lane) {

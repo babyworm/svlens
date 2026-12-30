@@ -128,8 +128,22 @@ function alignedLane(lane) {
 function ffRange(node, range, repeat) {
   if (!range) return '';
   if (repeat) {
-    const word = {...node,dimensions:[],width:repeat.stride};
-    return '[*]'+ffRange(word,[range[0],range[0]+rangeWidth(range,repeat)]);
+    // The stride can skip words. Decode the column with the declared
+    // word width and show the selected rows in declaration order.
+    const dim = node.dimensions?.[0];
+    const depth = dim && Math.abs(dim[0]-dim[1])+1;
+    const width = depth ? node.width/depth : repeat.stride;
+    const lo = range[0]%width;
+    let rows = '*';
+    if (depth && repeat.count<depth) {
+      const step = repeat.stride/width * (dim[0]>dim[1] ? -1 : 1);
+      const last = dim[1] - Math.floor(range[0]/width)*Math.sign(step);
+      const first = last-(repeat.count-1)*step;
+      rows = Math.abs(step)===1 ? first+':'+last : repeat.count===2 ? first+','+last :
+        [first,first+step,...(repeat.count>3 ? ['…'] : []),last].join(',');
+    }
+    const word = {...node,dimensions:[],width};
+    return '['+rows+']'+ffRange(word,[lo,lo+rangeWidth(range,repeat)]);
   }
   const offsets = () => range[1]===range[0]+1 ? ' · FF offset '+range[0] :
     ' · FF offsets '+range[0]+'–'+(range[1]-1);

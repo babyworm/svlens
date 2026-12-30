@@ -24,6 +24,7 @@ from routes.bit_maps.check_maps import with_wires
 from routes.fsm_influence.check_fsm import cases as fsm_influence_cases
 from routes.index_reads.check_reads import cases as indexed_cases
 from routes.storage import check_port_writes as port_writes
+from routes.storage import check_ram_addresses as ram_addresses
 from routes.storage import check_ram_limits as ram_limits
 from routes.storage import check_ram_reads as ram_reads
 from tasks.bindings.boundaries.check_labels import undriven
@@ -1171,6 +1172,39 @@ clock -name aclk -domain D -period 10
         expect(self.page.locator("#nx-path")).to_contain_text("mem[*][2:1]")
         expect(self.inspector).to_contain_text("257 words")
         expect(self.inspector).to_contain_text("512 words")
+
+    def test_deep_ram_masked_read_uses_rtl_rows_and_word_width(self):
+        for descending, expr, label, included, absent in (
+            (False, "{idx[9:1],1'b0}", "[0,2,…,1022]", (0, 666, 1022), (1, 665, 1023)),
+            (True, "{idx[9:1],1'b1}", "[1023,1021,…,1]", (1, 665, 1023), (0, 666, 1022)),
+            (False, "{1'b1,idx[8:0]}", "[512:1023]", (512, 777, 1023), (0, 511)),
+        ):
+            with self.subTest(descending=descending, expr=expr):
+                rtl = ram_addresses.design(1024, expr, "net", descending)
+                report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+                row, = [r for r in report["crossings"] if r["source"] == "top.mem" and r["dest"] == "top.q"]
+                self.finding(row["id"], row["id"])
+                pin = "mem" + label + "[7:0]"
+                expect(self.page.locator("#nx-path")).to_contain_text(pin)
+                node = self.page.locator('g[data-node="top.mem"]')
+                self.assertIn(pin, node.get_attribute("aria-label") or "")
+                self.assertIn(pin, node.locator("text").all_text_contents())
+                self.inspector.locator("#nx-bits-tab").click()
+                expect(self.inspector).not_to_contain_text("[*]")
+                expect(self.inspector).to_contain_text("512 of 1,024 words")
+                launch = self.inspector.get_by_label("Launch bit")
+                capture = self.inspector.get_by_label("Capture bit")
+                item = self.inspector.locator("[data-mapping]")
+                capture.fill("5")
+                for index in included:
+                    launch.fill(f"[{index}][5]")
+                    expect(item).to_have_count(1)
+                    expect(item).to_contain_text(pin)
+                for index in absent:
+                    launch.fill(f"[{index}][5]")
+                    expect(item).to_have_count(0)
+                launch.fill(f"[{included[0]}][4]")
+                expect(item).to_have_count(0)
 
     def test_deep_ram_single_read_mapping_has_a_launch_filter(self):
         rtl = ram_limits.design(1, 512, group=8, loop=False).replace(

@@ -133,7 +133,10 @@ function drawNode(n, point, active, focus, compact, selection, repeat) {
   if (badge==='FF' && instance.includes('.') && room >= 3)
     label(shorten(leaf(instance),room),64,23,{'font-family':'var(--mono)','font-size':11});
   label(width,W-13,23,{'text-anchor':'end','font-family':'var(--mono)'});
-  label(shorten(signal,19),13,49,{'font-family':'var(--mono)','font-size':15.5,'font-weight':650,fill:'#f0f5fc'});
+  // Leave room for the memory name beside a strided row selection.
+  const name = shorten(signal,repeat ? 24 : 19);
+  const size = name.length<=19 ? 15.5 : 290/name.length;
+  label(name,13,49,{'font-family':'var(--mono)','font-size':size,'font-weight':650,fill:'#f0f5fc'});
   draw(g,'path',{d:'M1 60H201',stroke:'#304052'});
   if (cdc) draw(g,'path',{d:'M13 79h5v-8h8v8h5v-8h4',fill:'none',stroke:tint,'stroke-width':1.6});
   label(shorten(domain,cdc?20:23),cdc?43:13,80,{'font-family':'var(--mono)',fill:tint});

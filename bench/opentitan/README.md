@@ -9,6 +9,7 @@ queues](cdc_audit/README.md), [conditional holds after reset](cdc_audit/top-earl
 [Arbiter and FIFO controls at the Q/D pins](arbiter_control/README.md),
 [Ibex instruction cache writes through both SECDED encoders](icache_write/README.md),
 [Flash data, metadata and FIFO address pins in two banks](flash_write/README.md),
+[Registered reads from single-port and dual-port RAMs](ram_read/README.md),
 [Masked RAM writes from register banks, a stack and request FIFOs](masked_ram/README.md),
 [I²C index, interrupt and retention pins](i2c_index/README.md),
 [Word selection in the request FIFO and byte adapter](word_index/README.md),

@@ -224,6 +224,8 @@ add_test(NAME cdc_usb_ast_clocks
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_usb_ast)
 add_test(NAME cdc_flash_write_pins
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/flash_write)
+add_test(NAME cdc_ram_read_pins
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/ram_read)
 add_test(NAME cdc_masked_ram_pins
     COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/masked_ram)
 add_test(NAME cdc_icache_write_pins

@@ -23,13 +23,14 @@ from bench.cdc_structural.tasks.bindings.boundaries.check_labels import (
     cases as boundary,
 )
 from bench.cdc_structural.tasks.bindings.boundaries.check_labels import undriven
-from bench.cdc_structural.tasks.bindings.branch_effects import designs as branch_effects
 from bench.cdc_structural.tasks.bindings.branch_effects import (
+    address_overlay,
     dynamic_index,
     overlap,
     overlay,
     split,
 )
+from bench.cdc_structural.tasks.bindings.branch_effects import designs as branch_effects
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -505,6 +506,12 @@ class BoundedTasks(unittest.TestCase):
 
     def test_indexed_function_locals_keep_the_live_payload_address_and_prior_value(self):
         self.check_branch_effects(dynamic_index.SITES, dynamic_index.cases)
+
+    def test_reassembled_word_excludes_shadowed_addresses_and_unrelated_guards(self):
+        for case in address_overlay.cases():
+            expected = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels
+                        if role != "absent"}
+            self.check_routes(case, expected)
 
     def test_indexed_function_writes_honor_declared_bounds_and_address_signedness(self):
         self.check_branch_effects(dynamic_index.SITES, dynamic_index.range_cases)

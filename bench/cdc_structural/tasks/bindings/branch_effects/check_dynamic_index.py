@@ -81,7 +81,7 @@ def check_pins(cwd, case, frontend):
             allowed.add(("d", "data"))
             if case.store != "bare":
                 allowed.add(("t", "control"))
-            allowed.update((s, "control") for s in case.sources[4:])
+            allowed.update((s, "control") for s in case.sources[-case.width:])
         if expected - live or live - expected - allowed:
             raise ValueError(f"{case.name}: {frontend} {dst}: {live} != {expected}")
         extras.extend(f"{s}->{dst}" for s, _ in sorted(live - expected))
@@ -89,16 +89,19 @@ def check_pins(cwd, case, frontend):
 
 
 def unknown_write(case, bits):
-    return case.writes_index(bits[2]) and not set(bits[4:]) <= {"0", "1"}
+    return case.writes_index(bits[2]) and not set(bits[-case.width:]) <= {"0", "1"}
 
 
 def verify(out, ranges=False, shared=False):
     if shared:
-        suite, labels = list(shared_cases()), LABELS.with_name("shared_index_labels.csv")
-    elif ranges:
-        suite, labels = list(range_cases()), LABELS.with_name("index_range_labels.csv")
-    else:
-        suite, labels = list(cases()), LABELS
+        return verify_cases(out, shared_cases(), LABELS.with_name("shared_index_labels.csv"))
+    if ranges:
+        return verify_cases(out, range_cases(), LABELS.with_name("index_range_labels.csv"))
+    return verify_cases(out, cases(), LABELS)
+
+
+def verify_cases(out, samples, labels):
+    suite = list(samples)
     with labels.open(newline="") as stream:
         if list(csv.reader(stream)) != [list(oracle.FIELDS)] + [
             list(row) for case in suite for row in case.labels
@@ -122,7 +125,7 @@ def verify(out, ranges=False, shared=False):
         counts.update(designs=1, rtl=len(vectors), binary=len(binary))
         valid = range(case.low, case.low + case.size)
         counts["out_of_range_writes"] += sum(
-            case.writes_index(v[2]) and case.decode(v[4:]) not in valid for v in binary
+            case.writes_index(v[2]) and case.decode(v[-case.width:]) not in valid for v in binary
         )
         counts["unknown_index_writes"] += sum(unknown_write(case, v) for v in vectors)
         for frontend in ("slang", "native"):

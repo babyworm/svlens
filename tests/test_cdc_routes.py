@@ -1595,6 +1595,33 @@ endmodule"""
         self.assertEqual(bits["count"], width)
         self.check_q_pins(net, {"p": {(i, i, "data") for i in range(width)}})
 
+    def test_blocking_address_columns_preserve_sparse_lanes_and_word_order(self):
+        rtl = """module top(input logic a,b,input logic [3:0] src,input logic g_i,d_i,
+           input logic [1:0] addr, input logic [1:0] payload, output logic [3:0] q);
+  logic [3:0] p, x; logic g, d; logic [1:0] z, w, sel;
+  always_ff @(posedge a) begin p<=src; g<=g_i; d<=d_i; z<=addr; w<=payload; end
+  always_ff @(posedge b) begin
+    x=p;
+    WRITES
+    x={x[1:0],x[3:2]};
+    q<=x;
+  end
+endmodule"""
+        cases = []
+        for index, lanes in (("{1'b0,z[0]}", (0, 1)), ("{z[0],1'b0}", (0, 2)), ("{z[0],1'b1}", (1, 3))):
+            controls = {(0, i ^ 2, "control") for i in lanes}
+            cases.append((f"if (g) x[{index}]=d;",
+                          {"d": {(0, i ^ 2, "data") for i in lanes}, "z": controls, "g": controls}))
+        for select in ("{g,1'b0} +: 2", "{g,1'b1} -: 2"):
+            cases.append((f"x[{select}]=w;",
+                          {"w": {(i % 2, i ^ 2, "data") for i in range(4)},
+                           "g": {(0, i, "control") for i in range(4)}}))
+        for args in ((), ("--extended-checks",)):
+            for writes, mapping in cases:
+                with self.subTest(writes=writes, args=args):
+                    _, net = self.run_case(rtl.replace("WRITES", writes), *args)
+                    self.check_q_pins(net, {"p": {(i, i ^ 2, "data") for i in range(4)}, **mapping})
+
     def test_word_lookup_keeps_matching_columns(self):
         for name, rtl, pins in selected_words():
             if not name.startswith("lookup_"):

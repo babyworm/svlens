@@ -2626,10 +2626,16 @@ public:
         const auto counters = loopCounters(write);
         const auto *to = write.target, *value = write.value;
         const bool copies = loopCopies(counters, to, value);
-        const auto target = signalBits(*to);
-        const auto bits = target && !target->stride ? target->bits : BitRange{0, widthOf(&symbol->getType())};
+        auto target = signalBits(*to);
+        // A runtime index can only update the rows that its fixed bits
+        // allow. Use one interval for consecutive single-bit targets.
+        const bool byRow = target && target->exact && target->stride && !write.in_loop;
+        if (byRow && target->stride == 1)
+            target->mergeWholeRows();
+        const auto bits =
+            target && (!target->stride || byRow) ? target->bits : BitRange{0, widthOf(&symbol->getType())};
         std::optional<BitRange> taken;
-        if (target && target->exact && !target->stride)
+        if (target && target->exact && (!target->stride || (byRow && bits.hi - bits.lo == widthOf(*to))))
             taken = copies ? BitRange{} : storedBits(write, bits);
         Store store{&write,
                     captureLocal(*value, taken.value_or(BitRange{}), values, {bits, taken.has_value()}),
@@ -2655,7 +2661,24 @@ public:
         collectIndexReads(*write.target, indices);
         for (auto& index : indices)
             condition.add(std::move(index), {.output = bits, .control = true, .operation = "index", .guard = true});
-        work_ += store.value.routes.size() + store.condition.routes.size();
+        const auto rows = byRow ? target->count : 1;
+        work_ += rows * (store.value.routes.size() + store.condition.routes.size());
+        if (full())
+            return;
+        if (rows > 1) {
+            // Offset the receiver pins, keeping the source columns.
+            for (auto* part : {&store.value, &store.condition}) {
+                auto& routes = part->routes;
+                const auto count = routes.size();
+                routes.reserve(rows * count);
+                for (int64_t i = 1; i < rows; ++i)
+                    for (size_t j = 0; j < count; ++j) {
+                        auto& via = routes.emplace_back(routes[j]).second;
+                        via.output = shifted(via.output, target->rowOffset(i));
+                    }
+            }
+            store.bits.hi += target->rowOffset(rows - 1);
+        }
         stores_[symbol].push_back(std::move(store));
     }
 

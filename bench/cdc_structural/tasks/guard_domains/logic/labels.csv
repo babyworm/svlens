@@ -9,3 +9,6 @@ mixed,dst_clk,posedge,other,0001,1111101011001000,-,2
 mixed_input,dst_clk,posedge,sel_i,0001,1111101011001000,-,2
 async_reset,dst_clk,posedge,-,01,1000,async,2
 sync_reset,dst_clk,posedge,-,01,1000,sync,2
+masked_and,dst_clk,posedge,other,0011,1111000000000000,-,2
+masked_or,dst_clk,posedge,other,0011,1111000000000000,-,2
+low_bit,dst_clk,posedge,other,0111,1010000000000000,-,2

@@ -2698,6 +2698,21 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         parts.erase(&base.symbol);
         return word && base.type->isEquivalent(*word->type) ? word : nullptr;
     };
+    // Bind the alternative before either slice changes. The guard can
+    // itself read a bit written by the first arm.
+    auto overlay = [&](auto&& bind, const NamedValueExpression& lhs, Part first, const AssignmentExpression* second,
+                       unsigned depth) {
+        if (second) {
+            const auto start = expansion.expressions;
+            auto* other = bind(bind, second->right(), depth);
+            if (!other || !second->left().type->isEquivalent(*other->type))
+                return false;
+            parts[&lhs.symbol].push_back(
+                {*constantBitSpan(second->left()), {other, start - expansion.expressions - 1}});
+        }
+        parts[&lhs.symbol].push_back(first);
+        return true;
+    };
     // Argument evaluation is unordered. Allow effects in a complete call
     // expression only when no sibling depends on the same mutable value.
     // An entry without a write site is a read. Retain a writer even if
@@ -2957,15 +2972,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 if (part) {
                     // Reuse the slice overlay for untouched gaps and reversed ranges.
                     const Part first{*constantBitSpan(write->left()), {value, before - expansion.expressions - 1}};
-                    if (second) {
-                        const auto start = expansion.expressions;
-                        auto* other = self(self, second->right(), depth + 1);
-                        if (!other || !second->left().type->isEquivalent(*other->type))
-                            return false;
-                        parts[&lhs->symbol].push_back(
-                            {*constantBitSpan(second->left()), {other, start - expansion.expressions - 1}});
-                    }
-                    parts[&lhs->symbol].push_back(first);
+                    if (!overlay(self, *lhs, first, second, depth + 1))
+                        return false;
                     value = reassemble(self, *lhs, depth + 1);
                     if (!value)
                         return false;
@@ -3138,7 +3146,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
 
     // Reuse the normal statement visitors so all consumers see the same
     // guards and nonblocking write order. Reject the whole call on a gap.
-    auto expand = [&](auto&& self, const Statement& stmt, bool guarded) -> const Statement* {
+    auto expand = [&](auto&& self, const Statement& stmt, bool guarded,
+                      const AssignmentExpression* alternative = nullptr) -> const Statement* {
         if (!expansion.remaining) {
             // A synthetic statement list can have no location of its own.
             const auto site = stmt.sourceRange.start();
@@ -3193,10 +3202,12 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             locals.try_emplace(&local);
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
-        if (!guarded && (stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case))
-            if (const auto* update =
-                    localChoice(nodes, stmt, *sub, expansion, initialLocal, nullptr, false, !level && !singleUse))
-                return self(self, *update, false);
+        if (!guarded && (stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case)) {
+            const AssignmentExpression* second = nullptr;
+            if (const auto* update = localChoice(nodes, stmt, *sub, expansion, initialLocal, nullptr, false,
+                                                 !level && !singleUse, &second))
+                return self(self, *update, false, second);
+        }
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
             if (branch->conditions.size() != 1 || branch->conditions[0].pattern)
                 return nullptr;
@@ -3287,7 +3298,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 parts.erase(&target->symbol);
                 save(*lhs, saved);
             } else {
-                parts[&target->symbol].push_back({*constantBitSpan(write->left()), saved});
+                if (!overlay(bind, *target, {*constantBitSpan(write->left()), saved}, alternative, 0))
+                    return nullptr;
                 if (shared) {
                     auto* word = reassemble(bind, *target, 0);
                     if (!word)

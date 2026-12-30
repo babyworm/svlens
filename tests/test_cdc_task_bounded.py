@@ -432,6 +432,17 @@ class BoundedTasks(unittest.TestCase):
     def test_shared_updates_reach_the_selector_before_the_store(self):
         self.check_branch_effects(shared_updates.SITES, shared_updates.cases)
 
+    def test_task_alternative_slices_can_each_address_the_observed_bit(self):
+        base = shared_updates.SharedUpdate("task", "rise").rtl.replace("{1'b0, a0}", "2'b00")
+        expected = {("top.u", "top." + name): "data" for name in ("q", "snapshot")}
+        expected.update({("top.d", "top.snapshot"): "data", ("top.p", "top.snapshot"): "control"})
+        for branch in ("if (c) sel[1] = 1'b1; else sel[0] = 1'b1;",
+                       "case (c) 1'b1: sel[1] = 1'b1; default: sel[0] = 1'b1; endcase"):
+            rtl = base.replace("if (c) sel[1] = 1'b1;", branch)
+            for lane in (1, 2):
+                source = rtl.replace("snapshot <= saved[3]", f"snapshot <= saved[{lane}]")
+                self.check_routes(SimpleNamespace(name=(branch, lane), rtl=source), expected)
+
     def test_function_return_commits_after_writes_to_the_same_selector(self):
         base = shared_updates.SharedUpdate("function", "rise").rtl
         for target, result, controls in (

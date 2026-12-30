@@ -659,6 +659,48 @@ TEST_CASE("taskRegisterWrites: shared slices keep call order and the untouched b
             }
 }
 
+TEST_CASE("taskRegisterWrites: both selected arms read the old guard before a partial write",
+          "[cdc][ast_utils][subroutine]") {
+    using namespace slang::ast;
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module dut(input logic clk, output logic [0:2] mirror);
+            logic [0:2] sel;
+            task automatic update;
+                if (sel[0]) sel[0] = sel[2];
+                else sel[2] = 1'b1;
+                mirror <= sel;
+            endtask
+            always @(posedge clk) update();
+        endmodule
+    )",
+                                                    "task_two_arms");
+    REQUIRE(compiled);
+    const auto& top = compiled.compilation->getRoot().topInstances.front()->body;
+    const auto& block = *top.membersOfType<ProceduralBlockSymbol>().begin();
+    const auto& call = block.getBody().as<TimedStatement>().stmt.as<ExpressionStatement>().expr;
+    const auto* body = sv_cdccheck::taskRegisterWrites(call);
+    REQUIRE(body);
+    std::vector<const AssignmentExpression*> writes;
+    collectAssignmentExprs(*body, writes);
+    REQUIRE(writes.size() == 2);
+    const std::string states = "01xz";
+    for (char guard : states)
+        for (char gap : states)
+            for (char low : states) {
+                CAPTURE(guard, gap, low);
+                EvalContext eval(ASTContext(top, LookupLocation::max), EvalFlags::IsScript);
+                eval.pushEmptyFrame();
+                eval.createLocal(&top.find("sel")->as<ValueSymbol>(),
+                                 slang::SVInt::fromString(std::string("3'b") + guard + gap + low));
+                const auto bits = std::string("3'b") + (guard == '1' ? low : guard) + gap + (guard == '1' ? low : '1');
+                for (const auto* write : writes) {
+                    auto value = write->right().eval(eval);
+                    REQUIRE(value.isInteger());
+                    CHECK(exactlyEqual(value.integer(), slang::SVInt::fromString(bits)));
+                }
+            }
+}
+
 TEST_CASE("taskRegisterWrites: local updates preserve procedural X and Z selection", "[cdc][ast_utils][subroutine]") {
     using namespace slang::ast;
     auto compiled = testutils::cdc::compileInlineSV(R"(

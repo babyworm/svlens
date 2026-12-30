@@ -2659,8 +2659,15 @@ public:
             condition.add(captureLocal(*guard, {}, values, {bits, false, true, "if"}));
         std::vector<SignalBits> indices;
         collectIndexReads(*write.target, indices);
-        for (auto& index : indices)
-            condition.add(std::move(index), {.output = bits, .control = true, .operation = "index", .guard = true});
+        const Projection address{.output = bits, .control = true, .operation = "index", .guard = true};
+        for (auto& index : indices) {
+            // The address, like the RHS, observes earlier blocking writes.
+            if (const auto it = values.find(index.signal()); it != values.end())
+                expandLocal(it->second, index.bits, address,
+                            [&](SignalBits pin, Projection via) { condition.add(std::move(pin), via); });
+            else
+                condition.add(std::move(index), address);
+        }
         const auto rows = byRow ? target->count : 1;
         work_ += rows * (store.value.routes.size() + store.condition.routes.size());
         if (full())

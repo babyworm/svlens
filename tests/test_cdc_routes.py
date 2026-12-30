@@ -1622,6 +1622,39 @@ endmodule"""
                     _, net = self.run_case(rtl.replace("WRITES", writes), *args)
                     self.check_q_pins(net, {"p": {(i, i ^ 2, "data") for i in range(4)}, **mapping})
 
+    def test_blocking_index_snapshot_carries_local_control_sources(self):
+        rtl = """module top(input logic a,b,input logic [3:0] src,input logic g_i,d_i,
+           input logic [1:0] addr, input logic [1:0] payload, output logic [3:0] q);
+  logic [3:0] p, x; logic g, d; logic [1:0] z, w, sel;
+  always_ff @(posedge a) begin p<=src; g<=g_i; d<=d_i; z<=addr; w<=payload; end
+  always_ff @(posedge b) begin
+    x=p;
+    WRITES
+    x={x[1:0],x[3:2]};
+    q<=x;
+  end
+endmodule"""
+        data = {(0, i, "data") for i in range(4)}
+        controls = {(0, i, "control") for i in range(4)}
+        high = {(1, i, "control") for i in range(4)}
+        both = {"z": high | controls, "d": data}
+        cases = [
+            ("x[z]=d;", both),
+            ("sel=z; x[sel]=d;", both),
+            ("sel=z; x[sel]=d; sel='0;", both),
+            ("sel=z; sel={sel[0],sel[1]}; x[sel]=d;", both),
+            ("sel=z; if (g) sel='0; x[sel]=d;", {**both, "g": controls}),
+            ("sel=z; sel[0]=g; x[sel]=d;", {"z": high, "g": controls, "d": data}),
+            ("sel=z; x[sel[0]]=d;", {"z": {(0, i, "control") for i in (2, 3)},
+                                     "d": {(0, i, "data") for i in (2, 3)}}),
+            ("sel=z; x[{sel[1],1'b0}+:2]=w;", {"z": high, "w": {(i % 2, i, "data") for i in range(4)}}),
+        ]
+        for args in ((), ("--extended-checks",)):
+            for writes, mapping in cases:
+                with self.subTest(writes=writes, args=args):
+                    _, net = self.run_case(rtl.replace("WRITES", writes), *args)
+                    self.check_q_pins(net, {"p": {(i, i ^ 2, "data") for i in range(4)}, **mapping})
+
     def test_word_lookup_keeps_matching_columns(self):
         for name, rtl, pins in selected_words():
             if not name.startswith("lookup_"):

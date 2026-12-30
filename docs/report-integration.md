@@ -85,7 +85,15 @@ comparison entries. It keeps the original `level`, category counts and
 finding key. Warning groups expose `hold_status` and separate each
 data-hold outcome from the others and from ordinary INFO.
 
-First check `evidence.hold_check.path_exclusion` on a `proven` row.
+On a `proven` row, check `evidence.hold_check.proof_kind`. Only
+`capture_interval` says that svlens proved data-hold over the interval
+preceding capture. Verify mode and reset assumptions for invariants.
+For `lane_invariant`, inspect the exact `invariant_bits`. Comparisons
+track changes to these bits and to the proof kind. Earlier reports may
+only have the flags and a reason. See [proof counts](schema/cdc_report.md#data_hold_summary)
+for the row-level breakdown in the original report.
+
+Check `evidence.hold_check.path_exclusion` as well.
 If present, svlens excluded this path in the model. Inspect the original
 RTL, mode assumptions and synthesized logic before closing it. A change
 in the [exclusion reason](schema/cdc_report.md) appears in comparisons

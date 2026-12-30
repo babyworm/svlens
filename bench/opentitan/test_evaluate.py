@@ -34,6 +34,20 @@ class EvaluateTests(unittest.TestCase):
                          {"stable": 1, "no_path": 1, "other": 2, "violated": 1, "unproven": 1})
         self.assertIsNone(evaluate_cdc({}, {})["payload_hold"])
 
+    def test_explicit_proof_kind_precedes_sync_type_and_severity(self):
+        def crossing(kind, sync="mux_sync", status="proven"):
+            return {"category": "VIOLATION", "sync_type": sync,
+                    "hold_check": {"status": status, "proof_kind": kind}}
+
+        report = {"crossings": [
+            crossing("capture_interval", "sync_cell"), crossing("path_exclusion"),
+            crossing("receiver_invariant"), crossing("mode_masked"), crossing("lane_invariant"),
+            crossing("future_kind"), crossing("capture_interval", status="unproven"),
+        ]}
+        self.assertEqual(evaluate_cdc(report, {})["payload_hold"],
+                         {"stable": 1, "no_path": 1, "receiver_invariant": 1, "mode_masked": 1,
+                          "lane_invariant": 1, "other": 1, "violated": 0, "unproven": 1})
+
     def test_payload_hold_counts_conditional_witnesses_separately(self):
         def target(name, report):
             return {"name": name, "metrics": {}, "cdc": evaluate_cdc(report, {}), "conn": evaluate_conn({})}

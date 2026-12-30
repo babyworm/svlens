@@ -422,6 +422,61 @@ const char* holdStatusToString(HoldCheck::Status status) {
     return "unknown";
 }
 
+HoldProof holdProof(const HoldCheck& check) {
+    if (check.status != HoldCheck::Status::Proven)
+        return {};
+    if (check.path_exclusion)
+        return {"path_exclusion", "CDC path excluded"};
+    if (check.mode_masked)
+        return {"mode_masked", "Mode blocks the transfer"};
+    if (check.receiver_invariant)
+        return {"receiver_invariant", "Receiver keeps its reset value"};
+    if (check.reset_masked)
+        return {"reset_masked", "Reset-stable controls block the transfer"};
+    if (check.reset_held)
+        return {"reset_held", "Sender held in reset"};
+    if (check.reset_invariant)
+        return {"reset_invariant", "Sender keeps its reset value"};
+    if (!check.invariant_bits.empty())
+        return {"lane_invariant", "Only listed sender bits proven stable"};
+    if (check.completion_invariant)
+        return {"completion_invariant", "Sender stable after completion"};
+    if (check.settled_invariant)
+        return {"settled_invariant", "Sender stable after settling"};
+    if (check.source_invariant)
+        return {"source_invariant", "Sender stable in declared mode"};
+    if (check.capture_interval)
+        return {"capture_interval", "Capture interval proven"};
+    return {"unspecified", "Proof scope unspecified"};
+}
+
+namespace {
+struct HoldSummary {
+    size_t checked = 0, direct = 0;
+    std::map<std::string_view, size_t> statuses{{"proven", 0}, {"conditional", 0}, {"violated", 0}, {"unproven", 0}};
+    struct Group {
+        std::string_view label;
+        size_t count = 0;
+    };
+    std::map<std::string_view, Group> proofs;
+
+    explicit HoldSummary(const AnalysisResult& result) {
+        for (const auto& row : result.crossings) {
+            if (const auto& hold = row.hold_check) {
+                ++checked;
+                ++statuses[holdStatusToString(hold->status)];
+                if (const auto proof = holdProof(*hold); !proof.kind.empty()) {
+                    auto& group = proofs[proof.kind];
+                    group.label = proof.label;
+                    ++group.count;
+                }
+            } else if (row.direct_capture)
+                ++direct;
+        }
+    }
+};
+} // namespace
+
 // A retry can exhaust a different resource. More steps alone will not
 // change that stop, even when the earlier step limit is still recorded.
 static std::string limitAdvice(const auto& check, std::string_view extraAdvice = {}) {
@@ -1086,6 +1141,22 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
     out << "| INFO | " << result_.info_count() << " |\n";
     out << "| WAIVED | " << result_.waived_count() << " |\n\n";
 
+    if (const HoldSummary holds(result_); holds.checked || holds.direct) {
+        out << "## Data-hold evidence\n\n"
+            << "Counted " << holds.checked << " crossing rows with a check. "
+            << "Only a capture interval proof tests stability over the pre-capture interval. "
+               "Review structural warnings and assumptions separately.\n\n"
+            << "| Result | Rows |\n|--------|-----:|\n";
+        for (const auto& [kind, group] : holds.proofs)
+            out << "| " << group.label << " | " << group.count << " |\n";
+        for (const auto& [status, count] : holds.statuses)
+            if (status != "proven" && count)
+                out << "| " << status << " | " << count << " |\n";
+        if (holds.direct)
+            out << "| Direct capture without a check | " << holds.direct << " |\n";
+        out << "\n";
+    }
+
     if (!result_.clock_db.clock_case_analysis.empty()) {
         out << "## Assumed clock mode\n\nThese signal levels must remain stable during operation. "
                "Switching between modes is unchecked.\n\n";
@@ -1337,6 +1408,9 @@ bool ReportGenerator::generateMarkdown(const std::filesystem::path& output_path)
         if (c.hold_check) {
             if (c.hold_check->path_exclusion)
                 out << "- CDC path: excluded";
+            else if (const auto proof = holdProof(*c.hold_check);
+                     !proof.kind.empty() && !c.hold_check->capture_interval)
+                out << "- " << proof.label;
             else
                 out << "- Data-hold: " << holdStatusToString(c.hold_check->status);
             out << ". " << mdEscape(c.hold_check->reason) << "\n";
@@ -1686,6 +1760,19 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
     out << "    \"info\": " << result_.info_count() << ",\n";
     out << "    \"waived\": " << result_.waived_count() << "\n";
     out << "  },\n";
+
+    if (const HoldSummary holds(result_); holds.checked || holds.direct) {
+        out << "  \"data_hold_summary\": {\"checked\": " << holds.checked;
+        for (const auto& [status, count] : holds.statuses)
+            out << ", \"" << status << "\": " << count;
+        out << ", \"direct_without_check\": " << holds.direct << ", \"proof_kinds\": {";
+        bool comma = false;
+        for (const auto& [kind, group] : holds.proofs) {
+            out << (comma ? ", " : "") << "\"" << kind << "\": " << group.count;
+            comma = true;
+        }
+        out << "}},\n";
+    }
 
     if (!result_.clock_db.clock_case_analysis.empty()) {
         out << "  \"clock_case_analysis\": {";
@@ -2235,6 +2322,9 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
             const auto& hold = *c.hold_check;
             out << ", \"hold_check\": {\"status\": \"" << holdStatusToString(hold.status) << "\", \"reason\": \""
                 << jsonEscape(hold.reason) << "\"";
+            if (const auto proof = holdProof(hold); !proof.kind.empty())
+                out << ", \"proof_kind\": \"" << proof.kind << "\", \"proof_label\": \""
+                    << jsonEscape(std::string(proof.label)) << "\"";
             const auto limits = [&](const auto& result) {
                 if (const auto& stop = result.clock_replay) {
                     const auto describe = [&](std::string_view prefix,
@@ -3353,6 +3443,9 @@ bool ReportGenerator::generateSVA(const std::filesystem::path& output_path,
         if (c.hold_check) {
             if (c.hold_check->path_exclusion)
                 out << "// CDC path  : excluded";
+            else if (const auto proof = holdProof(*c.hold_check);
+                     !proof.kind.empty() && !c.hold_check->capture_interval)
+                out << "// " << proof.label;
             else
                 out << "// Data-hold : " << holdStatusToString(c.hold_check->status);
             out << ". " << c.hold_check->reason << "\n";

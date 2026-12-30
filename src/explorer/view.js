@@ -279,6 +279,10 @@ function inspect(state) {
       const title = add(info,'div',null,'nx-line');
       badge(title,level(f),color(f));
       add(title,'strong',rule(f));
+      if (check) {
+        const verdict = hold ? holdLabel(hold) : (check.name || rule(f)) + ' · ' + check.status;
+        add(info,'p',verdict + (hold?.periodic ? '  /  periodic ' + hold.periodic.status : ''));
+      }
       if (f.rationale) add(info,'p',f.rationale);
       if (f.task_limit) {
         add(source,'h3','Task');
@@ -292,10 +296,6 @@ function inspect(state) {
       }
       if (warning(f)) add(info,'p',hold.status==='unproven'?'Review required · data-hold is unresolved':
         'Review required · counterexample retained');
-      if (check) {
-        const verdict = hold ? holdLabel(hold) : (check.name || rule(f)) + ' · ' + check.status;
-        add(info,'p',verdict + (hold?.periodic ? '  /  periodic ' + hold.periodic.status : ''));
-      }
       const detail = (hold?.path_exclusion && f.recommendation) || check?.reason || f.detail || (!f.rationale && f.recommendation);
       if (detail && detail!==f.rationale) add(info,'p',detail);
       if (f.declaration) add(info,'p','Declared by '+f.declaration.id+' · '+f.declaration.reason);
@@ -682,7 +682,9 @@ function renderList() {
         add(item,'div',shorten(parent(a),31),'nx-sub nx-elide');
       const detail = cdc ? [domainsOf(f,'source') || '?',domainsOf(f,'dest') || '?'].join(' → ')
         : [a && parent(a),b && parent(b)].filter(Boolean).join(' → ');
-      add(item,'div',detail+(f.hold_check?' · '+holdLabel(f.hold_check,true):''),'nx-sub nx-elide');
+      const hold = f.hold_check;
+      add(item,'div',detail+(hold && !hold.proof_label?' · '+holdLabel(hold,true):''),'nx-sub nx-elide');
+      if (hold?.proof_label) add(item,'div',holdLabel(hold,true),'nx-sub');
     }
   }
   if (!matches.length) add(list,'p',overview && !findings.length ?
@@ -717,7 +719,8 @@ function search() {
         ![sourceName(v),destName(v)].some(p=>p && parent(p)===key))) continue;
     if (q) {
       const values = signals ? [v.name,v.clock,v.domain,v.reset,v.direction] :
-        [sourceName(v),destName(v),v.id,rule(v),domainsOf(v,'source'),domainsOf(v,'dest'),v.hold_check && holdLabel(v.hold_check,true),v.hold_check?.path_exclusion,v.detail];
+        [sourceName(v),destName(v),v.id,rule(v),domainsOf(v,'source'),domainsOf(v,'dest'),v.hold_check && holdLabel(v.hold_check,true),v.hold_check?.path_exclusion,
+         v.hold_check?.proof_kind,v.hold_check?.status,v.detail];
       if (!values.some(x=>x && x.toLowerCase().includes(q))) continue;
     }
     if (!overview || level(v)==='ERROR' || level(v)==='VIOLATION') matches.push(i);

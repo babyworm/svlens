@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 
 BINARY = Path(sys.argv.pop(1)).resolve()
@@ -31,7 +32,43 @@ class PayloadHold(unittest.TestCase):
                                   cwd=tmp, text=True, capture_output=True, check=False)
             self.assertIn(proc.returncode, range(255), proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
+        self.check_hold_summary(report)
         return proc.returncode, report
+
+    def check_hold_summary(self, report):
+        statuses = Counter()
+        proofs = Counter()
+        direct = 0
+        for row in report["crossings"]:
+            if "hold_check" not in row:
+                direct += bool(row.get("direct_capture"))
+                continue
+            hold = row["hold_check"]
+            statuses[hold["status"]] += 1
+            if hold["status"] != "proven":
+                self.assertNotIn("proof_kind", hold)
+                self.assertNotIn("proof_label", hold)
+                continue
+            # Use the existing proof evidence as an independent cross-check.
+            flags = [name for name in ("path_exclusion", "mode_masked", "receiver_invariant",
+                     "reset_masked", "reset_held", "reset_invariant", "completion_invariant",
+                     "settled_invariant", "source_invariant") if hold.get(name)]
+            if hold.get("invariant_bits"):
+                flags.append("lane_invariant")
+            if "edge before a capture and the capture." in hold["reason"]:
+                flags.append("capture_interval")
+            self.assertEqual(len(flags), 1, hold)
+            self.assertEqual(hold.get("proof_kind"), flags[0], hold)
+            self.assertTrue(hold.get("proof_label"))
+            proofs[flags[0]] += 1
+        if not (statuses or direct):
+            self.assertNotIn("data_hold_summary", report)
+            return
+        counts = {key: statuses[key] for key in ("proven", "unproven", "conditional", "violated")}
+        self.assertEqual(report.get("data_hold_summary"), {
+            "checked": sum(statuses.values()), **counts, "proof_kinds": dict(proofs),
+            "direct_without_check": direct,
+        })
 
     def crossings(self, top, *args, **kwargs):
         code, report = self.run_report(top, *args, **kwargs)
@@ -1096,6 +1133,8 @@ endmodule
                 self.assertEqual(code, 1)
                 row, = report["crossings"]
                 check = row.pop("hold_check")
+                self.assertEqual(original.pop("data_hold_summary")["direct_without_check"], 1)
+                self.assertEqual(report.pop("data_hold_summary")["violated"], 1)
                 self.assertEqual(report, original)
                 self.assertEqual(check["status"], "violated")
                 self.assertIn("Direct capture", check["reason"])
@@ -1155,6 +1194,8 @@ endmodule
                     self.assertNotIn("direct_diagnostic", check)
                 else:
                     check = row.pop("hold_check")
+                    self.assertEqual(original.pop("data_hold_summary")["direct_without_check"], 1)
+                    self.assertEqual(report.pop("data_hold_summary")[status], 1)
                 self.assertEqual(check["status"], status)
                 self.assertEqual(report, original)
                 if status == "unproven":
@@ -3940,6 +3981,9 @@ endmodule
                 hold, = (c["hold_check"] for c in json.loads(text["out/cdc_report.json"])["crossings"]
                          if "hold_check" in c)
                 self.assertEqual(hold["status"], verdict)
+                self.assertIn("## Data-hold evidence", text["out/cdc_report.md"])
+                if verdict == "proven":
+                    self.assertIn("| Capture interval proven | 1 |", text["out/cdc_report.md"])
                 self.assertIn(f"- Data-hold: {verdict}. ", text["out/cdc_report.md"])
                 self.assertIn(f"// Data-hold : {verdict}. {hold['reason']}", text["a.sva"])
                 self.assertEqual("data-hold not verified" in text["out/cdc_constraints.sdc"], verdict == "violated")

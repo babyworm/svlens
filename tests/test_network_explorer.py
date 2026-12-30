@@ -1334,6 +1334,24 @@ clock -name aclk -domain D -period 10
         expect(excerpts.last).to_contain_text("q <= v[1]")
         expect(self.inspector).not_to_contain_text("Shared write")
 
+    def test_proof_scope_keeps_a_structural_warning_in_both_views(self):
+        design = BENCH.parent / "opentitan/hold_usb_startup"
+        mode = self.work / "fixed.sgdc"
+        mode.write_text((design / "clocks.sgdc").read_text() + "set_case_analysis -name vbus -value 0\n")
+        report = self.open_report("cdc", "usb_startup", "--rtl-context", "-D", "DIRECT", "--sgdc", mode,
+                                  path=design / "usb_startup.sv")
+        row, = report["crossings"]
+        self.assertEqual(row["category"], "CAUTION")
+        self.finding(row["id"], row["id"])
+        label = "Sender keeps its reset value"
+        expect(self.inspector).to_contain_text(label)
+        expect(self.inspector).not_to_contain_text("Data-hold · proven")
+        self.page.locator("#nx-search").fill("reset_invariant")
+        expect(self.page.locator("#nx-list [data-finding]")).to_have_count(1)
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator("#detail-hold")).to_contain_text(label)
+        expect(self.page.locator("#detail-hold")).not_to_contain_text("Data-hold proven")
+
     def test_control_exclusion_is_distinct_from_data_hold_in_both_views(self):
         report = self.open_report("cdc", "top", "--rtl-context", rtl=dict(arrival_cases())["repeated_not"])
         row, = [r for r in report["crossings"] if r["source"] == "top.t"]

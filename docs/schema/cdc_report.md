@@ -26,6 +26,7 @@ HTML viewer for debugging and independent pin comparisons.
 - `version` -- report format version, `"1.8"` (see [Versions](#versions))
 - `tool_version` -- svlens version that wrote the report, e.g. `"0.4.0"`
 - `summary`
+- `data_hold_summary` (when any row has a check or a direct capture)
 - `clock_case_analysis` (for an accepted fixed SDC or SGDC mode) maps exact
   elaborated port, pin or internal signal paths to assumed levels 0 or 1.
   Clock relationships
@@ -62,6 +63,21 @@ HTML viewer for debugging and independent pin comparisons.
 
 The exit code is `violations` (plus `cautions` with `--strict`), capped at
 254; see [`cli-help.md`](../cli-help.md#exit-codes).
+
+## `data_hold_summary`
+
+Counts crossing rows, including INFO and waived rows. These counts say
+nothing about unreported register pairs. They do not change the exit code.
+
+- `checked` is the number of rows with `hold_check`. It is the sum of
+  `proven`, `violated`, `conditional` and `unproven`.
+- `direct_without_check` counts rows with `direct_capture` and no
+  `hold_check`. A direct capture with a diagnostic counts only under
+  `checked`.
+- `proof_kinds` splits `proven` by the property established. Missing
+  kinds have count zero. Use `proof_kinds.capture_interval` when
+  counting proofs over an actual capture interval. Keep mode, reset
+  and path exclusions separate. This is not a transfer coverage ratio.
 
 ## `source_groups[*]`
 
@@ -714,6 +730,18 @@ has the path of that port: `top.bus.tx.valid`.
   an SGDC mode triggers a source invariant check, both successful and
   unresolved checks remain visible. The structural caution stays in place. Keys:
   * `status` -- `proven`, `violated`, `conditional` or `unproven`
+  * A proven row carries a machine-readable `proof_kind` and a short
+    display string `proof_label`. Earlier reports can omit both.
+    * `capture_interval` means the payload cannot change between the
+      last receiving clock edge before capture and the capture.
+      Check the recorded assumptions and control synchronization.
+    * `path_exclusion` identifies a path excluded by the current model.
+    * `lane_invariant` applies only to `invariant_bits`.
+    * `mode_masked`, `reset_masked`, `reset_held`, `receiver_invariant`,
+      `reset_invariant`, `source_invariant`, `completion_invariant` and
+      `settled_invariant` correspond to the flags described below.
+    * Treat `unspecified` and any unrecognized value as an unknown
+      proof scope. The synchronization type alone cannot establish it.
   * Optional `path_exclusion` qualifies `proven`. No enabled transfer
     remains for this pair in the model. Keep the structural graph for
     debugging. Exclude these rows when counting timed data-hold proofs.
@@ -2211,7 +2239,8 @@ step 4 at tick 40 and `hold_violation` marks step 5 at tick 50.
   support three statuses should map `conditional` to `unproven`. Severity
   and exit thresholds are unchanged. Newer builds also emit optional
   `fanout_check` evidence, the `fanout_sensitivity` step-limit phase
-  and the optional `path_exclusion` qualifier.
+  and the optional `path_exclusion`, `proof_kind`, `proof_label` and
+  `data_hold_summary` fields.
 - `1.7` adds the optional `hold_check` crossing key and the rule `Ac_cdc15`. A
   payload captured under a synchronized enable was always INFO `mux_sync`
   before. It is now an `Ac_cdc15` CAUTION unless the data-hold is proven, and a

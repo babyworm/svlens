@@ -153,6 +153,30 @@ def _hold_warning(row: dict) -> bool:
             and isinstance(declaration.get("id"), str) and bool(declaration["id"].strip()))
 
 
+_HOLD_SCOPE_REVIEW = {
+    "mode_masked": "The mode blocks this transfer. Check other modes and transitions.",
+    "receiver_invariant": "The receiver keeps its reset value. Check when the receiver can first update.",
+    "reset_masked": "Reset-stable controls block this transfer. Check reachability after reset release.",
+    "reset_held": "The sender stays in reset. Verify how reset releases and when sampling starts.",
+    "reset_invariant": "The sender retains its reset value. Verify the reset sequence and mode assumptions.",
+    "completion_invariant": "The sender is stable after completion. Verify the earliest possible use.",
+    "settled_invariant": "The sender is stable after settling. Check earlier captures separately.",
+    "source_invariant": "The sender stays stable in this mode. Check mode entry and exit.",
+    "lane_invariant": "Only the listed bits are proven stable. Check the selected lanes at the receiver.",
+}
+
+
+def _hold_proof_kind(hold: dict) -> str:
+    if "proof_kind" in hold:
+        return str(hold["proof_kind"])
+    # Reports predating proof_kind exposed separate flags.
+    if hold.get("path_exclusion") or str(hold.get("reason", "")).startswith("No bit of "):
+        return "path_exclusion"
+    if hold.get("invariant_bits"):
+        return "lane_invariant"
+    return next((key for key in _HOLD_SCOPE_REVIEW if hold.get(key)), "")
+
+
 def _hold_advice(row: dict) -> str:
     # A declaration changes the category without settling data stability.
     detail = []
@@ -176,12 +200,20 @@ def _hold_advice(row: dict) -> str:
         elif status == "unproven":
             detail.append("Data-hold is unproven. Inspect search limits and startup conditions. "
                           "Reproduce a reachable failure before proposing a functional fix.")
-        elif status == "proven" and (hold.get("path_exclusion") or
-                                     str(hold.get("reason", "")).startswith("No bit of ")):
-            detail.append("The model excludes this path. Check the listed assumptions and whether the path "
-                          "survives synthesis. This result does not establish a data-hold interval.")
         elif status == "proven":
-            detail.append("Data-hold is proven under the recorded assumptions. Check traffic and delivery separately.")
+            kind = _hold_proof_kind(hold)
+            if kind == "path_exclusion":
+                detail.append("The model excludes this path. Check the listed assumptions and whether the path "
+                              "survives synthesis. This result does not establish a data-hold interval.")
+            elif not kind:
+                detail.append("Data-hold is proven according to this older report. Check its proof scope before "
+                              "assuming the result covers a capture interval.")
+            elif kind == "capture_interval":
+                detail.append("Data-hold is proven over the capture interval under the recorded assumptions. "
+                              "Check traffic and delivery separately.")
+            else:
+                detail.append(_HOLD_SCOPE_REVIEW.get(kind, "Inspect the proof scope and assumptions before "
+                                                     "claiming data-hold over a capture interval."))
             if hold.get("unsettled_inputs"):
                 detail.append("Check each unsettled input's launch clock and capture path. Use SGDC input "
                               "declarations with --extended-checks only for verified interface timing.")
@@ -1067,8 +1099,9 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
             continue
         check = row[name]
         state[name] = {k: check[k] for k in ("status", "classification", "failure") if k in check}
-        if name == "hold_check" and check.get("path_exclusion"):
-            state[name]["path_exclusion"] = check["path_exclusion"]
+        if name == "hold_check":
+            state[name].update({key: check[key] for key in ("proof_kind", "path_exclusion", "invariant_bits")
+                                if check.get(key)})
         if name == "accept_check":
             state[name]["failure_modes"] = {k: _accept_mode_state(check, k) for k in sorted(_ACCEPT_FAILURES)}
         for sub in ("periodic", "liveness"):

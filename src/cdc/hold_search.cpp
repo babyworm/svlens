@@ -1747,6 +1747,7 @@ private:
                     out.caveat +=
                         " The capture also depends on " + list(names, 4) + ", which no synchronizer has settled.";
                 out.check.status = HoldCheck::Status::Proven;
+                out.check.capture_interval = true;
                 out.check.reason = nameOf(transfer.payload) + " cannot change between the last " + clock +
                                    " edge before a capture and the capture.";
             }

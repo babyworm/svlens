@@ -54,6 +54,19 @@ def hold_result(c):
     if not (check := c.get("hold_check")):
         return "no_check"
     status = check.get("status")
+    if status == "proven" and "proof_kind" in check:
+        kind = check["proof_kind"]
+        if kind == "capture_interval":
+            return "stable"
+        if kind == "path_exclusion":
+            return "no_path"
+        return kind if kind in (
+            "mode_masked", "receiver_invariant", "reset_masked", "reset_held",
+            "reset_invariant", "lane_invariant", "completion_invariant", "settled_invariant",
+            "source_invariant",
+        ) else "other"
+    if status == "proven" and check.get("path_exclusion"):
+        return "no_path"
     if status == "proven" and check.get("mode_masked"):
         return "mode_masked"
     if status == "proven" and check.get("receiver_invariant"):
@@ -534,7 +547,7 @@ def generate_report(evals: list) -> str:
                      f"{fmt(c['total_info'])} | {references} | {guidance} | {reset_probe} | {pair_count} | "
                      f"{root_pair_count} | {fmt(c['root_labeled_crossings'])} |")
     lines += ["", "## Payload Hold", "",
-              "Each row counts crossings with a hold check. A stable payload requires a proven mux transfer.",
+              "Each row counts crossings with a data-hold check. Stable counts capture interval proofs. Older reports infer these from proven mux transfers.",
               "A ruled-out bit path needs no transfer. Unproven checks leave stability open."]
     columns = [("stable", "Stable payload"), ("no_path", "No bit path"), ("violated", "Violated")]
     if any((ev["cdc"]["payload_hold"] or {}).get("mode_masked") for ev in evals):

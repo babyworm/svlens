@@ -404,6 +404,42 @@ class AgentReviewTests(unittest.TestCase):
         for key, row in (("before", initial), ("after", after)):
             self.assertEqual(change[key]["hold_check"], row["hold_check"])
 
+    def test_review_preserves_the_scope_of_a_proof(self):
+        interval = {"status": "proven", "proof_kind": "capture_interval"}
+        self.baseline([dict(self.row, hold_check=interval)])
+        for kind, advice in (("receiver_invariant", "receiver"), ("lane_invariant", "listed bits"),
+                             ("mode_masked", "mode"), ("future_proof", "scope")):
+            with self.subTest(kind=kind):
+                proof = {"status": "proven", "proof_kind": kind}
+                self.write([dict(self.row, hold_check=proof)], [])
+                finding, = self.run_agent("--finding", self.row["id"])["findings"]
+                self.assertNotIn("Data-hold is proven", finding["review"])
+                self.assertIn(advice, finding["review"].lower())
+                self.assertIn("structural", finding["review"])
+                change, = self.compare()["changes"]
+                self.assertEqual(change["before"]["hold_check"], interval)
+                self.assertEqual(change["after"]["hold_check"], proof)
+
+    def test_review_tracks_changes_to_the_proven_bits_only(self):
+        def crossing(bit, label):
+            return dict(self.row, hold_check={"status": "proven", "proof_kind": "lane_invariant",
+                                              "invariant_bits": [bit], "proof_label": label})
+
+        self.baseline([crossing("q[1]", "Old wording")])
+        self.write([crossing("q[1]", "New wording")], [])
+        self.assertFalse(self.compare()["changes"])
+        self.write([crossing("q[0]", "New wording")], [])
+        change, = self.compare()["changes"]
+        self.assertEqual(change["before"]["hold_check"]["invariant_bits"], ["q[1]"])
+        self.assertEqual(change["after"]["hold_check"]["invariant_bits"], ["q[0]"])
+
+    def test_older_sender_invariant_is_not_a_timed_proof(self):
+        proof = {"status": "proven", "reset_invariant": True}
+        self.write([dict(self.row, hold_check=proof)], [])
+        finding, = self.run_agent("--finding", self.row["id"])["findings"]
+        self.assertNotIn("Data-hold is proven", finding["review"])
+        self.assertIn("reset", finding["review"].lower())
+
     def test_proven_data_hold_preserves_unsettled_enable_and_external_contract(self):
         hold = {"status": "proven", "unsettled_inputs": ["top.allow"]}
         report = {"crossings": [dict(self.row, hold_check=hold)], "sgdc_port_clocks": {"top.allow": "src"}}

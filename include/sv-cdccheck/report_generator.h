@@ -14,6 +14,10 @@ namespace sv_cdccheck {
 inline constexpr const char* kCdcReportVersion = "1.8";
 
 const char* holdStatusToString(HoldCheck::Status status);
+struct HoldProof {
+    std::string_view kind, label;
+};
+HoldProof holdProof(const HoldCheck& check);
 std::string holdLimitAdvice(const HoldCheck& check);
 
 /// Reuse the per-report FF index for console, Markdown, JSON and waveforms.

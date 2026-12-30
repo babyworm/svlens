@@ -1350,6 +1350,22 @@ clock -name aclk -domain D -period 10
         expect(excerpts.last).to_contain_text("q <= choose(r, l, z)")
         expect(self.inspector).not_to_contain_text("Shared write")
 
+    def test_rtl_resize_keeps_the_call_and_condition_in_view(self):
+        self.page.set_viewport_size({"width": 1440, "height": 800})
+        rtl = next(dynamic_loop_cases()).rtl.replace("receive(p, t, u)", "         receive(p, t, u)")
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=rtl)
+        notice, = report["crossings"]
+        self.finding("Setup_task", notice["id"])
+        self.inspector.get_by_role("button", name="Loop condition", exact=False).click()
+        marks = self.inspector.locator(".nx-lines mark")
+        expect(marks).to_have_count(2)
+        expect(marks.first).to_have_text("receive")
+        expect(marks.first).to_be_in_viewport(ratio=1)
+        self.page.set_viewport_size({"width": 1010, "height": 800})
+        expect(marks.first).to_be_in_viewport(ratio=1)
+        expect(marks.last).to_be_in_viewport(ratio=1)
+        self.assertEqual(self.page.evaluate("[scrollX, scrollY]"), [0, 0])
+
     def test_unresolved_task_local_links_the_loop_condition_to_the_assignment(self):
         rtl = next(dynamic_loop_cases()).rtl.replace("q <= choose(r, l, z);",
                                                       "logic v; v = choose(r, l, z); q <= v;")

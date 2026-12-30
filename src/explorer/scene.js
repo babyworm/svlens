@@ -76,6 +76,7 @@ function restoreCamera(camera) {
 new view.ResizeObserver(()=>{
   restoreCamera(current().camera);
   $('steps').scrollLeft = $('steps').scrollWidth;
+  if (rtl) $('main').querySelectorAll('.nx-lines mark').forEach(revealSource);
 }).observe(scene);
 
 // Internal consumers do not establish a binding at the parent instance.

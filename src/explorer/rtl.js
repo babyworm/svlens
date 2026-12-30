@@ -50,12 +50,17 @@ function renderExcerpt(code, loc) {
   code.scrollLeft = 0;
   // The RTL tab can still be hidden until its layout has been applied.
   // Keep the rest of the inspector and the graph in place.
-  if (mark) requestAnimationFrame(()=>{
-    if (!mark.isConnected) return;
-    const view = code.getBoundingClientRect(), at = mark.getBoundingClientRect();
-    if (at.right>view.right-12)
-      code.scrollLeft += at.left-view.left-Math.max(64,(view.width-at.width)/2);
-  });
+  if (mark) requestAnimationFrame(()=>revealSource(mark));
+}
+
+function revealSource(mark) {
+  if (!mark.isConnected) return;
+  const code = mark.closest('.nx-lines');
+  if (!code?.clientWidth) return;
+  const frame = code.getBoundingClientRect(), at = mark.getBoundingClientRect();
+  const gutter = mark.closest('[aria-current]')?.querySelector('span')?.getBoundingClientRect();
+  if (at.right>frame.right-12 || at.left<(gutter?.right ?? frame.left))
+    code.scrollLeft += at.left-frame.left-Math.max(64,(frame.width-at.width)/2);
 }
 
 function openPortLabel(pin) {

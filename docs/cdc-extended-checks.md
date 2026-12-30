@@ -31,7 +31,7 @@ Dynamic selections and overlapping writers give no such evidence.
 
 | svlens rule | What to check |
 |---|---|
-| `Rdc_crossing` | A source FF can change asynchronously while a same-clock receiver has a different effective reset or no active asynchronous reset. Review reset ordering and isolation. `path` lists the source reset, both FFs and the destination reset when present. |
+| `Rdc_crossing` | A source FF can change asynchronously while a same-clock receiver has a different effective reset or no active asynchronous reset. Review reset ordering and isolation. Repeated memory columns give the first destination range, bit stride and word count. An aligned range pairs equal offsets in each word. `path` lists the source reset, both FFs and the destination reset when present. |
 | `Reset_release` | Review the destination clock, assertion polarity, release value and consecutive copies. A short chain or use of an intermediate tap needs review. Unknown external release and recognized complete chains are informational. Existing foreign-driver findings keep `Ac_cdc06` (a VIOLATION; recognized async-assert / sync-deassert chain stages are exempt). |
 | `Reset_duplicate` | Independent chains release the same reset into one clock domain. Each independent vector pair has its own finding and waiver target. A full input bus can qualify on a single receiving clock. Review fixed lane permutations and first-stage fanout. A shared final stage is a single chain. |
 | `Reset_logic` | A reset cone combines inputs or uses a runtime selector. Look for diverging paths that meet again. The representative pin and fanout count identify the affected group. |

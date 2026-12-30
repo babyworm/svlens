@@ -33,14 +33,15 @@ endmodule
             yield row, join, rtl
 
 
-def reset(depth, width):
+def reset(depth, width, bit=None):
+    target = "d" if bit is None else f"d[{bit}]"
     high = "2'b00" if width == 1 else "1'b0"
     return f"""module top(input logic clk, rst_n, input logic [{width - 1}:0] val,
            input logic [{(depth - 1).bit_length()-1}:0] idx, output logic [3:0] seen);
     logic [{width - 1}:0] d;
     logic [3:0] mem [0:{depth - 1}];
     always_ff @(posedge clk or negedge rst_n)
-        if (!rst_n) d <= '0; else d <= val;
+        if (!rst_n) {target} <= '0; else d <= val;
     always_ff @(posedge clk) mem[idx] <= {{{high}, d, 1'b0}};
     assign seen = mem[idx];
 endmodule
@@ -87,13 +88,15 @@ def check_join(rtl, depth, row):
     return data[rd["DATA"].index(pin)] == a
 
 
-def check_reset(rtl, depth):
+def check_reset(rtl, depth, bit=None):
     wires, cells, wr, rd = pins(rtl, depth)
     reg, = [c["connections"] for c in cells if c["type"] in ("$aldff", "$adff")]
     assert reg.get("ALOAD", reg.get("ARST")) == wires["rst_n"]
-    assert wr["CLK"] == reg["CLK"] == wires["clk"] and reg["D"] == wires["val"]
-    assert reg["Q"] == wires["d"] and rd["DATA"] == wires["seen"]
-    return [(i, j) for i, bit in enumerate(reg["Q"]) for j, target in enumerate(wr["DATA"]) if bit == target]
+    assert wr["CLK"] == reg["CLK"] == wires["clk"] and rd["DATA"] == wires["seen"]
+    selected = range(len(wires["d"])) if bit is None else [bit]
+    assert reg["Q"] == [wires["d"][i] for i in selected]
+    assert reg["D"] == [wires["val"][i] for i in selected]
+    return [(i, j) for i in selected for j, target in enumerate(wr["DATA"]) if wires["d"][i] == target]
 
 
 if __name__ == "__main__":
@@ -103,3 +106,6 @@ if __name__ == "__main__":
         for width in (1, 2):
             assert check_reset(reset(depth, width), depth) == [(i, i + 1) for i in range(width)]
         print(depth, "4 joins, 4 disjoint pairs, 2 reset routes")
+    for bit in (0, 1):
+        assert check_reset(reset(257, 2, bit), 257, bit) == [(bit, bit + 1)]
+    print("257 rows, 2 partially reset sources")

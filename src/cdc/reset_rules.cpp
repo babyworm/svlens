@@ -2,6 +2,7 @@
 #include "PackedOperands.h"
 
 #include "instance_members.h"
+#include "row_range.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/ast_utils.h"
 #include "sv-cdccheck/clock_tree.h"
@@ -1259,19 +1260,24 @@ void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::v
         const bool protectedPin = to != graph.pins.end() && (to->second == from->second || fixed == to->second.high);
         std::string routes[2];
         for (const auto& route : edge.bit_routes) {
-            const auto offset = route.dst_lo - route.src_lo;
             resetSlices(graph, src, route.src_lo, route.src_hi, [&](int lo, int hi, bool active) {
                 if (!active)
                     return;
-                auto record = [&](int left, int right, bool reset) {
+                const auto targets = RowRange::destination(route, lo, hi);
+                resetSlices(graph, dst, targets.lo, targets.end(), [&](int left, int right, bool reset) {
                     if (reset && protectedPin)
                         return;
-                    routes[reset && !fixed] +=
-                        " " + bits(route.positional ? left - offset : lo, route.positional ? right - offset : hi) +
-                        " -> " + bits(left, right) + (route.control ? " control" : " data");
-                };
-                resetSlices(graph, dst, route.positional ? lo + offset : route.dst_lo,
-                            route.positional ? hi + offset : route.dst_hi, record);
+                    targets.clip(left, right, [&](RowRange hit, int offset) {
+                        const bool aligned = route.positional || route.word_aligned;
+                        const auto source = aligned ? bits(lo + offset, lo + offset + (hit.hi - hit.lo)) : bits(lo, hi);
+                        auto& text = routes[reset && !fixed];
+                        text += " " + source + " -> " + bits(hit.lo, hit.hi);
+                        if (hit.count > 1)
+                            text += " every " + std::to_string(hit.stride) + " bits (" + std::to_string(hit.count) +
+                                    (aligned ? " words, aligned)" : " words)");
+                        text += route.control ? " control" : " data";
+                    });
+                });
             });
         }
         if (edge.bit_routes.empty() && !protectedPin)

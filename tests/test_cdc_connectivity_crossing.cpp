@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "TestHelpersCdc.h"
 #include "cdc/logic_paths.h"
+#include "cdc/row_range.h"
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/connectivity.h"
@@ -1931,6 +1932,36 @@ TEST_CASE("CDC FIFO read clock: generated unit copies need matching RTL gate pat
         sdc.generated_clocks.push_back({"GATE2", "SRC", "gated"});
     }
     check(false);
+}
+
+TEST_CASE("Clipping repeated columns preserves each bit and its source offset", "[cdc][paths]") {
+    for (int stride = 1; stride <= 7; ++stride) {
+        for (int width = 1; width <= stride; ++width) {
+            for (int count : {1, 2, 5}) {
+                const RowRange span{3, 3 + width, stride, count};
+                for (int start = 0; start <= span.end() + 1; ++start) {
+                    for (int end = start; end <= span.end() + 2; ++end) {
+                        std::vector<std::pair<int, int>> actual, expected;
+                        int pieces = 0;
+                        span.clip(start, end, [&](RowRange hit, int offset) {
+                            ++pieces;
+                            for (int n = 0; n < hit.count; ++n)
+                                for (int j = hit.lo; j < hit.hi; ++j)
+                                    actual.emplace_back(j + hit.stride * n, j - hit.lo + offset);
+                        });
+                        for (int n = 0; n < count; ++n)
+                            for (int i = 0; i < width; ++i) {
+                                const int pin = 3 + n * stride + i;
+                                if (pin >= start && pin < end)
+                                    expected.emplace_back(pin, i);
+                            }
+                        REQUIRE(pieces <= 3);
+                        REQUIRE(actual == expected);
+                    }
+                }
+            }
+        }
+    }
 }
 
 TEST_CASE("Repeated RAM routes distinguish copied bits from mask columns", "[cdc][paths]") {

@@ -342,6 +342,31 @@ class RouteEvidence(unittest.TestCase):
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
 
+    def test_deep_ram_reset_ranges_show_only_the_written_bits(self):
+        for depth in ram_joins.DEPTHS:
+            for width in (1, 2):
+                with self.subTest(depth=depth, width=width):
+                    rows, _ = self.run_case(ram_joins.reset(depth, width), "--extended-checks")
+                    rdc, = [r for r in rows if r["rule"] == "Rdc_crossing"]
+                    self.assertEqual((rdc["source"], rdc["dest"]), ("top.d", "top.mem"))
+                    src = "[0]" if width == 1 else "[1:0]"
+                    if depth > 256:
+                        dest = "[1]" if width == 1 else "[2:1]"
+                        ranges = f" {src} -> {dest} every 4 bits ({depth} words, aligned) data"
+                    else:
+                        ranges = "".join(f" {src} -> " + (f"[{4*i+1}]" if width == 1 else f"[{4*i+2}:{4*i+1}]")
+                                         + " data" for i in range(depth))
+                    actual = rdc["rationale"].split(" path with asynchronous resets ")[0]
+                    self.assertEqual(actual, "Same-clock" + ranges)
+
+    def test_deep_ram_reset_tracks_a_single_asynchronous_source_bit(self):
+        for bit in (0, 1):
+            with self.subTest(bit=bit):
+                rows, _ = self.run_case(ram_joins.reset(257, 2, bit), "--extended-checks")
+                rdc, = [r for r in rows if r["rule"] == "Rdc_crossing"]
+                expected = f"Same-clock [{bit}] -> [{bit+1}] every 4 bits (257 words, aligned) data"
+                self.assertEqual(rdc["rationale"].split(" path with asynchronous resets ")[0], expected)
+
     def test_deep_ram_reset_scores_exclude_unwritten_columns(self):
         for depth in (256, 257, 512):
             for width in (1, 2):

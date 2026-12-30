@@ -85,6 +85,13 @@ comparison entries. It keeps the original `level`, category counts and
 finding key. Warning groups expose `hold_status` and separate each
 data-hold outcome from the others and from ordinary INFO.
 
+For an `unproven` row with `evidence.hold_check.clock_replay`, inspect the
+reported effective clock. If a register drives this edge, follow
+`driver_register` to its clock pin, reset and enable. Check their timing
+before interpreting the candidate as a transfer. Comparisons track
+changes to the clock source and its event independently of the
+candidate round count.
+
 On a `proven` row, check `evidence.hold_check.proof_kind`. Only
 `capture_interval` says that svlens proved data-hold over the interval
 preceding capture. Verify mode and reset assumptions for invariants.

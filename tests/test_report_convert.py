@@ -404,6 +404,32 @@ class AgentReviewTests(unittest.TestCase):
         for key, row in (("before", initial), ("after", after)):
             self.assertEqual(change[key]["hold_check"], row["hold_check"])
 
+    def test_unreplayed_clock_is_not_a_request_for_more_search_steps(self):
+        replay = {"kind": "internal_clock", "clock": "top.gclk", "register": "top.sample",
+                  "driver_register": "top.div", "driver_clock": "top.io_clk", "driver_event": "negedge",
+                  "folded_gates": 2, "candidate_rounds": 17}
+        held = {"status": "unproven", "trace": [], "clock_replay": replay}
+        row = dict(self.row, hold_check=held)
+        self.write([row], [])
+        finding, = self.run_agent("--finding", self.row["id"])["findings"]
+        alert, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+        for text in (finding["review"], alert["message"]["text"]):
+            self.assertIn("Data-hold is unproven", text)
+            self.assertIn("top.div", text)
+            self.assertIn("negedge top.io_clk", text)
+            self.assertIn("structural VIOLATION", text)
+            self.assertNotIn("Inspect search limits", text)
+        self.assertEqual(finding["evidence"]["hold_check"], held)
+        self.baseline([row])
+        replay["candidate_rounds"] += 1
+        self.write([row], [])
+        self.assertFalse(self.compare()["changes"])
+        replay["driver_clock"] = "top.aux_clk"
+        self.write([row], [])
+        change, = self.compare()["changes"]
+        self.assertEqual(change["before"]["hold_check"]["clock_replay"]["driver_clock"], "top.io_clk")
+        self.assertEqual(change["after"]["hold_check"]["clock_replay"]["driver_clock"], "top.aux_clk")
+
     def test_review_preserves_the_scope_of_a_proof(self):
         interval = {"status": "proven", "proof_kind": "capture_interval"}
         self.baseline([dict(self.row, hold_check=interval)])

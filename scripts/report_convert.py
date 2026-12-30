@@ -177,6 +177,23 @@ def _hold_proof_kind(hold: dict) -> str:
     return next((key for key in _HOLD_SCOPE_REVIEW if hold.get(key)), "")
 
 
+def _unproven_hold(hold: dict) -> str:
+    replay = hold.get("clock_replay")
+    if isinstance(replay, dict):
+        if replay.get("kind") == "related_clocks":
+            return ("Data-hold is unproven. Clock replay requires the actual relationship between "
+                    "the two sampling edges. Verify their phase and shared clock source.")
+        if replay.get("kind") == "internal_clock":
+            driver = replay.get("driver_register")
+            clock, event = replay.get("driver_clock"), replay.get("driver_event")
+            origin = f" from {driver}" if driver else ""
+            parent = f" on {event} {clock}" if driver and clock and event else ""
+            return (f"Data-hold is unproven. Check the generated clock{origin}{parent}. "
+                    "Verify the reset and gate enables before replaying the candidate.")
+    return ("Data-hold is unproven. Inspect search limits and startup conditions. "
+            "Reproduce a reachable failure before proposing a functional fix.")
+
+
 def _hold_advice(row: dict) -> str:
     # A declaration changes the category without settling data stability.
     detail = []
@@ -198,8 +215,7 @@ def _hold_advice(row: dict) -> str:
             detail.append("Data-hold is conditional. Replay the counterexample with the recorded startup "
                           "and reset sequence. Check whether that initial state is possible.")
         elif status == "unproven":
-            detail.append("Data-hold is unproven. Inspect search limits and startup conditions. "
-                          "Reproduce a reachable failure before proposing a functional fix.")
+            detail.append(_unproven_hold(hold))
         elif status == "proven":
             kind = _hold_proof_kind(hold)
             if kind == "path_exclusion":
@@ -1102,6 +1118,13 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
         if name == "hold_check":
             state[name].update({key: check[key] for key in ("proof_kind", "path_exclusion", "invariant_bits")
                                 if check.get(key)})
+            replay = check.get("clock_replay")
+            if isinstance(replay, dict):
+                # Candidate depth can change without changing the clock that blocked replay.
+                fields = ("kind", "register", "clock", "event", "edge", "driver_register", "driver_clock",
+                          "driver_event", "folded_gates", "related_register", "related_clock", "related_event",
+                          "related_edge")
+                state[name]["clock_replay"] = {key: replay[key] for key in fields if key in replay}
         if name == "accept_check":
             state[name]["failure_modes"] = {k: _accept_mode_state(check, k) for k in sorted(_ACCEPT_FAILURES)}
         for sub in ("periodic", "liveness"):

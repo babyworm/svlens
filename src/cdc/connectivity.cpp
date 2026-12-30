@@ -121,11 +121,12 @@ struct SignalBits {
     int64_t count = 1;
     bool below = false; // of an inout port: only what its instance and those inside it drive
     bool row_limit = false;
+    bool word_read = false;       // outer RAM rows are independent of any inner selection
     std::vector<int64_t> offsets; // only for non-contiguous dimensions such as a[i].rows[j]
     bool operator==(const SignalBits&) const = default;
 
     const slang::ast::ValueSymbol* signal() const { return symbol ? symbol : external; }
-    bool uncertainSelection() const { return !exact || stride; }
+    bool uncertainSelection() const { return !exact || stride || word_read; }
     void useFromOutside() {
         if (symbol)
             external = std::exchange(symbol, nullptr);
@@ -136,6 +137,7 @@ struct SignalBits {
         auto all = *this;
         all.bits = {0, widthOf(&signal()->getType())};
         all.exact = true;
+        all.word_read = false;
         all.stride = 0;
         all.count = 1;
         all.offsets.clear();
@@ -236,7 +238,8 @@ struct SignalBits {
     // marker, but never project the other rows a second time.
     void emitRows(auto&& push) && {
         for (int64_t i = 1; i < count; ++i)
-            push(SignalBits{symbol, external, shifted(bits, rowOffset(i)), exact, name, stride, 1, below});
+            push(SignalBits{symbol, external, shifted(bits, rowOffset(i)), exact, name, stride, 1, below, row_limit,
+                            word_read});
         count = 1;
         offsets.clear();
         push(std::move(*this));
@@ -332,6 +335,16 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
         // Use the declared row offset even across a copy. A later field
         // read must see the same bits as a direct read of that field.
         const auto part = signal->exact ? selectedBits(expr, value) : std::nullopt;
+        // A second variable select applies inside each word. Keep an
+        // exact outer read separate from its small set of column windows.
+        if (!part && signal->exact && uniformDepth == kStorageRead && signal->count > 1 && signal->stride &&
+            signal->offsets.empty() && signal->bits.hi <= signal->stride &&
+            signal->count == uniformReadDepth(signal->signal()) &&
+            signal->stride * signal->count == widthOf(&signal->signal()->getType())) {
+            signal->word_read = true;
+            signal->count = 1;
+            signal->stride = 0;
+        }
         if (part) {
             signal->bits = shifted(*part, signal->bits.lo);
         } else if (signal->exact && expr.kind == EK::ElementSelect && expr.type && expr.type->isIntegral() &&
@@ -350,8 +363,12 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
                 signal->bits.hi == width * uniformDepth && !mask.fixed && index.type->isIntegral() &&
                 !index.type->isSigned() && index.type->getBitWidth() >= std::bit_width(unsigned(range.upper())) &&
                 !svlens::fixedIndexBits(index).fixed) {
-                signal->count = uniformDepth;
-                signal->stride = width;
+                if (read)
+                    signal->word_read = true;
+                else {
+                    signal->count = uniformDepth;
+                    signal->stride = width;
+                }
                 signal->bits.hi = width;
             } else if (!expr.type->isScalar() || mask.fixed) {
                 signal->selectRows(range, width, mask);
@@ -1882,7 +1899,7 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
         signal->name = referenceName(expr);
         if (signal->exact)
             signal->bits = intersect(shifted(want, signal->bits.lo), signal->bits);
-        if (!signal->exact || signal->stride) {
+        if (signal->uncertainSelection()) {
             std::vector<SignalBits> indices;
             collectIndexReads(expr, indices);
             Projection address{via.output, false, true, "index", via.inactive};
@@ -1892,16 +1909,13 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
             via.positional &= signal->exact;
             // A full selected word still maps column j to output j. Merging
             // the candidate rows here would connect every column to every D.
-            if (!via.splitRows && signal->count <= kMaxIndexedRows && (!via.positional || signal->stride <= 1)) {
+            if (!via.splitRows && (!via.positional || signal->stride <= 1)) {
                 const auto rows = signal->count;
                 signal->mergeWholeRows();
                 via.positional &= signal->count == rows; // every row goes to the same bits
             }
         }
-        if (signal->count > kMaxIndexedRows)
-            push(std::move(*signal), via);
-        else
-            std::move(*signal).emitRows([&](SignalBits&& row) { push(std::move(row), via); });
+        std::move(*signal).emitRows([&](SignalBits&& row) { push(std::move(row), via); });
         return;
     }
     switch (expr.kind) {
@@ -3635,7 +3649,7 @@ private:
         key += std::to_string(signal.bits.hi);
         if (signal.below)
             key += '-';
-        if (signal.count > kMaxIndexedRows)
+        if (signal.word_read)
             key += '*';
         return key;
     }
@@ -3906,7 +3920,7 @@ private:
             if (scalar && onlyFlop(facts, symbol, flop, output_map_) && !facts.inputs.contains(&symbol))
                 task.feed.scalar = ScalarPath::Wire;
             for (auto* ff = flop; ff; ff = sameFlop(ff->same_path, &symbol))
-                addFlop(task.feed, ff, signal.bits, 0, signal.count > kMaxIndexedRows);
+                addFlop(task.feed, ff, signal.bits, 0, signal.word_read);
             if (!wired(true) && !partly)
                 return;
         }
@@ -3991,7 +4005,7 @@ private:
                     if (isPart(flops[i], *ff))
                         parts.push_back(active[i]->target);
                 for (const auto& rest : without(range, std::move(parts)))
-                    addFlop(task.feed, ff, rest, base, signal.count > kMaxIndexedRows);
+                    addFlop(task.feed, ff, rest, base, signal.word_read);
             };
             if (split)
                 addRest(flop, bits, 0);
@@ -4270,7 +4284,7 @@ BitRoute repeatInputs(BitRoute bits, const Origin& origin) {
     if (!origin.word_read)
         return bits;
     const int depth = uniformReadDepth(origin.ff->variable);
-    if (depth <= kMaxIndexedRows)
+    if (depth <= 1)
         return bits;
     const int stride = origin.ff->bitSpan() / depth;
     if (bits.positional || bits.word_aligned || bits.src_hi - bits.src_lo < stride) {
@@ -5307,7 +5321,7 @@ void ConnectivityBuilder::analyzeWithRoutes(std::vector<OutputRoute>& outputs, s
         if (!type.isUnpackedArray() || !type.hasFixedRange() || !type.getArrayElementType()->isIntegral())
             continue;
         const auto depth = type.getFixedRange().fullWidth();
-        if (depth <= kMaxIndexedRows)
+        if (depth <= 1)
             continue;
         auto [it, _] = context.storage_depths.try_emplace(&canonicalSignal(*ff->variable), int(depth));
         if (!ff->parts.empty() || ff->bitSpan() <= 0 || uint64_t(ff->bitSpan()) != type.getSelectableWidth())

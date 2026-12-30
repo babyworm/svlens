@@ -98,6 +98,33 @@ endmodule
 """
 
 
+def windows():
+    shapes = [
+        ("{sel,2'b00} +: 4", 4, (0, 4)),
+        ("{1'b0,sel,1'b0} +: 4", 4, (0, 2)),
+        ("{sel,2'b11} -: 4", 4, (0, 4)),
+        ("{sel,2'b10}", 1, (2, 6)),
+    ]
+    for depth in (256, 257, 512):
+        for alias in (False, True):
+            for index, width, starts in shapes:
+                wire = "wire [7:0] word = mem[row];" if alias else ""
+                value = "word" if alias else "mem[row]"
+                msb = (depth - 1).bit_length() - 1
+                rtl = f"""module top(input logic a, b, c, s, input logic [{msb}:0] idx, wa,
+           input logic [7:0] data, output logic [{width - 1}:0] q);
+    logic [7:0] mem [0:{depth - 1}];
+    logic [{msb}:0] row;
+    logic sel;
+    always_ff @(posedge c) begin row <= idx; sel <= s; end
+    always_ff @(posedge a) mem[wa] <= data;
+    {wire}
+    always_ff @(posedge b) q <= {value}[{index}];
+endmodule
+"""
+                yield depth, alias, width, starts, rtl
+
+
 def netlist(text):
     with TemporaryDirectory() as tmp:
         Path(tmp, "top.sv").write_text(text)
@@ -190,6 +217,27 @@ def check_join(depth, bit, capture, text):
     assert (data[word.index(xor["A"][0])] == n["a2"][0]) == (bit == 3)
 
 
+def check_window(depth, width, starts, text):
+    m = netlist(text)
+    n = wires(m)
+    assert m["memories"]["mem"]["size"] == depth
+    ff = {tuple(c["Q"]): c for c in pins(m, "$dff")}
+    for inp, reg in (("idx", "row"), ("s", "sel")):
+        stage = ff[tuple(n[reg])]
+        assert stage["CLK"] == n["c"] and stage["D"] == n[inp]
+    wr, = pins(m, "$memwr_v2")
+    rd, = pins(m, "$memrd_v2")
+    assert wr["CLK"] == n["a"] and wr["DATA"] == n["data"] and wr["EN"] == ["1"] * 8
+    assert rd["ADDR"] == n["row"]
+    mux, = pins(m, "$shiftx") + pins(m, "$bmux")
+    assert mux["Y"] == ff[tuple(n["q"])]["D"] and ff[tuple(n["q"])]["CLK"] == n["b"]
+    # Downward selects may have leading padding before the first data bit.
+    address = mux.get("B", mux.get("S"))
+    for choice, first in enumerate(starts):
+        start = sum((choice if v == n["sel"][0] else int(v)) << i for i, v in enumerate(address))
+        assert mux["A"][start:start + width] == rd["DATA"][first:first + width]
+
+
 def check_reset():
     m = netlist(reset())
     n = wires(m)
@@ -220,6 +268,9 @@ if __name__ == "__main__":
         check_split(size, column, constant, design)
     for size, column, stage_ff, design in split_joins():
         check_join(size, column, stage_ff, design)
+    for size, _, bits, offsets, design in windows():
+        check_window(size, bits, offsets, design)
+    print("Checked 24 packed selections under a variable RAM read address")
     print("Checked 12 split writer joins with and without a registered read")
     print("Checked 72 split writes with fixed or dynamic reads")
     print("Checked two independent addresses, both dual-port receivers and 257 reset rows")

@@ -343,6 +343,44 @@ class RouteEvidence(unittest.TestCase):
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
 
+    def test_deep_ram_nested_packed_count_cannot_repeat_a_fixed_row(self):
+        for row in (0, 1):
+            rtl = f"""module top(input logic a, b, wa, sel, j, input logic [7:0] data, output logic [1:0] q);
+    logic [1:0][3:0] mem [0:1];
+    always_ff @(posedge a) mem[wa] <= data;
+    always_ff @(posedge b) q <= mem[{row}][sel][{{j,1'b0}} +: 2];
+endmodule
+"""
+            _, net = self.run_case(rtl)
+            ref, = net["edge_bits"]
+            expected = {((1 - row) * 8 + bit, bit % 2, "data") for bit in range(8)}
+            self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), expected)
+
+    def test_deep_ram_nested_windows_keep_address_and_column_roles(self):
+        for depth, alias, width, starts, rtl in ram_reads.windows():
+            with self.subTest(depth=depth, alias=alias, width=width, index=rtl.splitlines()[-2]):
+                # This cohort checks structural pins. Bound the separate data-hold search.
+                rows, net = self.run_case(rtl, "--data-hold-max-steps", "64")
+                self.assertCountEqual([r["source"] for r in rows if r["rule"] == "Ac_cdc01"],
+                                      ["top.mem", "top.sel", "top.row"])
+                expected = {
+                    "top.mem": {(row * 8 + start + j, j, "data") for row in range(depth)
+                                for start in starts for j in range(width)},
+                    "top.sel": {(0, j, "control") for j in range(width)},
+                    "top.row": {(i, j, "control") for i in range((depth - 1).bit_length()) for j in range(width)},
+                }
+                for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                    src = net["nodes"][a]["name"]
+                    self.assertEqual(net["nodes"][b]["name"], "top.q")
+                    self.assertEqual(flags & (64 | 32 | 16), 0 if src == "top.mem" else 16)
+                    want = expected.pop(src)
+                    mapping = net["bit_maps"][ref]
+                    got = set(self.mapping_pins(mapping))
+                    self.assertEqual((len(want - got), len(got - want)), (0, 0), src)
+                    if depth > 256 and src == "top.mem":
+                        self.assertEqual(mapping["count"], 2)
+                self.assertFalse(expected)
+
     def test_deep_ram_split_column_join_matches_the_written_lane(self):
         for depth, bit, capture, rtl in ram_reads.split_joins():
             with self.subTest(depth=depth, bit=bit, registered=capture):

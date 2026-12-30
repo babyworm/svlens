@@ -146,3 +146,11 @@ Twelve additional circuits write synchronized data to bit 3 and a
 constant to bit 2. Reading bit 3 into the XOR with a second synchronizer
 must report a join. Reading bit 2 must leave the two paths separate.
 The second read variant inserts a register before the XOR.
+
+The 24 nested selections combine a variable RAM address with a second
+selector inside the word. The reference follows the RAM output through
+the Yosys shift or mux pins for both selector values. Disjoint, overlapping,
+downward and single-bit reads must preserve both control sources and
+match the DATA pins of an equivalent wire alias. The graph regression
+limits the separate data-hold search to 64 steps. These labels cover
+structural dependencies only.

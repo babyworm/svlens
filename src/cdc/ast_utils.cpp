@@ -4099,6 +4099,32 @@ bool isBlockLocal(const slang::ast::ValueSymbol& symbol) {
     return scope && scope->asSymbol().kind == slang::ast::SymbolKind::StatementBlock;
 }
 
+// Several fixed blocking stores can overwrite an entire word even though
+// none alone covers the read. Never count the current exchange as a prior store.
+static bool filledBeforeRead(const slang::ast::ValueSymbol& symbol, std::span<const AssignInfo* const> stores,
+                             const BlockRead& read) {
+    if (stores.empty() || !symbol.getType().isSimpleBitVector())
+        return false;
+    const auto width = symbol.getType().getBitWidth();
+    std::vector<BitSpan> spans;
+    for (const auto* store : stores) {
+        if (store->statement == read.statement || store->in_loop || store->assignment->isNonBlocking() ||
+            store->assignment->timingControl || !fillsPart(*store, read))
+            continue;
+        const auto span = constantBitSpan(*store->target);
+        if (span && span->total == width)
+            spans.push_back(*span);
+    }
+    std::ranges::sort(spans, {}, &BitSpan::lsb);
+    int64_t end = 0;
+    for (const auto& span : spans) {
+        if (span.lsb > end)
+            break;
+        end = std::max(end, span.lsb + span.width);
+    }
+    return end == width;
+}
+
 BlockTemporaries blockTemporaries(std::span<const AssignInfo> writes) {
     using namespace slang::ast;
     std::vector<const ValueSymbol*> written; // with blocking assignments
@@ -4119,7 +4145,8 @@ BlockTemporaries blockTemporaries(std::span<const AssignInfo> writes) {
             use(symbol, read.path);
             const auto& earlier = stores[symbol];
             if (std::any_of(earlier.rbegin(), earlier.rend(),
-                            [&](const AssignInfo* store) { return reaches(*store, read) == Reach::All; }))
+                            [&](const AssignInfo* store) { return reaches(*store, read) == Reach::All; }) ||
+                filledBeforeRead(*symbol, earlier, read))
                 continue;
             // `{t, u} = {a, t}` reads what t had before.
             const bool early = earlier.empty() || std::ranges::any_of(earlier, [&](const AssignInfo* store) {

@@ -70,6 +70,7 @@ from bench.cdc_structural.tasks.bounded.check_labels import cases
 from bench.cdc_structural.tasks.guarded_capture import designs as guarded
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
 from bench.cdc_structural.tasks.stage_order import designs as order
+from bench.cdc_structural.tasks.temporary_coverage import designs as coverage
 
 
 class BoundedTasks(unittest.TestCase):
@@ -140,6 +141,30 @@ class BoundedTasks(unittest.TestCase):
                 self.assertTrue(rows)
                 self.assertTrue(all("blocking_read" not in row for row in rows))
                 self.assertNotIn("blocking", {json.loads(s)["op"] for s in net.steps})
+
+    def test_split_writes_only_retain_state_when_a_bit_can_survive(self):
+        for case in coverage.cases():
+            with self.subTest(name=case.name):
+                rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+                words = {name[4:] for name in net.names if name in ("top.a", "top.b")}
+                self.assertEqual(words, case.required)
+                self.assertFalse(any(r["dest"] == "top.b" for r in rows))
+                if not words:
+                    self.assertCountEqual([(r["source"], r["dest"], r["category"]) for r in rows],
+                                          [("top.u", "top.q", "VIOLATION"), ("top.t", "top.snapshot", "VIOLATION")])
+                else:
+                    self.assertIn(("top.p", "top.a"), observe(net))
+
+    def test_split_writes_keep_observable_or_incompletely_assigned_storage(self):
+        sample = coverage.Sample("split_task").rtl
+        for change, target in (("a[1] = t;", "a[0] = t;"), ("a[1] = t;", "a[p] = t;"),
+                               ("a[1] = t;", "a[1] ^= t;"), ("a[1] = t;", "if (p) a[1] = t;"),
+                               ("endmodule", "logic tap; always_ff @(posedge src_clk) tap <= a[1]; endmodule")):
+            with self.subTest(target=target):
+                text = sample.replace(change, target)
+                self.assertNotEqual(text, sample)
+                _, net = analyze(BIN, text, ("--network-json",), graph=True)
+                self.assertIn("top.a", net.names)
 
     def test_stage_count_depends_on_the_value_seen_at_the_read(self):
         for case in order.cases():

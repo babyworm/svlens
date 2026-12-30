@@ -1892,6 +1892,45 @@ set_case_analysis -name enable -value 1
                 expect(details).to_contain_text("--data-hold-depth")
                 expect(details).not_to_contain_text("timing of this internal clock is unknown")
 
+    def test_clock_replay_groups_register_bits_and_links_to_the_reset_ff(self):
+        path = Path(__file__).resolve().parent / "cdc/hold/clock_controls.sv"
+        for extra in ((), ("-D", "WIDE")):
+            report = self.open_report("cdc", "clock_controls", "--data-hold-direct", "clock_controls.stage1",
+                                      *extra, "--rtl-context", path=path)
+            row, = [r for r in report["crossings"] if r["rule"] == "Ac_cdc04"]
+            self.finding(row["id"], row["id"])
+            details = self.page.locator("#nx-details")
+            tabs = self.inspector.locator("#nx-evidence-tabs")
+            clocks = tabs.get_by_role("button", name="Clocks", exact=True)
+            expect(clocks).to_have_count(1)
+            clocks.click()
+            expect(details).to_contain_text("negedge clock_controls.aux")
+            expect(details).to_contain_text("posedge clock_controls.p")
+            mode = details.locator('[data-follow="clock_controls.config_q"]')
+            expect(mode).to_have_count(1)
+            expect(mode).to_contain_text("Next state")
+            if extra:
+                expect(details).to_contain_text("Partial input list")
+                expect(mode).to_contain_text("13 bits")
+            else:
+                expect(details).not_to_contain_text("Partial input list")
+                expect(mode).to_contain_text("2 bits")
+            details.get_by_text("Show bits", exact=True).click()
+            expect(details.locator("details")).to_contain_text("clock_controls.config_q[0]")
+            expect(details.locator("details")).to_contain_text("clock_controls.config_q[1]")
+            pin = details.locator('[data-follow="clock_controls.sync2"]')
+            expect(pin).to_contain_text("Async control")
+            pin.click()
+            expect(self.page.locator("#nx-current")).to_have_text("clock_controls.sync2")
+            self.page.locator("#nx-back").click()
+            expect(clocks).to_have_attribute("aria-pressed", "true")
+            mode.click()
+            expect(self.page.locator("#nx-current")).to_have_text("clock_controls.config_q")
+            self.page.locator("#nx-back").click()
+            self.page.locator("#nx-report").click()
+            expect(self.page.locator("#detail-hold")).to_contain_text("Async control")
+            expect(self.page.locator("#detail-hold")).to_contain_text("negedge clock_controls.aux")
+
     def test_clock_replay_follows_the_register_generating_the_clock(self):
         path = Path(__file__).resolve().parent / "cdc/hold/clock_driver.sv"
         report = self.open_report("cdc", "clock_driver", "--rtl-context", path=path)

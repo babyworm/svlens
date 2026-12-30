@@ -147,6 +147,24 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     }
     return rows;
   };
+  window.driverInputs = stop => {
+    const labels = {parent_clock:'Parent',other_clock:'Additional clock',gate:'Gate',
+      async_control:'Async control',next_state:'Next state'};
+    const groups = new Map();
+    for (const pin of stop.driver_inputs ?? []) {
+      const key = JSON.stringify([pin.role,pin.register || pin.signal,pin.clock,pin.event]);
+      if (!groups.has(key)) groups.set(key,{pin,signals:[]});
+      groups.get(key).signals.push(pin.signal);
+    }
+    return Array.from(groups.values(),({pin,signals})=>{
+      const isClock = pin.role.endsWith('_clock');
+      const edge = [pin.event,pin.clock].filter(Boolean).join(' ');
+      const signal = signals.length>1 ? pin.register+' · '+signals.length+' bits' : pin.signal;
+      const text = isClock ? [edge,signal].filter(Boolean).join(' ') :
+        [signal,edge].filter(Boolean).join(' · ');
+      return {name:pin.register,label:labels[pin.role] || pin.role,text,isClock,signals};
+    });
+  };
   window.dividerTiming = d => {
     if (!d) return;
     const parent = d.parent_event + ' ' + d.parent_clock;
@@ -191,10 +209,20 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
           'The divider stopped changing. Check its enable and reset.');
       } else if (stop.blocker === 'related_parent') {
         result.push('The parent cannot advance independently of the opposite clock. Check the SGDC relationship.');
+      } else if (stop.blocker === 'additional_clocks') {
+        result.push('Replay all participating clocks together, including reset release.');
+      } else if (stop.blocker === 'internal_control') {
+        result.push('Establish the internal asynchronous control before replaying the divider.');
+      } else if (stop.blocker === 'driver_input') {
+        result.push('Establish the divider input value at each parent edge.');
       } else result.push(stop.kind === 'related_clocks' ? 'These edges cannot be scheduled independently.' :
         'The timing of this internal clock is unknown.');
       if (stop.folded_gates) result.push('Folded clock gates: ' + stop.folded_gates + '.');
-      if (includePins) result.push(...window.replayClocks(stop).map(row => row.text + '.'));
+      if (stop.driver_inputs_incomplete) result.push('Partial input list. Inspect the driver RTL for other dependencies.');
+      if (includePins) {
+        result.push(...window.replayClocks(stop).map(row => row.text + '.'));
+        result.push(...window.driverInputs(stop).map(row=>row.label + ' · ' + row.text + '.'));
+      }
     }
     if (hold?.limit_advice) result.push(hold.limit_advice);
     return result;

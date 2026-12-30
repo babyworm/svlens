@@ -367,6 +367,37 @@ function inspect(state) {
         add(box,'p',[key,mode.status,order,mode.reason].filter(Boolean).join(' · '));
       }
     });
+    function clockTab(title,stop) {
+      if (!stop?.driver_inputs?.length) return;
+      tab(title,()=>{
+        if (stop.driver_inputs_incomplete)
+          add(box,'p','Partial input list. Inspect the driver RTL for other dependencies.','nx-muted');
+        const grid = add(box,'div',null,'nx-columns nx-clock-inputs');
+        const clocks = add(grid,'div'), pins = add(grid,'div');
+        add(clocks,'h3','Clock path');
+        add(pins,'h3','Driver inputs');
+        if (stop.driver_register) {
+          const ff = names.get(stop.driver_register);
+          if (ff && !ff.ambiguous) jump(clocks,ff,'Driver · '+stop.driver_register);
+          else add(clocks,'p','Driver · '+stop.driver_register);
+        }
+        for (const row of window.driverInputs(stop)) {
+          const panel = row.isClock ? clocks : pins;
+          const label = row.label+' · '+row.text;
+          const ff = names.get(row.name);
+          if (ff && !ff.ambiguous) jump(panel,ff,label);
+          else add(panel,'p',label);
+          if (row.signals.length>1) {
+            const bits = add(panel,'details',null,'nx-muted');
+            add(bits,'summary','Show bits');
+            for (const signal of row.signals) add(bits,'div',signal);
+          }
+        }
+        if (pins.childElementCount===1) add(pins,'p','No additional input pins were listed.','nx-muted');
+      });
+    }
+    clockTab('Clocks',hold?.clock_replay);
+    clockTab('Periodic clocks',hold?.periodic?.clock_replay);
     function trace(label, data) {
       if (!data?.trace?.length) return;
       tab(label + ' · ' + data.trace.length,()=>{

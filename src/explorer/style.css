@@ -133,6 +133,9 @@ body.nx-active > :not(#nx) { display: none !important; }
 #nx-details { flex:1; overflow:auto; padding:16px 20px 20px; overflow-wrap:anywhere; }
 #nx .nx-columns { display:grid; grid-template-columns:minmax(0,1.45fr) repeat(2,minmax(0,1fr)); gap:22px; }
 #nx .nx-columns > div + div { border-left:1px solid var(--line); padding-left:19px; }
+#nx .nx-clock-inputs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#nx .nx-clock-inputs summary { cursor:pointer; }
+#nx .nx-clock-inputs details div { font:12px/1.6 var(--mono); }
 #nx .nx-columns > div { min-width:0; }
 #nx .nx-tag { display:inline-block; font:600 11px/1.5 system-ui; padding:2px 6px; border-radius:4px; background:#243146; }
 #nx-details h3 { margin:0 0 6px; font-size:14px; font-weight:630; }

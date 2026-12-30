@@ -1348,8 +1348,12 @@ requires `--data-hold-extra-steps`. Use `--cdc-data-hold-focus` with
 `svlens all`. Direct capture and periodic diagnostics keep their own budgets.
 
 If the report gives `hold_check.clock_replay`, inspect the named FF and
-its clock pin in the Evidence tab. Check the gate enable, generated clock
-source or relationship between active edges against the RTL. Increasing
+its clock pin in the Evidence tab. When present, the **Clocks** tab
+separates the parent and additional clocks from asynchronous controls
+and data feeding the driver. Select a register to follow it, or choose
+**Show bits** to expand a group. A partial list can omit dependencies.
+Check the gate enable, generated clock source or relationship between
+active edges against the RTL. Increasing
 the search budget cannot establish a missing clock relationship. The
 reported candidate rounds do not describe a confirmed data-hold violation.
 

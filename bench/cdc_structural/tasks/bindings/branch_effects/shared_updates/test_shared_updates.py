@@ -15,11 +15,11 @@ else:
 class SharedUpdateTests(unittest.TestCase):
     def test_labels_include_every_source_and_capture(self):
         suite = list(cases())
-        self.assertEqual(len({case.name for case in suite}), 18)
-        self.assertEqual(len({case.rtl for case in suite}), 18)
+        self.assertEqual(len({case.name for case in suite}), 30)
+        self.assertEqual(len({case.rtl for case in suite}), 30)
         with Path(__file__).with_name("labels.csv").open(newline="") as stream:
             labels = list(csv.reader(stream))[1:]
-        self.assertEqual(len(labels), 216)
+        self.assertEqual(len(labels), 360)
         self.assertEqual(labels, [list(row) for case in suite for row in case.labels])
 
     def test_binary_input_flips_match_the_roles(self):
@@ -41,6 +41,25 @@ class SharedUpdateTests(unittest.TestCase):
             ):
                 case = SharedUpdate(site, mode)
                 self.assertEqual(tuple(case.expected(*v) for v in ("010001", "110001")), outputs)
+
+    def test_result_can_replace_the_read_address_after_the_call(self):
+        for site in ("inline", "function"):
+            for mode, pins in (
+                ("return_one", ("p",)),
+                ("return_zero", ()),
+                ("return_low", ("p", "t")),
+                ("return_high", ("a0", "a1")),
+                ("return_word", ("a1", "t")),
+                ("return_ascending", ("p", "a1")),
+            ):
+                case = SharedUpdate(site, mode)
+                self.assertEqual({pin for pin, role in case.pin_roles["snapshot"].items() if role == "control"},
+                                 set(pins))
+                for bits in product("01xz", repeat=4):
+                    p, t, a1, a0 = bits
+                    watch = {"p": p, "t": t, "a1": a1, "a0": a0}
+                    selected = bool(pins) and all(watch[name] == "1" for name in pins)
+                    self.assertEqual(case.expected(p, "1", t, "0", a1, a0), "01" if selected else "00")
 
     def test_unknown_conditions_and_indices_have_different_effects(self):
         for bit in "xz":

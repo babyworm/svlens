@@ -81,7 +81,8 @@ def check_pins(cwd, case, frontend):
             allowed.add(("d", "data"))
             if case.store != "bare":
                 allowed.add(("t", "control"))
-            allowed.update((s, "control") for s in case.sources[-case.width:])
+            address_pins = getattr(case, "address_pins", case.sources[-case.width:])
+            allowed.update((s, "control") for s in address_pins)
         if expected - live or live - expected - allowed:
             raise ValueError(f"{case.name}: {frontend} {dst}: {live} != {expected}")
         extras.extend(f"{s}->{dst}" for s, _ in sorted(live - expected))

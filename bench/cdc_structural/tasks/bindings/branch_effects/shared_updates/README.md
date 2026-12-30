@@ -2,8 +2,8 @@
 
 The same address update appears inline, in an automatic task and in an
 automatic function. Each form runs in one clocked block. The task and
-function write a bit of the module variable sel. The function's return
-goes to unused[0] in a separate statement. Only the side effect can
+function write a bit of the module variable sel. In the first 18 cases,
+the function returns zero to unused[0]. Only its side effect can
 influence the later indexed write.
 
 The source FFs (p, d, t, u, a1, a0) launch on src_clk. At dst_clk, all
@@ -28,10 +28,27 @@ For example, changing only p from source vector 010001 to 110001 changes
 in copy_before. An X or Z address leaves lane 3 unchanged. An unknown
 if condition skips the assignment.
 
+## Returning into the selector
+
+The final 12 cases pair each function with the same two operations in
+inline RTL. The function updates the high bit on a definite p, then the
+caller assigns the return value. Check lane 3 after both assignments.
+
+* return_one, return_zero and return_low set the low bit to 1, 0 and t.
+  They select lane 3 on p, never and on p together with t, respectively.
+* return_high replaces the high bit with a1. Only a1 and a0 control the
+  address. return_word replaces both bits with {a1, t}.
+* return_ascending sets sel[0] if p is one, writes {a1, t} to sel[1:2]
+  and indexes with sel[0:1]. Only p and a1 can select lane 3.
+
+A process decoder can retain p and d in return_zero even when the
+low bit is tied to zero. The checker records such pins separately.
+A missing real pin still fails the check.
+
 ## Reproduce the labels
 
-The 18 circuits cover 216 launch and capture pairs, including 51 data,
-33 control and 132 absent pairs. All live pairs cross clocks without
+The 30 circuits cover 360 launch and capture pairs, including 85 data,
+51 control and 224 absent pairs. All live pairs cross clocks without
 synchronization. Run these commands here with Python, Icarus and Yosys
 with Slang. The unit tests use Python alone.
 

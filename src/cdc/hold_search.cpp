@@ -1662,7 +1662,10 @@ private:
                     out.check.reason = nameOf(transfer.payload) + " can change after the last " + clock +
                                        " edge before " + nameOf(transfer.capture) + " captures it.";
                 out.check.trace = trace_;
-                out.edge_order = edge_order_;
+                if (query_.collect_order)
+                    out.edge_order = edge_order_;
+                if (divider_)
+                    out.check.divider_replay = divider_->evidence;
                 out.check.waveform = std::move(waveform_);
                 out.every_edge = everyEdge;
             } else {
@@ -1752,6 +1755,10 @@ private:
                                    " edge before a capture and the capture.";
             }
             out.check.assumptions = assumptions();
+            if (const auto& replay = out.check.divider_replay)
+                out.check.assumptions.push_back("The independent parent clock " + replay->parent_clock +
+                                                " can pause between steps. Divider state starts in reset and settles "
+                                                "after each parent edge.");
             if (out.check.status == HoldCheck::Status::Proven)
                 out.check.assumptions.insert(out.check.assumptions.end(), local_inputs_.begin(), local_inputs_.end());
         } catch (const GiveUp& e) {
@@ -4822,7 +4829,7 @@ private:
         bool collect() {
             auto& s = search;
             const size_t monitorBits = split_pair ? FanoutMonitors : 2;
-            if (s.query_.synchronous(*s.model_.clocking(regs[0]).block, *s.model_.clocking(regs[1]).block))
+            if (s.timedClocks(regs[0], regs[1]))
                 return false;
             for (size_t i = 0; i < regs.size(); ++i) {
                 const Bit ff = regs[i];
@@ -5716,6 +5723,11 @@ private:
                     if (!delays.empty())
                         steps_.swap(exactSteps);
                     writeTrace(real, known, delays, delays.empty() ? steps_ : exactSteps);
+                    if (divider_ && !replayDivider(*divider_)) {
+                        clock_replay_ = divider_->blocked;
+                        doubt_ = divider_->reason;
+                        return Outcome::Changes;
+                    }
                     noteStarts();
                     effort_ = left; // what follows does not depend on the length of the trace
                     if (!doubt_.empty() && !std::exchange(in_time_, true))
@@ -6579,7 +6591,7 @@ private:
                     wave.change_step = trace_.size() + 1;
                 record(clock, changed, std::move(values));
             }
-            if (query_.collect_order)
+            if (query_.collect_order || divider_)
                 edge_order_ += clocks_[c] == from_ ? 'S' : clocks_[c] == to_ ? 'D' : '?';
             trace_.push_back(describeStep(clocks_[c], state, next, picked));
             state = next;
@@ -6609,7 +6621,7 @@ private:
             addPart(out, event + ", which changed since the previous " + clockName(to_) + " edge");
         if (waveform_)
             record(to_, false, {});
-        if (query_.collect_order)
+        if (query_.collect_order || divider_)
             edge_order_ += 'D';
         trace_.push_back(clockName(to_) + " edge: " + out);
     }
@@ -7125,9 +7137,185 @@ private:
         return out;
     }
 
-    // The order of ticks in a trace is only possible for clocks that run
-    // freely. That includes the clocks that do not tick in it.
+    // A folded gate may have an inferred clock unrelated to the SGDC
+    // declaration on its input. A witness must obey both constraints.
+    bool timedClocks(Bit a, Bit b) {
+        const auto& left = model_.clocking(a);
+        const auto& right = model_.clocking(b);
+        return query_.synchronous(*left.block, *right.block) ||
+               (query_.timed_roots && isInput(left.edge) && isInput(right.edge) &&
+                query_.timed_roots(*left.block, g_.leafOf(left.edge), *right.block, g_.leafOf(right.edge)));
+    }
+
+    // These clocks can pause between parent events. Replay only an
+    // autonomous generator whose ticks cannot also advance the data cone.
+    struct Divider {
+        Bit edge;
+        Held released;
+        Values state;
+        std::shared_ptr<HoldCheck::DividerReplay> evidence;
+        std::shared_ptr<HoldCheck::ClockReplay> blocked{};
+        std::string reason{};
+    };
+
+    bool separateData(const Divider& divider, Bit parent) {
+        Word queue;
+        std::unordered_set<Bit> seen;
+        auto include = [&](Bit pin) {
+            if (pin >> 1 == parent >> 1 || divider.state.contains(pin))
+                return false;
+            if (isInput(pin))
+                return true;
+            if (!isRegister(pin))
+                return false;
+            if (seen.insert(pin).second)
+                queue.push_back(pin);
+            return queue.size() <= MaxDelayCone;
+        };
+        for (const Word* roots :
+             std::array<const Word*, 6>{&query_.payload, &query_.capture, &word_, &capture_, &tracked_, &view_})
+            if (!std::ranges::all_of(*roots, include))
+                return false;
+        for (const auto& v : variables_)
+            if ((v.kind == Kind::State || v.kind == Kind::Register || v.kind == Kind::Input) && !include(v.leaf))
+                return false;
+        for (size_t i = 0; i < queue.size(); ++i) {
+            const auto bit = queue[i];
+            if (!canTrack(bit))
+                return false;
+            const auto info = model_.clocking(bit);
+            if (info.edge != from_ && info.edge != to_)
+                return false;
+            // Even an opposite-edge use of the parent or divider state
+            // can decide whether a capture occurs. Include enables and
+            // asynchronous controls as well as the sampled data.
+            for (const auto root : {model_.ungated(bit), info.gate, info.runs})
+                if (!std::ranges::all_of(leavesOf(root), include))
+                    return false;
+            for (const auto control : info.controls)
+                if (!std::ranges::all_of(leavesOf(control), include))
+                    return false;
+        }
+        return true;
+    }
+
+    std::optional<Divider> dividerOf(Bit edge, Bit user, HoldCheck::ClockReplay& stop) {
+        if (query_.schedule || open_gate_ || !isRegister(edge) || clocks_.size() != 2 || (edge != from_ && edge != to_))
+            return {};
+        const auto output = edge & ~Bit(1);
+        const auto other = edge == from_ ? to_ : from_;
+        if (!isInput(other) || !canTrack(output))
+            return {};
+        const auto driver = model_.clocking(output);
+        const auto parent = driver.edge;
+        if (!isInput(parent) || isFixed(parent & ~Bit(1)) || driver.controls.size() != 1 ||
+            running_nodes_.contains(parent >> 1))
+            return {};
+        auto path = [&](Bit pin) {
+            const auto& leaf = g_.leafOf(pin);
+            return leaf.symbol ? leaf.symbol->getHierarchicalPath() + BitModel::selectOf(*leaf.symbol, leaf.bit)
+                               : bitName(pin);
+        };
+        if ((parent >> 1) == (other >> 1) || timedClocks(output, userOf(other))) {
+            stop.blocker = "related_parent";
+            doubt_ += " Parent " + path(parent) + " cannot tick independently of " + path(other) + ".";
+            return {};
+        }
+        if (isClock(parent))
+            return {};
+        const auto reset = driver.controls.front();
+        const auto off = bool(reset & 1);
+        if (!isInput(reset) || !held_in_reset_.contains(reset >> 1) || held_in_reset_.at(reset >> 1) == off ||
+            !running_.contains(reset & ~Bit(1)) || running_.at(reset & ~Bit(1)) != off)
+            return {};
+
+        Divider divider{edge, {{reset >> 1, off}}, {}, std::make_shared<HoldCheck::DividerReplay>()};
+        Word bits{output};
+        for (size_t i = 0; i < bits.size(); ++i) {
+            const auto bit = bits[i];
+            if (!canTrack(bit) || running_nodes_.contains(bit >> 1))
+                return {};
+            const auto info = model_.clocking(bit);
+            if (info.edge != parent || info.gate != BitGraph::True || !info.latches.empty() ||
+                info.runs != BitGraph::True || info.controls != driver.controls)
+                return {};
+            const auto d = model_.ungated(bit);
+            const auto start = constantOf(d, {{reset >> 1, !off}}, {});
+            if (!start)
+                return {};
+            divider.state.emplace(bit, *start);
+            for (const auto pin : leavesOf(d)) {
+                if (pin == (reset & ~Bit(1)))
+                    continue;
+                if (!isRegister(pin))
+                    return {};
+                if (!contains(bits, pin)) {
+                    if (bits.size() == MaxTracked)
+                        return {};
+                    bits.push_back(pin);
+                }
+            }
+        }
+        if (divider.state.at(output) != bool(edge & 1) || !separateData(divider, parent))
+            return {};
+        auto& result = *divider.evidence;
+        result.side = edge == from_ ? "source" : "destination";
+        result.generated_clock = path(edge);
+        result.generated_event = edge & 1 ? "negedge" : "posedge";
+        result.parent_clock = path(parent);
+        result.parent_event = parent & 1 ? "negedge" : "posedge";
+        result.reset = path(reset);
+        result.reset_active = !off;
+        result.state_bits = bits.size();
+        result.folded_gates = model_.clocking(user).latches.size();
+        return divider;
+    }
+
+    bool replayDivider(Divider& divider) {
+        const auto output = divider.edge & ~Bit(1);
+        const auto event = divider.edge == from_ ? 'S' : 'D';
+        auto left = query_.max_depth;
+        auto& state = divider.state;
+        auto next = state;
+        for (size_t step = 0; step < edge_order_.size(); ++step) {
+            if (edge_order_[step] != event)
+                continue;
+            auto block = [&](const char* why, const std::string& message) {
+                auto& stop = *divider.blocked;
+                stop.blocker = why;
+                stop.failed_step = step + 1;
+                stop.parent_edges = query_.max_depth - left;
+                divider.reason += " At candidate step " + std::to_string(step + 1) + ", after " +
+                                  std::to_string(stop.parent_edges) + " parent edges, " + message;
+                return false;
+            };
+            for (size_t count = 1;; ++count) {
+                if (!left)
+                    return block("parent_depth",
+                                 "the parent edge limit was reached. Increase --data-hold-depth to retry.");
+                --left;
+                for (auto& [bit, value] : next) {
+                    const auto loaded = constantOf(model_.ungated(bit), divider.released, state);
+                    if (!loaded)
+                        return false;
+                    value = *loaded;
+                }
+                if (state == next)
+                    return block("stationary_driver", "the divider state stopped changing. Check the clock driver.");
+                state.swap(next);
+                if (state.at(output) != next.at(output) && state.at(output) != bool(divider.edge & 1)) {
+                    divider.evidence->ticks.push_back({step + 1, count});
+                    break;
+                }
+            }
+        }
+        return !divider.evidence->ticks.empty();
+    }
+
+    // Input clocks must be independent. A register clock must also
+    // reproduce every effective tick, including the first one.
     void checkClocks(size_t rounds) {
+        divider_.reset();
         if (open_gate_ && isClock(open_gate_->pin))
             throw GiveUp{NoTrace, true};
         using Replay = HoldCheck::ClockReplay;
@@ -7165,13 +7353,17 @@ private:
                     }
                 }
                 doubt_ += " Check its source and enable timing.";
-                clock_replay_ = std::move(stop);
-                return;
+                divider_ = dividerOf(clocks_[i], user, *stop);
+                if (!divider_) {
+                    clock_replay_ = std::move(stop);
+                    return;
+                }
+                divider_->blocked = std::move(stop);
+                divider_->reason = std::exchange(doubt_, {});
             }
             for (size_t j = 0; j < i; ++j) {
                 const Bit other = userOf(clocks_[j]);
-                if (clocks_[i] >> 1 != clocks_[j] >> 1 &&
-                    !query_.synchronous(*model_.clocking(user).block, *model_.clocking(other).block))
+                if (clocks_[i] >> 1 != clocks_[j] >> 1 && !timedClocks(user, other))
                     continue;
                 auto stop = std::make_shared<Replay>("related_clocks", sample(user, clocks_[i]), rounds,
                                                      tracked_.size(), sample(other, clocks_[j]));
@@ -7364,6 +7556,7 @@ private:
     std::string edge_order_, late_dependency_;
     std::shared_ptr<const HoldCheck::CaptureWindow> window_;
     std::shared_ptr<const HoldCheck::ClockReplay> clock_replay_;
+    std::optional<Divider> divider_;
     std::array<std::vector<std::string>, 4> chosen_; // registers that start at 0 and 1, inputs that stay there
     std::map<std::string, Word> unsettled_;          // bits by their variable, or other logic
     std::set<std::string> local_inputs_;

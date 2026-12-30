@@ -42,6 +42,8 @@ struct HoldQuery {
     std::function<std::string(const slang::ast::ValueSymbol&, const Block&)> local_input_clock;
     /// Whether two always blocks run on clocks that are timed against each other.
     std::function<bool(const Block&, const Block&)> synchronous;
+    /// Timing between the actual clock roots can be hidden by inferred gates.
+    std::function<bool(const Block&, const BitGraph::Leaf&, const Block&, const BitGraph::Leaf&)> timed_roots;
     /// Whether the clocks of two always blocks are declared to tick together.
     std::function<bool(const Block&, const Block&)> same_clock;
     /// Whether the declared timing permits a gate to pass every edge of its source.

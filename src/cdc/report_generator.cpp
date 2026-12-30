@@ -612,6 +612,13 @@ static void writeHoldEvidence(std::ostream& out, const HoldCheck& hold, const ch
             out << "source change at step " << wave->change_step << ", ";
         out << "capture at step " << wave->steps.size() << ", 10 ticks per step)\n";
     }
+    if (const auto& d = hold.divider_replay) {
+        out << prefix << "Divider replay from " << escape(d->reset) << "=" << d->reset_active << " to "
+            << d->generated_event << " " << escape(d->generated_clock) << " on " << d->parent_event << " "
+            << escape(d->parent_clock) << ".\n";
+        for (const auto& tick : d->ticks)
+            out << indent << "Step " << tick.step << " needs " << tick.parent_edges << " parent edge(s).\n";
+    }
     const auto& trace = fan ? fan->trace : hold.trace;
     if (!trace.empty()) {
         const auto* label =
@@ -1589,6 +1596,15 @@ std::filesystem::path ReportGenerator::generateHoldVcd(const std::filesystem::pa
             list << "The receiver captured at step " << wave->steps.size() << ".\n\n"
                  << "    Source       " << row.source_signal << "  " << source << "\n"
                  << "    Destination  " << row.dest_signal << "  " << dest << "\n\n";
+            if (const auto& d = hold->divider_replay; d && !*suffix) {
+                list << "Parent clock " << d->parent_event << " " << d->parent_clock
+                     << " may pause between steps. The VCD parent_edges count restarts at each step.\n\n"
+                     << "    Reset  " << d->reset << " active " << d->reset_active << "\n";
+                for (const auto& tick : d->ticks)
+                    list << "    Step " << tick.step << "  parent_edges=" << tick.parent_edges << "  "
+                         << d->generated_event << " " << d->generated_clock << "\n";
+                list << "\n";
+            }
             return {};
         };
         if (auto error = write(*hold, ""); !error.empty())
@@ -2333,6 +2349,18 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
             if (const auto proof = holdProof(hold); !proof.kind.empty())
                 out << ", \"proof_kind\": \"" << proof.kind << "\", \"proof_label\": \""
                     << jsonEscape(std::string(proof.label)) << "\"";
+            if (const auto& d = hold.divider_replay) {
+                out << ", \"divider_replay\": {\"side\": \"" << d->side << "\", \"generated_clock\": \""
+                    << jsonEscape(d->generated_clock) << "\", \"generated_event\": \"" << d->generated_event
+                    << "\", \"parent_clock\": \"" << jsonEscape(d->parent_clock) << "\", \"parent_event\": \""
+                    << d->parent_event << "\", \"reset\": \"" << jsonEscape(d->reset)
+                    << "\", \"reset_active\": " << d->reset_active << ", \"state_bits\": " << d->state_bits
+                    << ", \"folded_gates\": " << d->folded_gates << ", \"ticks\": [";
+                for (size_t i = 0; i < d->ticks.size(); ++i)
+                    out << (i ? ", " : "") << "{\"step\": " << d->ticks[i].step
+                        << ", \"parent_edges\": " << d->ticks[i].parent_edges << "}";
+                out << "]}";
+            }
             const auto limits = [&](const auto& result) {
                 if (const auto& stop = result.clock_replay) {
                     const auto describe = [&](std::string_view prefix,
@@ -2354,6 +2382,11 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
                             << stop->driver_event << "\"";
                     if (stop->folded_gates)
                         out << ", \"folded_gates\": " << stop->folded_gates;
+                    if (!stop->blocker.empty())
+                        out << ", \"blocker\": \"" << stop->blocker << "\"";
+                    if (stop->failed_step)
+                        out << ", \"failed_step\": " << stop->failed_step
+                            << ", \"parent_edges\": " << stop->parent_edges;
                     out << "}";
                 }
                 if (const auto advice = holdLimitAdvice(result); !advice.empty())

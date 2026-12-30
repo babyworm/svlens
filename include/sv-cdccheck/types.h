@@ -589,8 +589,22 @@ struct HoldCheck {
         SamplingClock related;
         std::string driver_register, driver_clock, driver_event;
         size_t folded_gates = 0;
+        std::string blocker;
+        size_t failed_step = 0, parent_edges = 0;
     };
     std::shared_ptr<const ClockReplay> clock_replay;
+    // Parent advances needed to realise the effective events in a logical trace.
+    struct DividerReplay {
+        std::string side, generated_clock, generated_event;
+        std::string parent_clock, parent_event, reset;
+        int reset_active = 0;
+        size_t state_bits = 0, folded_gates = 0;
+        struct Tick {
+            size_t step, parent_edges;
+        };
+        std::vector<Tick> ticks;
+    };
+    std::shared_ptr<const DividerReplay> divider_replay;
     struct FocusedRetry {
         size_t previous_budget, budget, rows;
     };

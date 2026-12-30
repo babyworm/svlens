@@ -13,6 +13,7 @@ BINARY = Path(sys.argv.pop(1)).resolve()
 HOLD = Path(__file__).resolve().parent / "cdc/hold"
 sys.path.insert(0, str(HOLD.parents[2]))
 from bench.data_hold.capture_roles.check_roles import cases as role_cases
+from bench.data_hold.divider_replay import circuits
 
 RTL = [HOLD / "payload_hold.sv", HOLD / "hold_search.sv", HOLD / "hold_rules.sv"]
 STARTUP = HOLD.parents[2] / "bench/opentitan/hold_usb_startup"
@@ -1461,6 +1462,115 @@ endmodule
             with self.subTest(top=top):
                 _, (row,) = self.payload(top)
                 self.assertNotIn("dependency_check", row["hold_check"])
+
+    def divider_steps(self, *args, domain="PARENT"):
+        sgdc = f"""current_design divider_steps
+clock -name s -domain DATA -period 10 -edge {{0 5}}
+clock -name p -domain {domain} -period 10 -edge {{0 5}}
+reset -name rst_n -value 0 -async
+set_case_analysis -name enable -value 1
+"""
+        _, rows = self.crossings("divider_steps", "--data-hold-vcd", "waves", *args,
+                                 rtl=[HOLD / "divider_steps.sv"], sgdc=sgdc)
+        hold, = [row["hold_check"] for row in rows if row["rule"] == "Ac_cdc04"
+                 and row["dest"] == "divider_steps.stage1"]
+        return hold
+
+    def test_divider_replay_honours_sgdc_roots_behind_a_gate(self):
+        for extra in ((), ("-D", "BYPASS")):
+            with self.subTest(extra=extra):
+                hold = self.divider_steps(*extra, domain="DATA")
+                self.assertEqual(hold["status"], "unproven")
+                self.assertFalse(hold["trace"])
+                self.assertNotIn("vcd", hold)
+                self.assertNotIn("divider_replay", hold)
+                stop = hold["clock_replay"]
+                if extra:
+                    self.assertEqual(stop["kind"], "related_clocks")
+                else:
+                    self.assertEqual(stop["blocker"], "related_parent")
+                    self.assertIn("divider_steps.s", hold["reason"])
+                    self.assertIn("divider_steps.p", hold["reason"])
+                self.assertEqual(self.divider_steps(*extra)["status"], "violated")
+
+    def test_divider_replay_carries_state_between_requested_ticks(self):
+        hold = self.divider_steps("--data-hold-depth", "5")
+        self.assertEqual(hold["status"], "violated")
+        self.assertEqual(hold["divider_replay"]["ticks"], [
+            {"step": 1, "parent_edges": 1}, {"step": 2, "parent_edges": 2},
+            {"step": 4, "parent_edges": 2}])
+        for extra, blocker, step, count in [
+                (("--data-hold-depth", "4"), "parent_depth", 4, 4),
+                (("-D", "STUCK"), "stationary_driver", 2, 2)]:
+            with self.subTest(blocker=blocker):
+                hold = self.divider_steps(*extra)
+                self.assertEqual(hold["status"], "unproven")
+                self.assertFalse(hold["trace"])
+                self.assertNotIn("vcd", hold)
+                self.assertNotIn("divider_replay", hold)
+                stop = hold["clock_replay"]
+                self.assertEqual((stop["blocker"], stop["failed_step"], stop["parent_edges"]),
+                                 (blocker, step, count))
+                if blocker == "parent_depth":
+                    self.assertIn("--data-hold-depth", hold["reason"])
+
+    def test_divider_replay_requires_real_edges_in_the_original_clock_cone(self):
+        for top in circuits.CASES:
+            with self.subTest(top=top), tempfile.TemporaryDirectory() as tmp:
+                path = circuits.emit(Path(tmp), top)
+                _, rows = self.crossings(top, "--sgdc", path / "mode.sgdc", "--data-hold-direct", top + ".stage1",
+                                         "--data-hold-vcd", tmp, rtl=[path / "top.sv"])
+                hold, = [r["hold_check"] for r in rows if (r["source"], r["dest"]) ==
+                         (top + ".payload", top + ".stage1") and r["rule"] == "Ac_cdc04"]
+                if top not in ("direct_toggle", "one_shot_fall"):
+                    self.assertEqual(hold["status"], "unproven")
+                    self.assertNotIn("divider_replay", hold)
+                    self.assertNotIn("vcd", hold)
+                    self.assertFalse(hold["trace"])
+                    continue
+                self.assertEqual(hold["status"], "violated")
+                self.assertNotIn("clock_replay", hold)
+                replay = hold["divider_replay"]
+                self.assertEqual(replay["generated_clock"], top + ".div")
+                self.assertEqual(replay["generated_event"], circuits.CASES[top].event)
+                self.assertEqual((replay["parent_clock"], replay["parent_event"]), (top + ".p", "posedge"))
+                self.assertEqual((replay["reset"], replay["reset_active"]), (top + ".rst_n", 0))
+                self.assertEqual(replay["side"], "destination")
+                self.assertEqual(replay["ticks"], [{"step": len(hold["trace"]), "parent_edges": 1}])
+                self.assertIn("parent_edges", Path(hold["vcd"]).read_text())
+                index = (Path(tmp) / "hold-index.md").read_text()
+                self.assertIn("Parent clock", index)
+                self.assertIn(f"posedge {top}.p", index)
+                self.assertIn(circuits.CASES[top].event + " " + top + ".div", index)
+                self.assertIn(f"Step {len(hold['trace'])}", index)
+                self.assertIn("parent_edges", index)
+
+    def test_divider_replay_counts_parent_edges_behind_usb_gates(self):
+        clocks = (STARTUP / "clocks.sgdc").read_text().replace("usb_startup", "usb_divider")
+        clocks = clocks.replace("41.666666", "10.416666")
+        rtl = [STARTUP / "usb_startup.sv", STARTUP.parent / "hold_usb_divider/usb_divider.sv"]
+        for gates in range(3):
+            args = ["-D", "DIRECT", "-D", f"GATES={gates}"]
+            if not gates:
+                args += ["--data-hold-direct", "usb_divider.u.stage1"]
+            with self.subTest(gates=gates):
+                _, rows = self.crossings("usb_divider", *args, rtl=rtl, sgdc=clocks)
+                hold, = [r["hold_check"] for r in rows
+                         if r["dest"] == "usb_divider.u.stage1" and r["rule"] == "Ac_cdc04"]
+                self.assertEqual(hold["status"], "violated")
+                replay = hold["divider_replay"]
+                self.assertEqual((replay["state_bits"], replay["folded_gates"]), (3, gates))
+                self.assertEqual(replay["ticks"], [{"step": 10, "parent_edges": 2}])
+                self.assertNotIn("vcd", hold)
+
+    def test_divider_replay_follows_the_parent_polarity_on_an_unconditional_toggle(self):
+        _, (row,) = self.crossings("clock_driver", "-D", "RUNNING", rtl=[HOLD / "clock_driver.sv"])
+        hold = row["hold_check"]
+        self.assertEqual(hold["status"], "violated")
+        replay = hold["divider_replay"]
+        self.assertEqual(replay["parent_event"], "negedge")
+        self.assertEqual(replay["generated_clock"], "clock_driver.div_q[3]")
+        self.assertEqual(replay["folded_gates"], 2)
 
     def test_clock_replay_distinguishes_a_register_clock_from_its_parent(self):
         _, (row,) = self.crossings("clock_driver", "--data-hold-vcd", "waves", rtl=[HOLD / "clock_driver.sv"])

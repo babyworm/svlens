@@ -49,6 +49,11 @@ void HoldWaveform::write(std::ostream& out, const CrossingReport& row, const std
         << "$comment " << clean(row.id + " " + row.rule + " " + (periodic ? p->reason : hold.reason)) << " $end\n"
         << "$comment Source " << clean(row.source_signal + " " + source) << " $end\n"
         << "$comment Destination " << clean(row.dest_signal + " " + dest) << " $end\n";
+    const auto* divider = periodic ? nullptr : hold.divider_replay.get();
+    if (divider)
+        out << "$comment parent_edges counts " << divider->parent_event << " " << clean(divider->parent_clock)
+            << " events to generate " << divider->generated_event << " " << clean(divider->generated_clock)
+            << " at each step, starting from " << clean(divider->reset) << "=" << divider->reset_active << ". $end\n";
     if (periodic)
         out << "$comment Scheduled edges " << p->edges << " $end\n";
     for (const auto& assumption : periodic ? p->assumptions : hold.assumptions)
@@ -61,11 +66,16 @@ void HoldWaveform::write(std::ostream& out, const CrossingReport& row, const std
     out << "$scope module hold $end\n$var integer 32 n step $end\n";
     for (size_t i = 0; i < events.size(); ++i)
         out << "$var wire 1 e" << i << " " << events[i] << " $end\n";
+    if (divider)
+        out << "$var integer 32 c parent_edges $end\n";
     declare(out, "state", 'r', registers);
     declare(out, "inputs", 'p', pins);
     out << "$upscope $end\n$enddefinitions $end\n#0\n$dumpvars\nb0 n\n";
     for (size_t i = 0; i < events.size(); ++i)
         out << "0e" << i << '\n';
+    if (divider)
+        out << "b0 c\n";
+    size_t tick = 0;
     const std::string unknown(pins.size(), 'x');
     update(out, 'p', {}, unknown);
     update(out, 'r', {}, initial);
@@ -80,6 +90,11 @@ void HoldWaveform::write(std::ostream& out, const CrossingReport& row, const std
         out << '#' << time - 2 << '\n';
         update(out, 'p', i ? steps[i - 1].after : unknown, s.inputs);
         out << '#' << time << "\nb" << std::bitset<32>(i + 1) << " n\n";
+        if (divider) {
+            const auto& ticks = divider->ticks;
+            const size_t count = tick < ticks.size() && ticks[tick].step == i + 1 ? ticks[tick++].parent_edges : 0;
+            out << "b" << std::bitset<32>(count) << " c\n";
+        }
         for (size_t j = 0; j < active.size(); ++j)
             if (active[j])
                 out << "1e" << j << '\n';

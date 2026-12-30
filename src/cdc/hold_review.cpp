@@ -801,6 +801,20 @@ std::vector<std::pair<size_t, HoldCheck>> SyncVerifier::reviewPayloadHold(slang:
                    return !rel.inferred && (rel.a == clock || rel.b == clock);
                });
     };
+    query.timed_roots = [&](const Block& a, const BitGraph::Leaf& left, const Block& b, const BitGraph::Leaf& right) {
+        if (!clock_db_)
+            return false;
+        auto root = [&](const BitGraph::Leaf& pin) -> const ClockDomain* {
+            if (!pin.symbol)
+                return nullptr;
+            return clock_db_->domainForSignal(pin.symbol->getHierarchicalPath() +
+                                              BitModel::selectOf(*pin.symbol, pin.bit));
+        };
+        const auto *x = root(left), *y = root(right);
+        const auto *from = nodeOf(a), *to = nodeOf(b);
+        return !clock_db_->isAsynchronous(x, y) || (from && !clock_db_->isAsynchronous(from->domain, y)) ||
+               (to && !clock_db_->isAsynchronous(x, to->domain));
+    };
     query.synchronous = [&](const Block& a, const Block& b) {
         const auto *from = nodeOf(a), *to = nodeOf(b);
         return clock_db_ && from && to &&

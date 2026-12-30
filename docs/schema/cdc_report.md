@@ -929,6 +929,29 @@ has the path of that port: `top.bus.tx.valid`.
     measures elapsed hardware cycles. There is no verified event trace
     or VCD for that attempt. Periodic attempts report this independently
     under `periodic`.
+    An optional `blocker` distinguishes a parent timed against the
+    opposite clock (`related_parent`), an exhausted parent-edge budget
+    (`parent_depth`) and a divider that reaches a fixed point
+    (`stationary_driver`). The latter two include `failed_step` in the
+    candidate order and cumulative `parent_edges` tried from reset.
+    Increasing `--data-hold-depth` can help with `parent_depth`.
+  * `divider_replay` accompanies a free-clock violation when the checker
+    reproduces each required edge using a separate reset-driven divider.
+    `side` is `source` or `destination`. `generated_clock` and `generated_event`
+    identify the effective register bit and edge, before `folded_gates`
+    latch gates. `parent_clock` and `parent_event` identify the independent
+    input clock and its active edge. `reset` and `reset_active` initialize
+    the `state_bits` generator bits. The reset is then released.
+    Each entry in `ticks` gives a one-based trace `step` and the number of
+    additional `parent_edges` needed since the previous generated event
+    or reset. For example a toggle starting at zero needs 1, 2 and 2
+    rising parent edges for its first three rising events. The logical
+    VCD records this per-step count as `parent_edges` and zero on unrelated
+    steps. The parent may pause between events. This replay establishes
+    event order under that assumption. It makes no claim about fixed
+    periods, phases or physical setup and hold times.
+    `--data-hold-depth` limits the cumulative number of parent edges
+    independently of its reachability-round limit.
   * `limit_advice` suggests the next check for a recorded search limit.
     A retry can reach a different limit, so this field describes the
     final resource stop when both limit objects are present. A larger

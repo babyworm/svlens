@@ -214,6 +214,8 @@ add_test(NAME cdc_data_hold_labels
     COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/data_hold/test_labels.py)
 add_test(NAME cdc_route_evidence
     COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_routes.py $<TARGET_FILE:svlens>)
+add_test(NAME cdc_index_read_score
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/cdc_structural/routes/index_reads/test_score_reads.py)
 add_test(NAME cdc_earlgrey_pin_score
     COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/opentitan/test_score_pins.py)
 add_test(NAME cdc_usb_capture_windows

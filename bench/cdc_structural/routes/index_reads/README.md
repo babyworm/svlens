@@ -47,3 +47,56 @@ receiver D pins through gates to source Q pins, checks the clocks and
 distinguishes mux data from controls. The reference used Yosys 0.72+34
 (`f91aacab1`) with `proc; opt -full; techmap; opt -full`. All windows
 are in bounds. Signed addresses and X/Z behavior are outside this set.
+
+## Systematic address combinations
+
+[sweep.csv](sweep.csv) covers 272 configurations of the
+packed generator. Some coincide with the examples above. Keep the
+two populations separate. Each 2- or 3-element read uses one of five
+pairs of bounds, both declaration orders and both directions. For each
+choice of one or two independent address bits, [sweep.py](sweep.py)
+enumerates the fixed bits and requires every launch to be in bounds.
+
+The sweep has 6,282 candidate Q/D bit pairs. Each model executed 235,008
+binary captures. Across the 272 designs, 766 control paths are common
+to all three views. The 1,532 payload pins active in binary simulation
+match the Slang pin walk. The native reader retains another 774 data
+paths across 114 designs. Yosys 0.71+50 (`583f380c6`) and 0.72+34
+(`f91aacab1`) produced the same reference CSV. To regenerate the table
+with the local toolchain, run the following from the repository root.
+
+```sh
+d=bench/cdc_structural/routes/index_reads
+out=$(mktemp)
+python3 -B "$d/sweep.py" > "$out"
+diff -u "$d/sweep.csv" "$out"
+```
+
+## Scoring
+
+Use the frozen labels for fast checks. The scorer invokes svlens once
+per design and compares the same observed graph to all three views.
+Add `--extended-checks` to run the second analysis mode.
+
+```sh
+d=bench/cdc_structural/routes/index_reads
+python3 -B "$d/score_reads.py" build-release/svlens
+python3 -B "$d/score_reads.py" build-release/svlens --split
+python3 -B "$d/score_reads.py" build-release/svlens --sweep "$d/sweep.csv"
+```
+
+`alerts` counts directed FF pairs with a violation or caution. `graph`
+counts directed edges. `pins` checks presence at individual offsets.
+`data` and `control` check roles against the same candidate population.
+The five counts overlap. A missing path between known FFs can score as
+a miss. Missing FFs, incomplete evidence and setup notices contribute to
+`unsupported` and make the scorer exit with status 1. Those inputs receive
+no credit as correct negatives. The packed sweep has no negative FF pairs,
+so its alert false-positive rate is undefined. Use the scalar examples
+for a mixture of active and absent FF pairs.
+
+`review` counts designs where the two synthesis frontends agree or differ
+and checks the [index arithmetic advisory](../../../../docs/schema/cdc_network.md#indexed-read-evidence)
+independently. An older binary can lack this field. A review is a reason
+to inspect the mapped D cone. It earns no credit for detecting missing
+pins or warnings.

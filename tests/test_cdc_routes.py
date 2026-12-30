@@ -58,6 +58,7 @@ from parity.check_parity import cases as parity_cases
 from parity.check_parity import pressure as parity_pressure
 from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
+from storage import check_port_writes as port_writes
 from storage import check_ram_addresses as ram_addresses
 from storage import check_ram_joins as ram_joins
 from storage import check_ram_limits as ram_limits
@@ -343,6 +344,20 @@ class RouteEvidence(unittest.TestCase):
                     if not reason:
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
+
+    def test_shared_port_write_excludes_only_the_read_cone(self):
+        for label, path, rtl, expected in port_writes.cases():
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(label=label, args=args):
+                    rows, net = self.run_case(rtl, *args)
+                    sink = "top." + path
+                    want = {"top." + src for src in expected}
+                    found = [row["source"] for row in rows if row["dest"] == sink and row["rule"] == "Ac_cdc01"]
+                    self.assertCountEqual(found, want)
+                    edges = [(net["nodes"][a]["name"], flags) for a, b, flags, *_ in net["edges"]
+                             if net["nodes"][b]["name"] == sink]
+                    self.assertCountEqual([name for name, _ in edges], want)
+                    self.assertFalse(any(flags & 64 for _, flags in edges))
 
     def test_deep_ram_address_one_driver_proof_does_not_cross_a_clock_or_delay(self):
         rtl = ram_addresses.design(512, "{idx[8:1],1'b0}", "net", False)

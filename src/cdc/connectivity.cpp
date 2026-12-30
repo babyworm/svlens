@@ -3242,19 +3242,19 @@ struct WriteConditions {
     const size_t alternative;
     size_t alternatives = 1;
     bool feasible = true;
-    std::unordered_set<const Symbol*> high{};
+    std::map<std::string, std::unordered_set<const Symbol*>> high{};
     std::map<std::pair<std::string, const Stmt*>, const Stmt*> arms{};
     std::map<std::pair<std::string, const Driver*>, std::vector<BitRange>> blockedRows{};
     int budget = 2048;
     std::deque<InstanceFrame> frames{};
 
     bool needed(const AssignInfo& assign, const std::vector<SignalBits>& reads) const {
-        if (!arms.empty() || !blockedRows.empty())
+        if (!arms.empty() || !blockedRows.empty() || high.size() > 1)
             return true;
         if (high.empty())
             return false;
         for (auto* guard : assign.guards)
-            if (simplify(*guard))
+            if (simplify(root, *guard))
                 return true;
         for (const auto& read : reads) {
             const auto it = cache.find(read.symbol ? &root.inst : ownerOf(*read.external));
@@ -3263,20 +3263,57 @@ struct WriteConditions {
             const auto drivers = it->second.drivers.find(read.signal());
             if (drivers != it->second.drivers.end())
                 for (const auto& d : drivers->second)
-                    if (d.value && simplify(*d.value))
+                    if (d.value && simplify(root, *d.value))
                         return true;
         }
         return false;
     }
 
+    // An enable can pass through a RAM wrapper and originate at a
+    // sibling's output. Only an exact, single driver carries its value.
+    void assertAlias(const InstanceFrame& frame, const Symbol* symbol, int depth) {
+        if (!symbol || widthOf(&symbol->getType()) != 1 || depth > 64)
+            return;
+        const auto it = cache.find(&frame.inst);
+        if (it == cache.end())
+            return;
+        const auto& facts = it->second;
+        if (facts.inouts.contains(symbol) || facts.opaque.contains(symbol) || facts.aliased_bits.contains(symbol))
+            return;
+        const auto drivers = facts.drivers.find(symbol);
+        const auto input = facts.inputs.find(symbol);
+        if (drivers != facts.drivers.end() && (drivers->second.size() != 1 || input != facts.inputs.end()))
+            return;
+        if (!high[frame.path].insert(symbol).second)
+            return;
+        if (drivers == facts.drivers.end()) {
+            if (frame.parent && input != facts.inputs.end() && widthOf(*input->second) == 1)
+                assertAlias(*frame.parent, namedSignal(input->second->unwrapImplicitConversions()), depth + 1);
+            return;
+        }
+        const auto& d = drivers->second.front();
+        if (!d.exact || d.writer || d.shared || d.both_ways || d.target_expr || d.offset ||
+            d.target != BitRange{0, 1} || d.base || d.logic || d.block)
+            return;
+        if (const auto* net = symbol->as_if<slang::ast::NetSymbol>(); net && net->getDelay())
+            return;
+        if (d.child) {
+            const InstanceFrame child{*d.child, frame.path + d.child_path, &frame};
+            assertAlias(child, d.port, depth + 1);
+        } else if (d.continuous && d.value && widthOf(*d.value) == 1) {
+            assertAlias(frame, namedSignal(d.value->unwrapImplicitConversions()), depth + 1);
+        }
+    }
+
     void require(const Expr& expr) {
         using namespace slang::ast;
-        if (const auto* op = expr.as_if<BinaryExpression>(); op && op->op == BinaryOperator::LogicalAnd) {
+        if (const auto* op = expr.as_if<BinaryExpression>();
+            op &&
+            (op->op == BinaryOperator::LogicalAnd || (op->op == BinaryOperator::BinaryAnd && widthOf(expr) == 1))) {
             require(op->left());
             require(op->right());
         } else if (widthOf(expr) == 1) {
-            if (const auto* signal = namedSignal(expr))
-                high.insert(signal);
+            assertAlias(root, namedSignal(expr.unwrapImplicitConversions()), 0);
             if (zero(root, expr, 0, 0, true))
                 feasible = false;
         }
@@ -3429,14 +3466,20 @@ struct WriteConditions {
     }
 
     // An asserted guard is already traced separately as a control.
-    const Expr* simplify(const Expr& expr) const {
+    const Expr* simplify(const InstanceFrame& frame, const Expr& expr) const {
         using namespace slang::ast;
-        auto asserted = [&](const Expr& arg) { return high.contains(namedSignal(arg)); };
+        const auto found = high.find(frame.path);
+        if (found == high.end())
+            return nullptr;
+        auto asserted = [&](const Expr& arg) {
+            return widthOf(arg) == 1 && found->second.contains(namedSignal(arg.unwrapImplicitConversions()));
+        };
         if (const auto* mux = expr.as_if<ConditionalExpression>(); mux && mux->conditions.size() == 1 &&
                                                                    !mux->conditions.front().pattern &&
                                                                    asserted(*mux->conditions.front().expr))
             return &mux->left();
-        if (const auto* op = expr.as_if<BinaryExpression>(); op && op->op == BinaryOperator::LogicalOr) {
+        if (const auto* op = expr.as_if<BinaryExpression>();
+            op && (op->op == BinaryOperator::LogicalOr || (op->op == BinaryOperator::BinaryOr && widthOf(expr) == 1))) {
             if (asserted(op->left()))
                 return &op->left();
             if (asserted(op->right()))
@@ -3609,7 +3652,7 @@ public:
         for (auto& index : indices)
             push(std::move(index), {});
         for (const auto* guard : assign.guards) {
-            const auto* selected = write_->simplify(*guard);
+            const auto* selected = write_->simplify(write_->root, *guard);
             routeReads(*guard, {}, {.inactive = selected != nullptr}, push);
             if (selected)
                 routeReads(*selected, {}, {}, push);
@@ -4004,10 +4047,14 @@ private:
                 if (scalar)
                     task.feed.scalar = scalarPath(connection);
                 task.feed.logic |= !isWholeSignal(connection);
-                routeReads(connection, bits, {bits, true}, [&](SignalBits read, Projection via) {
+                const auto* selected = write_ && frame.parent ? write_->simplify(*frame.parent, connection) : nullptr;
+                auto push = [&](SignalBits read, Projection via) {
                     task.pending.push_back({frame.parent, std::move(read), false, via, connection.sourceRange.start(),
                                             via.operation.empty() ? "input port" : via.operation});
-                });
+                };
+                routeReads(connection, bits, {bits, true, false, {}, selected != nullptr}, push);
+                if (selected)
+                    routeReads(*selected, bits, {bits, true}, push);
                 return;
             }
             std::vector<SignalBits> reads;
@@ -4152,9 +4199,7 @@ private:
                                 overwritten.push_back(part);
                         }
                     }
-                    const auto* selected = write_ && from.path == write_->root.path && !driver->block && !driver->logic
-                                               ? write_->simplify(*value)
-                                               : nullptr;
+                    const auto* selected = write_ && driver->continuous ? write_->simplify(from, *value) : nullptr;
                     if (selected) {
                         routeReads(*value, value_bits, {target, driver->exact, false, {}, true}, push);
                         routeReads(*selected, value_bits, {target, driver->exact}, push);

@@ -169,3 +169,17 @@ even, odd, middle-bit, quarter-bank and literal addresses are checked
 in both index orders, directly and through one or two continuous drivers.
 A separate conservative test keeps the full word set for sequential,
 delayed, multiply driven and conditionally unrestricted addresses.
+
+Run `python3 -B check_port_writes.py` to verify 27 shared read/write
+port cases. The USB RAM shares the request and address paths across reads
+and writes. Here two one-bit storage cells model a smaller port. Icarus
+enumerates every binary assignment to seven launch bits and both prior
+storage bits for each circuit. A launch FF can affect a write if changing
+only that bit changes either stored value after the clock edge. This
+gives 104 live and 85 inactive pairs over 13,824 clock sequences.
+
+The controls include separate instances of the same module, disjunctive
+and conjunctive enables, a separate address selector and a read address
+also used as data. An input that is irrelevant to one write may still be
+needed in another cone. These labels test write connectivity and leave
+data-hold timing and unknown values outside the experiment.

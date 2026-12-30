@@ -2690,6 +2690,14 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         expansion.expressions -= saved.children;
         return saved.value;
     };
+    // Reassemble a shared binding now. Reads issued in the rest of this
+    // call see the updated lanes, while earlier scheduled writes keep
+    // their call-entry expressions.
+    auto reassemble = [&](auto&& read, const NamedValueExpression& base, unsigned depth) -> Expression* {
+        auto* word = read(read, base, depth);
+        parts.erase(&base.symbol);
+        return word && base.type->isEquivalent(*word->type) ? word : nullptr;
+    };
     // Argument evaluation is unordered. Allow effects in a complete call
     // expression only when no sibling depends on the same mutable value.
     // An entry without a write site is a read. Retain a writer even if
@@ -2958,9 +2966,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                             {*constantBitSpan(second->left()), {other, start - expansion.expressions - 1}});
                     }
                     parts[&lhs->symbol].push_back(first);
-                    value = self(self, *lhs, depth + 1);
-                    parts.erase(&lhs->symbol);
-                    if (!value || !lhs->type->isEquivalent(*value->type))
+                    value = reassemble(self, *lhs, depth + 1);
+                    if (!value)
                         return false;
                 }
                 if (shared && current)
@@ -3187,7 +3194,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         if (!guarded && (stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case))
-            if (const auto* update = localChoice(nodes, stmt, *sub, expansion, initialLocal))
+            if (const auto* update =
+                    localChoice(nodes, stmt, *sub, expansion, initialLocal, nullptr, false, !level && !singleUse))
                 return self(self, *update, false);
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
             if (branch->conditions.size() != 1 || branch->conditions[0].pattern)
@@ -3260,7 +3268,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             // Inputs are copies. Evaluate the RHS before shadowing the
             // call-site value, even when two formals share one actual.
             const bool shared = instanceSignal(target->symbol);
-            if (shared && (!lhs || level || singleUse || !target->type->isSimpleBitVector()))
+            if (shared && (level || singleUse || !target->type->isSimpleBitVector()))
                 return nullptr;
             if (!shared && !locals.contains(&target->symbol) &&
                 (!target->type->isSimpleBitVector() ||
@@ -3280,6 +3288,12 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 save(*lhs, saved);
             } else {
                 parts[&target->symbol].push_back({*constantBitSpan(write->left()), saved});
+                if (shared) {
+                    auto* word = reassemble(bind, *target, 0);
+                    if (!word)
+                        return nullptr;
+                    save(*target, {word, before - expansion.expressions - 1});
+                }
             }
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }

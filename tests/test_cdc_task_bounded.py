@@ -33,6 +33,9 @@ from bench.cdc_structural.tasks.bindings.branch_effects import (
     split,
 )
 from bench.cdc_structural.tasks.bindings.branch_effects import designs as branch_effects
+from bench.cdc_structural.tasks.bindings.branch_effects.shared_updates import (
+    designs as shared_updates,
+)
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -425,6 +428,9 @@ class BoundedTasks(unittest.TestCase):
             self.assertEqual(graph["top.saved", "top.snapshot"][0]["role"], "data")
             self.assertEqual(graph["top.p", "top.saved"][0]["role"], "data")
             self.assertEqual(graph["top.t", "top.saved"][0]["role"], "control")
+
+    def test_shared_updates_reach_the_selector_before_the_store(self):
+        self.check_branch_effects(("task", "inline"), shared_updates.cases)
 
     def test_constant_addresses_prune_only_lanes_fixed_at_store_time(self):
         self.check_branch_effects(samples=constant_index.cases)

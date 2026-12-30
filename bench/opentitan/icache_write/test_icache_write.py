@@ -1,15 +1,15 @@
 """Small regression tests. Only the standalone checker reads the full netlist."""
 
 import json
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-if __package__:
-    from . import compare, labels
-else:
-    import compare
-    import labels
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from bench.opentitan.icache_write import check_top, compare, labels
 
 
 class WritePins(unittest.TestCase):
@@ -26,10 +26,6 @@ class WritePins(unittest.TestCase):
                 self.assertEqual(mask & ((1 << base) - 1), 0)
 
     def test_selector_is_never_a_payload_leaf(self):
-        if __package__:
-            from . import check_top
-        else:
-            import check_top
         mux = {"Y": [8], "A": ["0"], "B": [9], "S": [7]}
         cells = {"combine": {"type": "$reduce_xor", "connections": {"Y": [9], "A": [3, 6, "0"]}},
                  "pick": {"type": "$mux", "connections": mux}}

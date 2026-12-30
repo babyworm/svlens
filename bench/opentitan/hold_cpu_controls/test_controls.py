@@ -4,14 +4,15 @@ import csv
 import json
 import os
 import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-if __package__:
-    from . import check
-else:
-    import check
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from bench.opentitan.hold_cpu_controls import check
 
 
 class ControlTest(unittest.TestCase):

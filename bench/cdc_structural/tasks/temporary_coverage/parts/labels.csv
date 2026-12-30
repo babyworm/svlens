@@ -1,0 +1,13 @@
+case,cause,held_bit,a_d_lsb_first,q_sources,snapshot_sources
+whole,covered,,,t u,t
+split,covered,,,t u,t
+upper,covered,,,t u,t
+reverse,covered,,,t u,t
+concat,covered,,,t u,t
+gap,covered,,,t u,t
+reverse_gap,covered,,,t u,t
+held,hole,a[2],u t p,a t,t
+reverse_held,hole,a[0],u t p,a t,t
+held_concat,hole,a[2],u t p,a u,t
+reverse_held_concat,hole,a[0],u t p,a u,t
+early,early_read,a[2],u t p,a t,t

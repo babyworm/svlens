@@ -1440,7 +1440,8 @@ clock -name aclk -domain D -period 10
         expect(self.scene.locator("[data-node]")).to_have_count(0)
         expect(self.page.locator("#nx-empty")).to_contain_text("top.mix")
         expect(self.inspector).to_contain_text("may be missing")
-        expect(self.inspector).to_contain_text("Inspect the call site")
+        self.assertEqual(row["task_limit"], {"kind": "expressions", "limit": 16384})
+        expect(self.inspector).to_contain_text("--deep-tasks")
         expect(self.page.locator("#nx-empty [aria-current=true]")).to_contain_text(stop)
         self.inspector.get_by_role("button", name="Task call", exact=False).click()
         excerpts = self.inspector.locator(".nx-lines [aria-current=true]")
@@ -1449,6 +1450,19 @@ clock -name aclk -domain D -period 10
         expect(excerpts.last).to_contain_text(stop)
         self.page.locator("#nx-level").select_option("review")
         expect(self.page.locator("#nx-list [data-finding]")).to_have_count(1)
+
+    def test_deep_task_retry_exposes_both_sources_or_explains_the_new_stop(self):
+        rtl = next(case.rtl for case in bounded_tasks() if case.name == "expanding_reads")
+        report = self.open_report("cdc", "top", "--deep-tasks", rtl=rtl)
+        self.assertCountEqual([(r["source"], r["dest"], r["category"]) for r in report["crossings"]],
+                              [("top.p", "top.q", "VIOLATION"), ("top.t", "top.q", "VIOLATION")])
+        step = "v = (v | l) & (v & l);"
+        report = self.open_report("cdc", "top", "--deep-tasks", rtl=rtl.replace(step, step + "\n        " + step))
+        row, = report["crossings"]
+        self.assertEqual(row["task_limit"], {"kind": "expressions", "limit": 524288})
+        self.finding("Setup_task", row["id"])
+        expect(self.inspector).to_contain_text("Inspect the call site")
+        expect(self.inspector).not_to_contain_text("--deep-tasks")
 
     def test_trace_setup_follows_an_actual_affected_ff(self):
         report = self.open_path("partial", "--extended-checks", "--rtl-context")

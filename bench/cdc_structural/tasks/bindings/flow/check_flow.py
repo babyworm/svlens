@@ -96,19 +96,39 @@ def two_state_cases():
         )
 
 
-def loop_cases():
-    # The first iteration reads u, but only the second reaches q.
+def loop_cases(
+    body="for (int i = 0; i < 2; i++) choose = (i == 0) ? z : (l ? r : ~r);",
+    name="loop",
+):
+    """The original pair reads u first and overwrites it on the second trip."""
     for case in cases():
         if case.name.startswith("ternary_inner_"):
             yield Sample(
-                case.name.replace("ternary", "loop"),
-                case.rtl.replace(
-                    "choose = l ? r : ~r;",
-                    "for (int i = 0; i < 2; i++) choose = (i == 0) ? z : (l ? r : ~r);",
-                ),
+                case.name.replace("ternary", name),
+                case.rtl.replace("choose = l ? r : ~r;", body),
                 case.local,
                 case.style,
             )
+
+
+def counted_cases():
+    """Equivalent scalar transfers with static trips and a carried value."""
+    for name, body in (
+        ("zero", "choose = l ? r : ~r; for (int i = 3; i < 2; i++) choose = z;"),
+        ("once", "choose = z; for (int i = 5; i <= 5; ++i) choose = l ? r : ~r;"),
+        ("descending", "for (int k = 2; k >= 0; --k) begin choose = k ? z : (l ? r : ~r); end"),
+        ("stride", "for (int k = 1; k <= 5; k += 2) choose = (k < 5) ? z : (l ? r : ~r);"),
+        ("carried", "logic v; v = z; for (int i = 0; i < 3; i++) v = i ? v : (l ? r : ~r); choose = v;"),
+    ):
+        yield from loop_cases(body, "counted_" + name)
+
+
+def dynamic_loop_cases():
+    """The trip count depends on the input. Use this to test coverage notices."""
+    yield from loop_cases(
+        "for (int i = 0; i < (l ? 3 : 2); i++) choose = i ? (l ? r : ~r) : z;",
+        "dynamic",
+    )
 
 
 def run(cwd, *args):
@@ -267,7 +287,7 @@ def main():
     if args.save:
         args.save.mkdir(parents=True, exist_ok=True)
     verified = Counter()
-    for case in chain(cases(), loop_cases(), two_state_cases()):
+    for case in chain(cases(), loop_cases(), counted_cases(), two_state_cases()):
         with TemporaryDirectory() as tmp:
             cwd = Path(tmp)
             (cwd / "top.sv").write_text(case.rtl)

@@ -1861,6 +1861,8 @@ struct TaskExpansion {
     slang::SourceLocation stopped_at;
     const slang::ast::ValueSymbol* stopped_signal = nullptr;
     std::vector<const slang::ast::ValueSymbol*> substituted;
+    slang::ast::EvalContext* iteration = nullptr;
+    bool unresolvedLoop = false;
 
     std::nullptr_t stop(const char* reason, size_t maximum, slang::SourceLocation site,
                         const slang::ast::ValueSymbol* signal = nullptr) {
@@ -2206,6 +2208,80 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
     return nodes.emplace<ExpressionStatement>(*write, range);
 }
 
+// Evaluate only the induction variable in slang. Values from earlier passes
+// remain symbolic in the function frame. A failed pass invalidates the call.
+bool walkFunctionLoop(const slang::ast::ForLoopStatement& loop, TaskExpansion& expansion, auto& visit) {
+    using namespace slang::ast;
+    const auto* index = loop.loopVars.front();
+    const auto* init = index->getInitializer();
+    if (!init || index->lifetime != VariableLifetime::Automatic || !index->getType().isSimpleBitVector() ||
+        !loop.initializers.empty() || !loop.stopExpr || loop.steps.size() != 1)
+        return false;
+    auto pure = [](const Expression& expr) {
+        bool safe = true;
+        expr.visit(makeVisitor([&](auto&, const AssignmentExpression&) { safe = false; },
+                               [&](auto&, const CallExpression&) { safe = false; },
+                               [&](auto& v, const UnaryExpression& op) {
+                                   safe &= !OpInfo::isLValue(op.op);
+                                   v.visitDefault(op);
+                               }));
+        return safe;
+    };
+    const auto& step = *loop.steps.front();
+    if (const auto* op = step.as_if<UnaryExpression>()) {
+        if (!OpInfo::isLValue(op->op) || namedSignal(op->operand()) != index)
+            return false;
+    } else if (const auto* set = step.as_if<AssignmentExpression>();
+               !set || set->isNonBlocking() || set->timingControl || namedSignal(set->left()) != index ||
+               !pure(set->right()))
+        return false;
+
+    size_t remaining = expansion.remaining;
+    const auto* body = singleArm(&loop.body, expansion, remaining);
+    const auto* write = body ? blockingWrite(*body) : nullptr;
+    const auto* target = write ? namedSignal(write->left()) : nullptr;
+    if (!target || target == index || target->kind != SymbolKind::Variable || instanceSignal(*target) || !pure(*init) ||
+        !pure(*loop.stopExpr) || !pure(write->right()))
+        return false;
+    // Charge the declaration and the loop once, and each execution of the
+    // body including any sequential wrappers removed by singleArm.
+    const size_t cost = expansion.remaining - remaining + 1;
+    auto exhausted = [&] {
+        expansion.stop("statements", taskBudget().statements, loop.sourceRange.start());
+        return false;
+    };
+    if (expansion.remaining < 2)
+        return exhausted();
+    expansion.remaining -= 2;
+    EvalContext eval(*index);
+    eval.pushEmptyFrame();
+    auto value = init->eval(eval);
+    if (!value.isInteger())
+        return false;
+    auto* counter = eval.createLocal(index, std::move(value));
+    const auto& type = index->getType();
+    while (true) {
+        if (!counter || !counter->isInteger() || counter->integer().hasUnknown())
+            return false;
+        // An increment can produce a widened integer. The next comparison
+        // sees the value stored in the declared counter, including wrap.
+        *counter = counter->convertToInt(type.getBitWidth(), type.isSigned(), type.isFourState());
+        const auto more = loop.stopExpr->eval(eval);
+        if (!more.isInteger() || more.integer().hasUnknown())
+            return false;
+        if (more.isFalse())
+            return true;
+        if (expansion.remaining < cost)
+            return exhausted();
+        expansion.remaining -= cost;
+        auto* previous = std::exchange(expansion.iteration, &eval);
+        const bool valid = visit(*body, false);
+        expansion.iteration = previous;
+        if (!valid || !step.eval(eval))
+            return false;
+    }
+}
+
 // Keep every assignment, including writes after assigning the function
 // result. Join a trailing pair of returns only if both paths exit.
 template <typename Visit>
@@ -2222,6 +2298,17 @@ bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansio
     if (const auto* list = stmt.as_if<StatementList>()) {
         for (size_t i = 0; i < list->list.size(); ++i) {
             const auto& item = *list->list[i];
+            // Slang emits the loop-local declaration just before the for.
+            if (const auto* decl = item.as_if<VariableDeclStatement>(); decl && i + 1 < list->list.size()) {
+                const auto* loop = list->list[i + 1]->as_if<ForLoopStatement>();
+                if (loop && loop->loopVars.size() == 1 && loop->loopVars.front() == &decl->symbol) {
+                    expansion.unresolvedLoop = true;
+                    if (!walkFunctionLoop(*loop, expansion, visit))
+                        return false;
+                    ++i;
+                    continue;
+                }
+            }
             if (last && i + 2 == list->list.size() && list->list.back()->kind == StatementKind::Return) {
                 const auto* branch = item.as_if<ConditionalStatement>();
                 if (branch && !branch->ifFalse) {
@@ -2244,6 +2331,8 @@ bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansio
         }
         return true;
     }
+    if (stmt.kind == StatementKind::ForLoop)
+        expansion.unresolvedLoop = true;
     return visit(stmt, last);
 }
 
@@ -2497,6 +2586,9 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             }
         }
         if (ref) {
+            if (expansion.iteration)
+                if (const auto* value = expansion.iteration->findLocal(&ref->symbol))
+                    return nodes.emplace<IntegerLiteral>(nodes, *e.type, value->integer(), false, e.sourceRange);
             if (auto alias = references.find(&ref->symbol); alias != references.end()) {
                 // A variable in the calling always block is outside this
                 // frame. The block's normal reaching-write pass binds it.
@@ -2612,6 +2704,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 locals.emplace(ports[i], copies[i]);
                 frame.push_back(ports[i]);
             }
+            const bool priorLoop = expansion.unresolvedLoop;
             const bool ok = walkFunctionBody(callee->getBody(), expansion, [&](const Statement& stmt, bool last) {
                 if (const auto* ret = stmt.as_if<ReturnStatement>()) {
                     if (!last || !ret->expr)
@@ -2674,7 +2767,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 locals.erase(local);
                 references.erase(local);
             }
-            return value && value->type->isEquivalent(*e.type) ? value : nullptr;
+            if (!value || !value->type->isEquivalent(*e.type))
+                return nullptr;
+            expansion.unresolvedLoop = priorLoop;
+            return value;
         }
         if (const auto* op = e.as_if<UnaryExpression>(); op && !OpInfo::isLValue(op->op)) {
             // Keep one or two inversions because ~~Z evaluates to X.
@@ -2705,6 +2801,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         if (const auto* mux = e.as_if<ConditionalExpression>();
             mux && !singleUse && mux->conditions.size() == 1 && !mux->conditions.front().pattern) {
+            if (expansion.iteration) {
+                const auto test = mux->conditions.front().expr->eval(*expansion.iteration);
+                if (test.isInteger() && !test.integer().hasUnknown()) {
+                    const auto& arm = test.isTrue() ? mux->left() : mux->right();
+                    return arm.type->isEquivalent(*e.type) ? self(self, arm, depth + 1) : nullptr;
+                }
+            }
             const auto* select = self(self, *mux->conditions.front().expr, depth + 1);
             auto* yes = self(self, mux->left(), depth + 1);
             auto* no = self(self, mux->right(), depth + 1);
@@ -2728,6 +2831,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         auto* value = bindActual(bind, *args[i], 0, siblings, !level);
         if (value && value->type->isEquivalent(formals[i]->getType()))
             locals.emplace(formals[i], Local{value, saved.expressions - expansion.expressions - 1});
+        else if (expansion.unresolvedLoop)
+            return expansion.stop("write_value", 0, args[i]->sourceRange.start(), formals[i]);
         else if (!level && args.size() == 1 && effects.empty()) {
             singleUse = true;
             expansion = saved;
@@ -2943,6 +3048,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 write = writtenOut(*write);
             const size_t before = expansion.expressions;
             auto* value = bind(bind, write->right(), 0, false, orderedRhs);
+            if (!value && expansion.unresolvedLoop)
+                return expansion.stop("write_value", 0, write->right().sourceRange.start(), &target->symbol);
             if (!value || !value->type->isEquivalent(*write->left().type))
                 return nullptr;
             Local saved{value, before - expansion.expressions - 1};

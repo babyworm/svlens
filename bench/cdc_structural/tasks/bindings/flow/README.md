@@ -38,9 +38,24 @@ The additional `loop_cases()` pair replaces the ternary function body
 with a two-iteration loop. The first iteration writes `u` to the result
 and the second overwrites it with the selected data. Both netlist checks
 and the RTL replay cover these designs too. The separate
-`tasks/bindings/loop` score keeps two expected asynchronous alerts, four
-negative controls and six graph labels, even when the tool reports an
-unresolved write.
+`tasks/bindings/loop` score retains two expected asynchronous alerts,
+four negative controls and six graph labels.
+
+The ten additional `counted_cases()` exercise zero trips, one trip,
+descending and strided counters, and a local value carried between
+iterations. They use the same RTL and netlist checks. The separate
+`tasks/bindings/counted` score has ten positive and twenty negative
+alert labels. Its graph has ten data, ten control and ten absent pairs.
+Only loops with a known counter sequence and one unconditional write
+to a local or the function result use this expansion. Every iteration
+consumes the caller's statement budget. In the single-statement loop
+fixture, the task and header use five statements. The remaining budget
+allows 123 iterations by default and 507 with `--deep-tasks`. A partial
+result must never be reported as the final transfer.
+
+`dynamic_loop_cases()` uses a data-dependent trip count for diagnostic
+tests. These cases expect a `Setup_task` notice in place of a partial
+graph. They are excluded from scoring and synthesis.
 
 ## Two-state selectors and results
 

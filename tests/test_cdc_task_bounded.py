@@ -26,6 +26,8 @@ from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
 from bench.cdc_structural.tasks.bindings.effects import check_labels as effects
 from bench.cdc_structural.tasks.bindings.flow.check_flow import cases as flow
 from bench.cdc_structural.tasks.bindings.flow.check_flow import (
+    counted_cases,
+    dynamic_loop_cases,
     loop_cases,
     two_state_cases,
 )
@@ -114,8 +116,72 @@ class BoundedTasks(unittest.TestCase):
                 self.assertEqual((row["rule"], row["source"]), ("Setup_task", "top.receive"))
                 self.assertEqual(row["task_limit"]["kind"], "local_value")
 
+    def test_counted_function_loops_only_keep_the_live_assignments(self):
+        for case in chain(loop_cases(), counted_cases()):
+            self.check_routes(case, {("top.p", "top.q"): "data", ("top.t", "top.q"): "control"}, case.local)
+
+    def test_unsupported_or_over_budget_function_loops_do_not_keep_a_prefix(self):
+        for body, kind in (
+            ("for (int i = 0; i < 2; i++) if (l) choose = r;", "write_value"),
+            ("for (int i = 0; i < 2; i++) begin choose = r; i = i + 1; end", "write_value"),
+            ("for (int i = 0; i < 2; i++) choose = i++ ? r : z;", "write_value"),
+            ("for (int i = 0; i < 2; i += 0) choose = r;", "statements"),
+            ("for (bit i = 0; i < 2; i++) choose = i ? r : z;", "statements"),
+            ("for (int i = 0; i < 124; i++) choose = i ? r : z;", "statements"),
+            ("for (int i = 0; i < 2; i++) i = 1;", "write_value"),
+            ("for (int i = 0; i < 2; i += l) choose = r;", "write_value"),
+            ("for (int i = 0; i < (l ? 2 : 1); i++) choose = i ? r : z;", "write_value"),
+            ("for (integer i = 'x; i < 2; i++) choose = r;", "write_value"),
+        ):
+            rtl = next(loop_cases(body)).rtl
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(body=body, options=options):
+                    rows, net = analyze(BIN, rtl, (*options, "--network-json"), graph=True)
+                    self.assertFalse(net.edges)
+                    self.assertEqual([row["rule"] for row in rows], ["Setup_task"])
+                    expected = (
+                        {"kind": kind, "limit": 128}
+                        if kind == "statements"
+                        else {"kind": kind, "signal": "top.q"}
+                    )
+                    self.assertEqual(rows[0]["task_limit"], expected)
+
+    def test_loop_first_and_last_in_budget_iterations_can_select_different_inputs(self):
+        # The containing task and declaration leave 123 of the default 128 statements.
+        for count in (1, 123):
+            case = next(loop_cases(f"for (int i = 0; i < {count}; i++) choose = i ? r : z;"))
+            source = "top.u" if count == 1 else "top.p"
+            self.check_routes(case, {(source, "top.q"): "data"})
+
+    def test_deep_tasks_uses_the_same_statement_pool_for_function_loops(self):
+        for count in (124, 507, 508):
+            case = next(loop_cases(f"for (int i = 0; i < {count}; i++) choose = i ? r : z;"))
+            with self.subTest(count=count):
+                if count <= 507:
+                    self.check_routes(case, {("top.p", "top.q"): "data"}, extra=("--deep-tasks",))
+                else:
+                    rows, net = analyze(BIN, case.rtl, ("--deep-tasks", "--network-json"), graph=True)
+                    self.assertFalse(net.edges)
+                    notice, = rows
+                    self.assertEqual(notice["task_limit"], {"kind": "statements", "limit": 512})
+
+    def test_unresolved_loop_does_not_return_as_an_opaque_argument_or_vanish_in_a_local(self):
+        sample = next(dynamic_loop_cases())
+        for target, declaration, use, call in (
+            ("top.receive.a", "a", "q <= a;", "choose(p, t, u)"),
+            ("top.receive.v", "r, l, z", "logic v; v = choose(r, l, z); q <= v;", "p, t, u"),
+        ):
+            rtl = sample.rtl.replace("receive(input logic r, l, z)", f"receive(input logic {declaration})")
+            rtl = rtl.replace("q <= choose(r, l, z);", use).replace("receive(p, t, u)", f"receive({call})")
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(target=target, options=options):
+                    rows, net = analyze(BIN, rtl, (*options, "--network-json"), graph=True)
+                    self.assertFalse(net.edges)
+                    self.assertEqual([r["rule"] for r in rows], ["Setup_task"])
+                    self.assertEqual(rows[0]["task_limit"], {"kind": "write_value", "signal": target})
+
     def test_unresolved_task_write_names_the_receiver_and_rhs(self):
-        for sample in loop_cases():
+        for sample in dynamic_loop_cases():
             for options in ((), ("--extended-checks",)):
                 with self.subTest(sample=sample.name, options=options):
                     rows, net = analyze(BIN, sample.rtl, options, graph=True)

@@ -189,7 +189,9 @@ python3 -B "$d/tasks/bindings/references/check_labels.py" --sat
   64 calls in asynchronous and local-clock configurations. The 64
   alert positives and 128 negatives include a permanently unused
   argument. The graph has 128 active and 64 absent pairs. The two
-  additional loop variants add six labels to each view. A missing
+  original loop variants add six labels to each view. The ten counted
+  loop designs add 30 labels, including 10 positive alerts, 20 negative
+  alerts and an equal split of data, control and absent graph pairs. A missing
   positive pair still counts as a miss when `Setup_task` identifies
   the unresolved write. The two-state selector and result contrasts
   add 12 alert positives, 24 negatives and 36 graph labels.

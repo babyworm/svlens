@@ -29,7 +29,7 @@ from routes.storage import check_ram_limits as ram_limits
 from routes.storage import check_ram_reads as ram_reads
 from tasks.bindings.boundaries.check_labels import undriven
 from tasks.bindings.effects.check_labels import order_probes
-from tasks.bindings.flow.check_flow import loop_cases
+from tasks.bindings.flow.check_flow import dynamic_loop_cases
 from tasks.bounded.check_labels import cases as bounded_tasks
 
 
@@ -1334,7 +1334,7 @@ clock -name aclk -domain D -period 10
         expect(self.inspector).not_to_contain_text("Shared write")
 
     def test_unresolved_task_write_shows_the_sampled_expression(self):
-        report = self.open_report("cdc", "top", "--rtl-context", rtl=next(loop_cases()).rtl)
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=next(dynamic_loop_cases()).rtl)
         row, = report["crossings"]
         self.finding("Setup_task", row["id"])
         expect(self.scene.locator("[data-node]")).to_have_count(0)

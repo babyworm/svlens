@@ -101,15 +101,17 @@ function drawNode(n, point, active, focus, compact, selection, repeat) {
   const tint = domainColor(groupKey(n));
   const pin = pinWarning(n);
   const badge = pin?.label || nodeKind(n).toUpperCase();
-  const domain = cdc ? n.domain || 'Clock unknown' : parent(n.name) || 'Top level';
+  const domain = cdc ? [edgeArrow(n.edge),n.domain || 'Clock unknown'].filter(Boolean).join(' ') :
+    parent(n.name) || 'Top level';
+  const timing = cdc && [n.edge,clockLabel(n.domain)].filter(Boolean).join(' ');
   const range = ffRange(n,selection,repeat);
   const signal = leaf(n.name) + (range.startsWith('[') ? range : '');
   const count = selection && rangeWidth(selection,repeat)*(repeat?.count || 1);
   const width = count && count<n.width ? count+' of '+nodeWidth(n) : nodeWidth(n);
   const g = draw(world, 'g', {transform:'translate('+x+' '+y+')','data-node':n.name,
-    'aria-label': n.name + range + ', ' + domain + ', ' + badge});
+    'aria-label': n.name + range + ', ' + (timing || domain) + ', ' + badge});
   activate(g, () => follow(n));
-  draw(g, 'title', {}, [n.name+range, pin?.label, width, cdc && clockLabel(n.domain), fmtSite(n)].filter(Boolean).join(' · '));
+  draw(g, 'title', {}, [n.name+range, pin?.label, width, timing, fmtSite(n)].filter(Boolean).join(' · '));
   if (compact) {
     draw(g,'rect',{class:'nx-shell',y:22,width:W,height:42,rx:6,fill:active?'#1a293b':'#142030',
       stroke:active?tint:'#384a60','stroke-width':focus?2.6:1.3});
@@ -242,7 +244,8 @@ function drawGraph(state) {
     const spread = Math.min(15,56/parallel.get(key))*(nth-(parallel.get(key)-1)/2);
     const dx = to.x-from.x;
     const evidence = clockFinding(e);
-    const cross = clockLabels.get(evidence?.relationship);
+    const opposite = evidence?.relationship==='same_source' && e.a.edge && e.b.edge && e.a.edge!==e.b.edge;
+    const cross = opposite ? 'Opposite edges' : clockLabels.get(evidence?.relationship);
     const detail = cross ? ' · '+evidence.rule+' · '+evidence.relationship : '';
     const tint = active ? (f ? color(f) : '#62dfc4') : cross === 'CDC' ? '#a695e0' : '#6b829e';
     const special = isReview(e) || e.kind === 'dependency' || (approximate(e) && !isSelector(e));

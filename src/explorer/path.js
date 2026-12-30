@@ -287,13 +287,23 @@ function pathTab(state,tab,box) {
       pathButton.click();
     });
     btn.dataset.hopName = step.name;
-    const role = endpoint ? (i ? 'Capture · '+input : 'Launch')+' · '+(endpoint.domain || '?') : operation(step);
+    const role = endpoint ? (i ? 'Capture · '+input : 'Launch')+' · ' : operation(step);
     const caption = add(btn,'small',role);
-    if (endpoint) caption.style.color = domainColor(endpoint.domain);
+    if (endpoint) {
+      caption.style.color = domainColor(endpoint.domain);
+      const arrow = edgeArrow(endpoint.edge);
+      if (arrow) {
+        add(caption,'span',endpoint.edge+' ','nx-polarity');
+        add(caption,'span',arrow+' ','nx-arrow').setAttribute('aria-hidden','true');
+      }
+      caption.append(endpoint.domain || '?');
+    }
     const suffix = endpoint ? ranges[i ? 1 : 0] : '';
     const signal = endpoint ? leaf(step.name)+suffix : step.name.split('.').slice(1).slice(-2).join('.');
     add(btn,'code',shorten(signal || step.name,26));
-    btn.title = [step.name+suffix,role,fmtSite(step)].filter(Boolean).join(' · ');
+    const timing = endpoint ? [endpoint.edge,endpoint.domain || '?'].filter(Boolean).join(' ') : '';
+    btn.title = [step.name+suffix,role+timing,fmtSite(step)].filter(Boolean).join(' · ');
+    if (endpoint?.edge) btn.setAttribute('aria-label',role+timing+' · '+step.name+suffix);
     return btn;
   });
   const pathButton = tab('Path',()=>{

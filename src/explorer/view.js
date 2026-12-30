@@ -346,6 +346,7 @@ function inspect(state) {
           if (controls.length===1) {
             const link = button(info,'Inspect selector · '+leaf(selector.name)+' → '+leaf(b.name),
               ()=>visit({edge:controls[0]}));
+            link.className = 'nx-inspect';
             link.title = selector.name+' → '+b.name;
           } else {
             jump(info,selector,'Trace selector · '+leaf(selector.name));
@@ -353,7 +354,7 @@ function inspect(state) {
         }
       }
       if (compare)
-        button(info,'Compare write and read · '+leaf(transfer.signal),()=>compare.click());
+        button(info,'Compare write and read · '+leaf(transfer.signal),()=>compare.click()).className = 'nx-inspect';
       else if (transfer)
         for (const [label,loc] of [['Blocking write',write],['Same-edge read',read]])
           if (fmtSite(loc)) add(info,'p',label+' · '+fmtSite(loc),'nx-muted');

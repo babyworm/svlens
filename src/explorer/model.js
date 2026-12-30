@@ -170,6 +170,7 @@ const groupKey = n => cdc ? n.domain : parent(n.name);
 const nodeKind = n => cdc ? (n.reported ? 'Endpoint' : 'FF') : n.direction || 'Signal';
 const nodeWidth = n => n.width ? n.width + (n.width === 1 ? ' bit' : ' bits') : '';
 const domainsOf = (f, side) => f[side + '_domain'] || f.clock_phase?.[side + '_domain'] || '';
+const edgeArrow = edge => edge==='posedge' ? '↑' : edge==='negedge' ? '↓' : '';
 function clockLabel(key) {
   const period = clocks.get(key)?.period_ns;
   return key ? key + (period ? ' · ' + period + ' ns' : '') : 'Clock unknown';

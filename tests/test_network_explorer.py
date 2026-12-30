@@ -5,6 +5,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -698,6 +699,9 @@ clock -name aclk -domain D -period 10
                 expect(steps.nth(1)).to_have_attribute("data-hop-name", f"top.{signal}")
                 expect(steps.last).to_contain_text(f"{dest}[{bit}]")
                 self.assertEqual(strip.evaluate("e=>e.scrollWidth-e.clientWidth"), 0)
+                if dest == "mixed":
+                    expect(steps.last.locator(".nx-arrow")).to_be_visible()
+                    expect(steps.last).to_have_accessible_name(re.compile("posedge dst_clk"))
                 steps.nth(1).click()
                 expect(self.inspector.locator(".nx-lines")).to_contain_text(f"wire {signal} = word[{bit}]")
                 wire = self.scene.locator(f'[data-edge][data-to="top.{dest}"]')
@@ -824,6 +828,14 @@ clock -name aclk -domain D -period 10
                 link.click()
                 expect(self.page.locator("#nx-current")).to_have_text("top.sel → top.stage1")
                 expect(self.inspector).to_contain_text("top.sel")
+                source = self.scene.locator('[data-node="top.sel"]')
+                expect(source).to_have_accessible_name(re.compile(case.selector_edge))
+                path = self.page.locator("#nx-path")
+                expect(path.locator('[data-hop-name="top.sel"] small')).to_contain_text(case.selector_edge)
+                expect(path.locator('[data-hop-name="top.stage1"] small')).to_contain_text("posedge")
+                wire = self.scene.locator('[data-from="top.sel"][data-to="top.stage1"]')
+                label = "Opposite edges" if case.domain == "dst_neg" else "CDC"
+                expect(wire.locator("text")).to_have_text(label)
                 self.page.locator("#nx-back").click()
                 expect(self.page.locator("#nx-current")).to_contain_text(data["id"])
                 expect(link).to_be_visible()

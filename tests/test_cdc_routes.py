@@ -63,6 +63,7 @@ from storage import check_port_writes as port_writes
 from storage import check_ram_addresses as ram_addresses
 from storage import check_ram_joins as ram_joins
 from storage import check_ram_limits as ram_limits
+from storage import check_ram_overlaps as ram_overlaps
 from storage import check_ram_reads as ram_reads
 from storage import check_ram_writers as ram_writers
 from storage.check_pressure import cases as storage_pressure
@@ -646,6 +647,73 @@ endmodule
                 ref, = net["edge_bits"]
                 pins = {(4 * i + 3, 0, "data") for k in available for i in range(4 * k, 2048, 8)}
                 self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), pins)
+
+    def test_ram_masks_intersect_all_read_groups_with_the_live_writes(self):
+        direct = ((*case, False, True) for case in ram_overlaps.cases())
+        limits = ((w, r, True, True, exact) for w, r, exact in ram_overlaps.boundaries())
+        for writes, read, descending, via, exact in chain(direct, limits):
+            with self.subTest(writes=writes, read=read, descending=descending):
+                rows, net = self.run_case(ram_overlaps.design(writes, read, descending, via), "--extended-checks")
+                expected = ram_overlaps.labels(writes, read, descending)
+                alerts = [(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"]
+                self.assertEqual(alerts, [("top.mem", "top.q")] if expected else [])
+                self.assertEqual(len(net["edges"]), int(bool(expected)))
+                if not expected:
+                    continue
+                (a, b, flags, *path), = net["edges"]
+                self.assertEqual([net["nodes"][k]["name"] for k in (a, b)], ["top.mem", "top.q"])
+                self.assertFalse(flags & (1 | 8 | 64))
+                steps = ["top.selected_0", "top.q"] if via else ["top.q"]
+                self.assertEqual(self.path_names(net, path[0]), steps)
+                self.assertEqual(self.path_names(net, *path), steps)
+                ref, = net["edge_bits"]
+                item = net["bit_maps"][ref]
+                if item.get("more"):
+                    refs = net["more_paths"]["0"]
+                    for route in [refs] if isinstance(refs, int) else refs:
+                        self.assertEqual(self.path_names(net, route), steps)
+                mapped = list(self.mapping_pins(item))
+                actual = set(mapped)
+                self.assertEqual(len(actual), len(mapped))
+                self.assertEqual(len(expected - actual), 0)
+                if exact:
+                    self.assertEqual(len(actual - expected), 0)
+                else:
+                    # A conservative answer must retain all writes and
+                    # stay inside the read mask, even after a late rollback.
+                    allowed = ram_overlaps.labels(("x" * len(read),), read, descending)
+                    self.assertFalse(actual - allowed)
+
+    def test_repeated_ram_reads_keep_all_capture_paths_at_the_origin_limit(self):
+        for copies in (15, 16):
+            for via in (False, True):
+                with self.subTest(copies=copies, via=via):
+                    rtl = ram_overlaps.design((ram_overlaps.LIMIT_MASK,), ram_overlaps.EVEN, True, via, copies)
+                    rows, net = self.run_case(rtl, "--extended-checks")
+                    self.assertEqual([r["source"] for r in rows if r["rule"] == "Ac_cdc01"], ["top.mem"])
+                    (_, b, flags, *path), = net["edges"]
+                    self.assertFalse(flags & 64)
+                    self.assertFalse(net["nodes"][b].get("trace_issues"))
+                    ref, = net["edge_bits"]
+                    item = net["bit_maps"][ref]
+                    # Input address ports also count against the 4096 slots.
+                    self.assertEqual(item["count"], copies * (256 if copies == 15 else 1))
+                    if copies == 15:
+                        pins = ram_overlaps.labels((ram_overlaps.LIMIT_MASK,), ram_overlaps.EVEN, True)
+                        self.assertEqual(set(self.mapping_pins(item)),
+                                         {(s, i, role) for s, _, role in pins for i in range(copies)})
+                        continue
+                    reports = [item[k] for k in ("primary", "alternate") if k in item]
+                    refs = net["more_paths"]["0"]
+                    for j, lane in enumerate(reports + item["more"]):
+                        self.assertEqual(lane["dest"], [j, j + 1])
+                        self.assertEqual(lane["source"], [3, 262140])
+                        self.assertEqual(lane["source_repeat"], {"stride": 8, "count": 32768, "aligned": True})
+                        if j < len(reports):
+                            steps = self.path_names(net, *(path if j else path[:1]))
+                        else:
+                            steps = self.path_names(net, refs if isinstance(refs, int) else refs[j - len(reports)])
+                        self.assertEqual(steps, [f"top.selected_{j}", "top.q"] if via else ["top.q"])
 
     def test_a_full_word_read_keeps_each_writers_live_columns(self):
         rtl = """module top(input logic a,b, input logic [10:0] wa,wb, input logic [3:0] d, output logic [3:0] q);

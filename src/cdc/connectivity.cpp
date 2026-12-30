@@ -2810,6 +2810,7 @@ struct Feed {
     // Sampling bit routes can preserve every participating FF. A cut
     // through the samples or a dropped source invalidates that guarantee.
     bool missing_sources = false;
+    bool extra_row_groups = false;
     bool mayOmitSources() const {
         return truncated || missing_sources || (incomplete.issues & (TraceGap::feedback | TraceGap::traversal));
     }
@@ -3109,6 +3110,7 @@ std::string_view displayOperation(const slang::ast::Expression& expr, const Proj
 void project(Feed& into, const Feed& from, BitRange input, const Projection& via, bool soleCachedInput,
              LogicPaths* paths, LogicPaths::Id hop, slang::SourceLocation site, bool compact) {
     assert(!into.shared);
+    into.extra_row_groups |= from.extra_row_groups;
     // A constant mask cuts even a cyclic cone. Keep its origins below
     // so the regular graph can discard the blocked reads.
     if (!via.inactive) {
@@ -3943,6 +3945,7 @@ private:
             into.scalar = cached.scalar;
             into.incomplete = cached.incomplete;
             into.missing_sources = cached.mayOmitSources();
+            into.extra_row_groups = cached.extra_row_groups;
             into.logic = cached.logic;
             into.ambiguous_driver = cached.ambiguous_driver;
             into.undriven = cached.undriven;
@@ -4044,7 +4047,9 @@ private:
         // The retry only needs to rebuild the overflowing cone.
         if (isRetry()) {
             const auto base = g_extended->memo.find(key);
-            if (base != g_extended->memo.end() && base->second.done && !base->second.feed.incomplete) {
+            // A retry collapses split RAM reads before they can displace another launch point.
+            if (base != g_extended->memo.end() && base->second.done && !base->second.feed.incomplete &&
+                !base->second.feed.extra_row_groups) {
                 acceptRoutes(into, base->second.feed, stack);
                 return;
             }
@@ -4090,40 +4095,89 @@ private:
         return *frames_;
     }
 
-    // A single selected bit can belong to fewer rows than the read
-    // addresses suggest. Require one compatible write and a single
-    // regular projection. Other cases keep the conservative pin range.
-    static std::optional<Origin> writerColumn(FFNode* ff, BitRange bits, const SignalBits& read, int64_t stride,
-                                              const std::vector<MemoryAccess>& writes) {
-        const uint64_t freeBits = ~read.row_mask;
-        const bool folded = read.word_read && bits.hi == bits.lo + 1 && bits == read.bits &&
-                            std::popcount(freeBits) == read.word_read.power;
+    // Each folded read group covers only one run of free address bits.
+    // Other free bits have already been selected by the current packed row.
+    // Share the existing row budget across all these groups.
+    bool writerColumn(Feed& feed, FFNode* ff, BitRange bits, const SignalBits& read, int64_t stride,
+                      const std::vector<MemoryAccess>& writes) {
+        const bool folded = read.word_read && bits.hi == bits.lo + 1 && bits == read.bits;
         const bool widened = !read.exact && read.column_hi == read.column_lo + 1 && bits == BitRange{0, ff->bitSpan()};
         if ((!folded && !widened) || ff->storage_depth <= kMaxIndexedRows || ff->bitSpan() % ff->storage_depth ||
             ff->bitSpan() / ff->storage_depth != stride)
-            return std::nullopt;
+            return false;
+        const auto range = ff->variable->getType().getFixedRange();
         const int64_t column = folded ? bits.lo % stride : read.column_lo;
-        const MemoryAccess* match = nullptr;
+        uint64_t freeBits = ~read.row_mask, address = read.row_value;
+        int64_t budget = kMaxIndexedRows;
+        if (folded) {
+            const auto run = read.word_read;
+            if (run.shift + run.power > 32)
+                return false;
+            const auto group = ((uint64_t{1} << run.power) - 1) << run.shift;
+            const auto offset = bits.lo / stride;
+            const auto row = uint64_t(range.right + (range.isLittleEndian() ? offset : -offset));
+            if ((group & freeBits) != group || (row & read.row_mask) != read.row_value ||
+                (row & group) != (range.isLittleEndian() ? 0 : group))
+                return false;
+            budget >>= std::popcount(freeBits ^ group);
+            freeBits = group;
+            address = row & ~group;
+        }
+
+        // Only disjoint writes can be emitted independently. Overlapping
+        // masks could invent duplicate paths or false reconvergence.
+        slang::SmallVector<svlens::IndexMask, 2> matches;
         for (const auto& write : writes) {
-            if (((read.row_value ^ write.rows.value) & read.row_mask & write.rows.fixed) || column < write.columns.lo ||
+            if (((address ^ write.rows.value) & ~freeBits & write.rows.fixed) || column < write.columns.lo ||
                 column >= write.columns.hi)
                 continue;
-            if (match)
-                return std::nullopt;
-            match = &write;
+            const svlens::IndexMask rows{~freeBits | write.rows.fixed, address | write.rows.value};
+            if (int64_t(matches.size()) >= budget || std::ranges::any_of(matches, [&](const auto& other) {
+                    return !((rows.value ^ other.value) & rows.fixed & other.fixed);
+                }))
+                return false;
+            matches.push_back(rows);
         }
-        if (!match || (folded && !(freeBits & match->rows.fixed)))
-            return std::nullopt;
-        const svlens::IndexMask rows{~freeBits | match->rows.fixed, read.row_value | match->rows.value};
-        SignalBits pins;
-        pins.bits = {0, ff->bitSpan()};
-        pins.foldAddresses(ff->variable->getType().getFixedRange(), stride, rows);
-        if (!pins.exact || pins.count != 1)
-            return std::nullopt;
-        const auto lo = pins.bits.lo + column;
-        Origin origin{ff, nullptr, {lo, lo + 1}, bits, folded};
-        origin.word_read = pins.word_read;
-        return origin;
+        if (matches.empty()) {
+            auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, bits, bits});
+            origin.inactive = true;
+            origin.word_read = read.word_read;
+            return true;
+        }
+        // Complementary port masks can describe the original route.
+        if (matches.size() == 2 && matches[0].fixed == matches[1].fixed) {
+            const auto bit = matches[0].value ^ matches[1].value;
+            if (std::has_single_bit(bit)) {
+                matches[0].fixed &= ~bit;
+                matches[0].value &= ~bit;
+                matches.pop_back();
+            }
+        }
+        if (folded && matches.size() == 1 && matches[0].fixed == ~freeBits)
+            return false;
+
+        if (isRetry())
+            budget = 1;
+        const auto start = feed.origins.size();
+        for (const auto& rows : matches) {
+            SignalBits pins;
+            pins.bits = {0, ff->bitSpan()};
+            pins.foldAddresses(range, stride, rows);
+            if (!pins.exact || pins.count > budget || feed.origins.size() + pins.count > TraceGap::maxOrigins) {
+                // Never publish part of a write union. The caller keeps
+                // the original conservative projection in this case.
+                feed.origins.resize(start);
+                return false;
+            }
+            budget -= pins.count;
+            for (int64_t i = 0; i < pins.count; ++i) {
+                const auto lo = pins.bits.lo + pins.rowOffset(i) + column;
+                auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, {lo, lo + 1}, bits, folded});
+                origin.word_read = pins.word_read;
+            }
+        }
+        feed.extra_row_groups |= feed.origins.size() - start > 1;
+        return true;
     }
 
     void addFlop(Feed& feed, FFNode* ff, BitRange bits, int64_t base, const SignalBits& read) {
@@ -4148,12 +4202,8 @@ private:
         // write. A narrower projection can also discard just the dead
         // columns while preserving active uses of this FF elsewhere.
         const auto stride = widthOf(ff->variable->getType().getArrayElementType());
-        if (!base && read.row_mask) {
-            if (auto origin = writerColumn(ff, bits, read, stride, found->second)) {
-                feed.origins.push_back(*origin);
-                return;
-            }
-        }
+        if (!base && read.row_mask && writerColumn(feed, ff, bits, read, stride, found->second))
+            return;
         const bool single = bits.lo / stride == (bits.hi - 1) / stride;
         const auto row = bits.lo / stride * stride;
         const BitRange wanted = read.column_hi ? BitRange{read.column_lo, read.column_hi} : BitRange{0, stride};

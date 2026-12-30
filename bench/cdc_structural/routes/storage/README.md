@@ -277,3 +277,30 @@ The regression also checks delayed assignments, multiple drivers
 including one from a child, registered addresses, a selectable bypass,
 unknown bits and signed wires. A single fixed wire can restrict which
 rows are reachable. The ambiguous cases keep both candidate rows.
+
+## Intersections of independent read and write addresses
+
+Run `python3 -B check_ram_overlaps.py` with Yosys and Slang. The 160
+direct-address cases cross ten write patterns with eight read patterns
+and both declaration orders of a 2,048-row RAM. Each address bit is a
+constant or a separate bus pin. Two patterns write complementary halves
+in opposite orders. Yosys checks each address bit, the write clocks,
+enables and data lanes, and the connection from memory column 3 to the
+receiving D pin.
+
+A row contributes one data pin if its address matches the read and at
+least one write. Launch and capture addresses are independent. The
+rightmost declared row starts at offset zero. These labels describe
+structural reachability and make no timing or initial-state claims.
+There are 100 live pairs with 45,056 Q pins and 60 absent pairs.
+The route tests compare the Q pins, destinations, RTL paths and
+`Ac_cdc01` results.
+
+Six additional designs pass the read through a wire. Three disjoint
+writes and a 256-group projection have exact labels. Overlapping writes,
+512 groups, and a 257-group union in either write order allow a
+conservative map. It must retain every reachable pin and stay inside
+the read mask. Four more designs repeat the 256-group read directly
+or through distinct wires. Fifteen reads fit the 4,096-origin budget.
+Sixteen reads plus address inputs exceed it. The retry must retain
+every capture bit and its original path.

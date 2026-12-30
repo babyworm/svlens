@@ -2092,7 +2092,7 @@ const slang::ast::Statement* singleArm(const slang::ast::Statement* arm, TaskExp
 // alternatives must use the old binding, including an implicit else.
 const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const slang::ast::Statement& stmt,
                                          const slang::ast::SubroutineSymbol& sub, TaskExpansion& expansion,
-                                         const slang::ast::Expression* prior = nullptr) {
+                                         const auto& unknownLocal, const slang::ast::Expression* prior = nullptr) {
     using namespace slang::ast;
     const auto* branch = stmt.as_if<ConditionalStatement>();
     const auto* match = stmt.as_if<CaseStatement>();
@@ -2101,12 +2101,26 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
             branch->conditions.front().pattern)
             return nullptr;
     } else if (!match || match->check != UniquePriorityCheck::None ||
-               match->condition != CaseStatementCondition::Normal || match->items.size() != 1 ||
+               match->condition != CaseStatementCondition::Normal || match->items.empty() || match->items.size() > 2 ||
                match->items.front().expressions.size() != 1)
         return nullptr;
+    const bool binary = match && match->items.size() == 2;
+    if (binary) {
+        if (match->defaultCase || match->items.back().expressions.size() != 1 || match->expr.type->getBitWidth() != 1 ||
+            !namedSignal(match->expr))
+            return nullptr;
+        auto label = [](const Expression* expr) {
+            const auto* key = expr ? expr->unwrapImplicitConversions().as_if<IntegerLiteral>() : nullptr;
+            if (!key || key->type->getBitWidth() != 1 || key->getValue().hasUnknown())
+                return -1;
+            return int(key->getValue().countOnes());
+        };
+        if (label(match->items.front().expressions.front()) + label(match->items.back().expressions.front()) != 1)
+            return nullptr;
+    }
     size_t remaining = expansion.remaining;
     const auto* first = singleArm(branch ? &branch->ifTrue : &*match->items.front().stmt, expansion, remaining);
-    const auto* other = branch ? branch->ifFalse : match->defaultCase;
+    const auto* other = branch ? branch->ifFalse : binary ? &*match->items.back().stmt : match->defaultCase;
     const auto* last = singleArm(other, expansion, remaining);
     const auto* yes = first ? blockingWrite(*first) : nullptr;
     const auto* no = last ? blockingWrite(*last) : nullptr;
@@ -2141,15 +2155,24 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         if (!key || !key->type->isIntegral())
             return nullptr;
     }
-    auto* taken =
-        nodes.emplace<BinaryExpression>(BinaryOperator::CaseEquality, nodes.getBitType(), *test, *key, range, range);
-    const ConditionalExpression::Condition guard{taken};
     auto& lhs = const_cast<Expression&>(yes->left());
-    if (no)
+    auto choose = [&](Expression& label, const Expression& a, const Expression& b) {
+        auto* taken = nodes.emplace<BinaryExpression>(BinaryOperator::CaseEquality, nodes.getBitType(), *test, label,
+                                                      range, range);
+        const ConditionalExpression::Condition guard{taken};
+        return nodes.emplace<ConditionalExpression>(
+            *lhs.type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}), range.start(),
+            const_cast<Expression&>(a), const_cast<Expression&>(b), range, false, false);
+    };
+    if (binary) {
+        // Neither binary label matches X/Z. Keep a preceding value, or
+        // the initial X of a fresh automatic four-state variable.
+        auto* initial = unknownLocal(lhs, range);
+        auto* second = const_cast<Expression*>(match->items.back().expressions.front());
+        prior = choose(*second, no->right(), initial ? *initial : lhs);
+    } else if (no)
         prior = &no->right();
-    auto* value = nodes.emplace<ConditionalExpression>(
-        *lhs.type, nodes.copyFrom<ConditionalExpression::Condition>({&guard, 1}), range.start(),
-        const_cast<Expression&>(yes->right()), const_cast<Expression&>(prior ? *prior : lhs), range, false, false);
+    auto* value = choose(*key, yes->right(), prior ? *prior : lhs);
     expansion.remaining = remaining;
     auto* write = nodes.emplace<AssignmentExpression>(std::nullopt, false, *lhs.type, lhs, *value, nullptr, range);
     return nodes.emplace<ExpressionStatement>(*write, range);
@@ -2319,6 +2342,17 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         Local saved;
     };
     std::unordered_map<const ValueSymbol*, std::vector<Part>> parts;
+    auto unknownLocal = [&](const Expression& lhs, slang::SourceRange range) -> Expression* {
+        const auto* name = lhs.as_if<NamedValueExpression>();
+        if (!name || name->symbol.kind != SymbolKind::Variable || !lhs.type->isSimpleBitVector() ||
+            !lhs.type->isFourState() || lhs.type->getBitWidth() > TaskExpansion::maxExpressions)
+            return nullptr;
+        const auto it = locals.find(&name->symbol);
+        if (it == locals.end() || it->second.value || parts.contains(&name->symbol))
+            return nullptr;
+        auto initial = slang::SVInt::createFillX(lhs.type->getBitWidth(), lhs.type->isSigned());
+        return nodes.emplace<IntegerLiteral>(nodes, *lhs.type, initial, false, range);
+    };
     auto reuse = [&](const Local& saved, const Expression& e) -> Expression* {
         if (saved.children > expansion.expressions)
             return expansion.stop("expressions", TaskExpansion::maxExpressions, e.sourceRange.start());
@@ -2551,7 +2585,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 // Reuse the task's four-state if semantics. The synthesized
                 // choice binds each arm without allowing conditional effects.
                 const bool choice = stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case;
-                const auto* update = choice ? localChoice(nodes, stmt, *callee, expansion) : &stmt;
+                const auto* update = choice ? localChoice(nodes, stmt, *callee, expansion, unknownLocal) : &stmt;
                 const auto* write = update ? blockingWrite(*update) : nullptr;
                 if (!write)
                     return false;
@@ -2698,18 +2732,14 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         const auto* first = blockingWrite(a.ifTrue);
         const auto* second = blockingWrite(b.ifTrue);
         const auto* lhs = first ? first->left().as_if<NamedValueExpression>() : nullptr;
-        if (!lhs || !second || namedSignal(second->left()) != &lhs->symbol || &lhs->symbol == g ||
-            lhs->symbol.kind != SymbolKind::Variable || !lhs->type->isSimpleBitVector() || !lhs->type->isFourState() ||
-            lhs->type->getBitWidth() > TaskExpansion::maxExpressions)
+        if (!lhs || !second || namedSignal(second->left()) != &lhs->symbol || &lhs->symbol == g)
             return nullptr;
-        auto it = locals.find(&lhs->symbol);
-        if (it == locals.end() || it->second.value || parts.contains(&lhs->symbol))
+        const auto* unknown = unknownLocal(*lhs, a.sourceRange);
+        if (!unknown)
             return nullptr;
-        auto initial = slang::SVInt::createFillX(lhs->type->getBitWidth(), lhs->type->isSigned());
-        auto* unknown = nodes.emplace<IntegerLiteral>(nodes, *lhs->type, initial, false, a.sourceRange);
-        const auto* firstUpdate = localChoice(nodes, a, *sub, expansion, unknown);
+        const auto* firstUpdate = localChoice(nodes, a, *sub, expansion, unknownLocal, unknown);
         const auto* write = firstUpdate ? blockingWrite(*firstUpdate) : nullptr;
-        return write ? localChoice(nodes, b, *sub, expansion, &write->right()) : nullptr;
+        return write ? localChoice(nodes, b, *sub, expansion, unknownLocal, &write->right()) : nullptr;
     };
 
     // Reuse the normal statement visitors so all consumers see the same
@@ -2770,7 +2800,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
         }
         if (!guarded && (stmt.kind == StatementKind::Conditional || stmt.kind == StatementKind::Case))
-            if (const auto* update = localChoice(nodes, stmt, *sub, expansion))
+            if (const auto* update = localChoice(nodes, stmt, *sub, expansion, unknownLocal))
                 return self(self, *update, false);
         if (const auto* branch = stmt.as_if<ConditionalStatement>()) {
             if (branch->conditions.size() != 1 || branch->conditions[0].pattern)

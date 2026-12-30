@@ -56,9 +56,19 @@ class BoundedTasks(unittest.TestCase):
 
     def test_control_flow_preserves_roles_and_drops_the_unused_argument(self):
         for case in flow():
-            if case.style in ("simple", "block", "named", "outer", "ternary", "default", "temp", "case"):
+            if case.style in ("simple", "block", "named", "outer", "ternary", "default", "temp", "case", "binary"):
                 expected = {("top." + src, "top.q"): role for src, role in case.roles.items() if role != "absent"}
                 self.check_routes(case, expected, case.local)
+
+    def test_binary_case_can_start_with_either_label(self):
+        base = next(c for c in flow() if c.name == "binary_inner_src")
+        for arms in ("1'b0: choose = ~r; 1'b1: choose = r;",
+                     "1'b1: begin choose = r; end 1'b0: begin choose = ~r; end"):
+            rtl = base.rtl.replace("1'b1: choose = r; 1'b0: choose = ~r;", arms)
+            rows, net = analyze(BIN, rtl, ("--network-json",), graph=True)
+            self.assertCountEqual([row["source"] for row in rows], ["top.p", "top.t"])
+            self.assertEqual({key: one[0]["role"] for key, one in observe(net).items()},
+                             {("top.p", "top.q"): "data", ("top.t", "top.q"): "control"})
 
     def test_incomplete_function_update_does_not_invent_a_previous_result(self):
         sample = next(c for c in flow() if c.name == "default_inner_src")

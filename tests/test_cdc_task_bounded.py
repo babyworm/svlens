@@ -155,6 +155,49 @@ class BoundedTasks(unittest.TestCase):
                 else:
                     self.assertIn(("top.p", "top.a"), observe(net))
 
+    def test_an_earlier_blocking_value_reaches_a_read_without_reaching_final_q(self):
+        template = """module top(input logic s, r, d, e, en, output logic q, snapshot);
+    logic a, b;
+    always_ff @(posedge s) begin a <= d; b <= e; end
+    always @(posedge r) begin
+        STMT
+    end
+endmodule"""
+        for first, last, expected, sampled in (
+            ("q = a;", "q = b;", "b", "a"),
+            ("q = a;", "if (en) q = b;", "ab", "a"),
+            ("q = a;", "q = ~q;", "a", "a"),
+            ("q = a;", "q = en ? b : q;", "ab", "a"),
+            ("q = a;", "q <= b;", "b", "a"),
+            ("q <= a;", "q = b;", "a", "q"),
+            ("q <= a;", "if (en) q = b;", "a", "q"),
+            ("if (en) q <= a;", "q = b;", "ab", "q"),
+        ):
+            with self.subTest(first=first, last=last):
+                text = template.replace("STMT", f"{first} snapshot <= q; {last}")
+                rows, net = analyze(BIN, text, ("--network-json",), graph=True)
+                routes = {("top." + src, "top.q") for src in expected}
+                routes.add(("top." + sampled, "top.snapshot"))
+                self.assertEqual(set(observe(net)), routes)
+                self.assertEqual({(r["source"], r["dest"]) for r in rows},
+                                 {pair for pair in routes if pair[0] != "top.q"})
+
+    def test_blocking_exchange_does_not_store_overwritten_inputs(self):
+        for case in coverage.cases():
+            if not case.drivers:
+                continue
+            with self.subTest(name=case.name):
+                rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+                pins = {("top." + src, "top.a"): bit for bit, src in enumerate(case.drivers)}
+                found = {pair: paths for pair, paths in observe(net).items() if pair[1] == "top.a"}
+                self.assertEqual(found.keys(), pins.keys())
+                for pair, bit in pins.items():
+                    route, = found[pair]
+                    self.assertEqual(route["role"], "data")
+                    self.assertEqual(route["lanes"], [{"source": [0, 1], "dest": [bit, bit + 1], "kind": "aligned"}])
+                expected = {"top.t", "top.p"} if case.cause == "guard" else set()
+                self.assertEqual({r["source"] for r in rows if r["dest"] == "top.snapshot"}, expected)
+
     def test_split_writes_keep_observable_or_incompletely_assigned_storage(self):
         sample = coverage.Sample("split_task").rtl
         for change, target in (("a[1] = t;", "a[0] = t;"), ("a[1] = t;", "a[p] = t;"),

@@ -89,14 +89,16 @@ def inventory(path, case):
     top = json.loads(path.read_text())["modules"]["top"]
     pins = {s: wire["bits"][0] for s, wire in top["ports"].items()}
     clocks = {}
+    drivers = {}
     for cell in top["cells"].values():
         wires = cell["connections"]
         if "Q" not in wires:
             continue
         if "dff" not in cell["type"].lower() or int(cell["parameters"].get("CLK_POLARITY", "1"), 2) != 1:
             raise ValueError(f"{path}: unexpected storage {cell['type']}")
-        for bit in wires["Q"]:
+        for bit, data in zip(wires["Q"], wires["D"], strict=True):
             clocks[bit] = wires.get("CLK", wires.get("C"))
+            drivers[bit] = data
     visible = {pins[s] for s in ("p", "t", "u", "q", "snapshot")}
     if len(visible) != 5:
         raise ValueError(f"{path}: merged outputs")
@@ -104,6 +106,11 @@ def inventory(path, case):
         clock = "src_clk" if signal in ("p", "t", "u") else "dst_clk"
         if clocks.get(pins[signal]) != [pins[clock]]:
             raise ValueError(f"{path}: missing FF or wrong clock on {signal}")
+    if case.drivers and path.stem.endswith(("_opt", "_proc")):
+        word = top["netnames"]["a"]["bits"]
+        if (any(clocks.get(bit) != [pins["dst_clk"]] for bit in word)
+                or [drivers[bit] for bit in word] != [pins[src] for src in case.drivers]):
+            raise ValueError(f"{path}: unexpected final D inputs on a")
     extra = clocks.keys() - visible
     names = []
     for word in case.words:

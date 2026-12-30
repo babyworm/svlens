@@ -45,6 +45,13 @@ class Sample:
         return f"a[{self.high}]" if self.required else None
 
     @property
+    def drivers(self):
+        """D pins of the retained word after opt, from packed offset zero."""
+        if not self.required:
+            return ()
+        return ("u", "p") if self.width == 2 else ("u", "t", "p")
+
+    @property
     def labels(self):
         for word in self.words:
             yield self.name, self.cause, word, self.held_bit if word in self.required else ""

@@ -6,6 +6,17 @@ either a concatenation or an automatic task. Every circuit has five
 visible FFs. The CSV scores 24 additional candidate words. A blank
 held_bit means that no previous value of that word is required.
 
+## Final input pins
+
+For the six circuits that retain a bit, the checker also reads the
+pins on the packed word `a` after `proc` and `opt`. In order from the
+least significant bit, the sources are `u, p` at width two and
+`u, t, p` at width three. Reversing the declaration changes indices,
+while these offsets stay the same. The final exchange copies all of
+`b` into `a`. Earlier writes can still reach `snapshot` through the
+exchange. They do not add D inputs to the stored word. Count these
+14 pins separately from the six bits needed after `synth`.
+
 ## State equations
 
 On every destination edge q captures u. After the exchange the high bit

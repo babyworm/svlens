@@ -2608,6 +2608,30 @@ public:
         for (const auto& write : writes)
             if (const auto* symbol = writtenVariable(*write.target); symbol && !write.assignment->isNonBlocking())
                 writes_[symbol].push_back(&write);
+        if (writes_.empty())
+            return;
+        for (const auto& write : writes) {
+            const auto* symbol = namedSignal(*write.target);
+            if (!symbol || !writes_.contains(symbol) || !symbol->getType().isSimpleBitVector() || write.in_loop ||
+                !write.guards.empty() || !write.path.empty() || !write.jumps.empty() ||
+                write.assignment->timingControl || write.assignment->isCompound() || write.assignment->isLValueArg())
+                continue;
+            // A queued NBA commits after every blocking store, even those
+            // later in source order. Otherwise the last whole write wins.
+            auto& last = whole_[symbol];
+            if (!last || !last->assignment->isNonBlocking())
+                last = &write;
+        }
+    }
+
+    bool overwritten(const AssignInfo& write, const FFNode& dest) const {
+        if (write.assignment->isNonBlocking() || write.assignment->timingControl || write.in_loop ||
+            write.assignment->isLValueArg() || dest.overlaps || !dest.parts.empty())
+            return false;
+        const auto it = whole_.find(dest.variable);
+        if (it == whole_.end() || it->second->statement == write.statement)
+            return false;
+        return it->second->assignment->isNonBlocking() || it->second > &write;
     }
 
     // Whether add() keeps nothing any more.
@@ -2930,6 +2954,7 @@ private:
 
     using Writes = std::unordered_map<const slang::ast::ValueSymbol*, std::vector<const AssignInfo*>>;
     Writes writes_;
+    std::unordered_map<const slang::ast::ValueSymbol*, const AssignInfo*> whole_;
     std::unordered_map<const slang::ast::ValueSymbol*, std::vector<Store>> stores_;
     std::unordered_map<const slang::ast::Statement*, std::vector<Found>> conditions_;
     std::unordered_map<const slang::ast::ValueSymbol*, LocalValue> any_;
@@ -5897,6 +5922,12 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
             traceAssignment(assign, dest, sources, edges, output_map, localValues, known, walk, replaced, columns);
         }
     };
+    struct Superseded {
+        const AssignInfo* write;
+        FFNode* dest;
+        LocalValues inputs;
+    };
+    std::vector<Superseded> hidden;
     for (auto& assign : assignments) {
         if (assign.target)
             assign.lhs_name += writers.suffix(assign.lhs_name, *assign.target, dynamic);
@@ -5904,10 +5935,16 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
                             writtenVariable(*assign.target), &block);
         if (!dest && stored.full())
             continue;
-        const auto localValues = stored.readBy(assign);
+        auto localValues = stored.readBy(assign);
         stored.add(assign, localValues);
         if (!dest)
             continue;
+        // Later reads still see the blocking value through stored.add().
+        // Only its own final D input is superseded.
+        if (!stored.full() && stored.overwritten(assign, *dest)) {
+            hidden.push_back({&assign, dest, std::move(localValues)});
+            continue;
+        }
         LoopPasses passes;
         if (assign.value && assign.assignment && assign.assignment->isNonBlocking() && localValues.empty() &&
             assign.target->type->isIntegral()) {
@@ -5931,6 +5968,10 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         }
         columns.emit(edges, known);
     }
+    // If local forwarding ran out of work, keep the conservative inputs.
+    if (stored.full())
+        for (const auto& prior : hidden)
+            connect(*prior.write, prior.dest, prior.inputs, nullptr);
 }
 
 static void processInstanceEdges(const slang::ast::InstanceSymbol& inst, const std::string& inst_path,

@@ -2548,9 +2548,13 @@ static void writeBitRoute(std::ostream& out, const BitRoute& bits) {
         << "],\"kind\":\"" << kind << '"';
     if (bits.control && bits.positional && bits.src_hi - bits.src_lo > 1)
         out << ",\"aligned\":true";
-    if (bits.word_stride)
-        out << ",\"repeat\":{\"stride\":" << bits.word_stride << ",\"count\":" << bits.words()
-            << ",\"aligned\":" << (bits.word_aligned ? "true" : "false") << '}';
+    auto repeat = [&](std::string_view name, int stride, int count) {
+        if (stride)
+            out << ",\"" << name << "\":{\"stride\":" << stride << ",\"count\":" << count
+                << ",\"aligned\":" << (bits.word_aligned ? "true" : "false") << '}';
+    };
+    repeat("source_repeat", bits.source_stride, bits.sourceWords());
+    repeat("repeat", bits.word_stride, bits.words());
     out << '}';
 }
 

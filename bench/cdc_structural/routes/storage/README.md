@@ -119,3 +119,17 @@ each four-bit word. When only one source bit resets asynchronously,
 only that bit and its copied column should appear in the warning.
 Yosys with Slang warns that the other bit lacks an asynchronous load.
 The independent check confirms the split into two FFs.
+
+The runtime reads in `check_ram_joins.py` exercise a word copy, an XOR
+reduction and a join with one of two selected columns. Both the direct
+read and its wire alias must give the same results at depths 256, 257,
+512 and 65,536. The reduction joins both inputs. A word copy preserves
+the separate columns.
+
+Run `python3 -B check_ram_reads.py` with Yosys and Slang to check
+independent RAM-to-RAM addresses, the read and write pin order of both
+ports of a shared RAM and the source columns of a reset-domain warning.
+Each port can read previous writes from either clock. The test excludes
+any guarantee about concurrent writes to the same address. In the
+reset case, all 257 four-bit registers clear asynchronously and only
+bits 2 and 1 feed the two-bit receiver.

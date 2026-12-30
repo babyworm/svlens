@@ -789,6 +789,18 @@ std::vector<CrossingReport> SyncVerifier::detectBitReconvergence() {
         };
         auto follow = [&](Arrivals& prior, const BitRoute& route, const std::string& sink, std::string_view op,
                           const FFNode* next) {
+            if (route.source_stride) {
+                // Every matching word feeds the same destination columns.
+                // The first live row stands for all rows in this arrival.
+                RowRange::source(route).clip(source.lo, source.hi, [&](RowRange part, int offset) {
+                    auto read = route;
+                    read.src_lo = part.lo - offset;
+                    read.src_hi = read.src_lo + route.sourceColumns();
+                    read.source_stride = 0;
+                    advance(prior, read, sink, op, next, {part.lo, part.hi}, origin);
+                });
+                return;
+            }
             const RowRange range{source.lo, source.hi, source.stride, source.count};
             range.clip(route.src_lo, route.src_hi, [&](RowRange part, int offset) {
                 // A reduction reads the same columns from every matching

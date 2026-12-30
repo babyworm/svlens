@@ -1979,6 +1979,14 @@ TEST_CASE("Repeated RAM routes distinguish copied bits from mask columns", "[cdc
         }
     }
     CHECK_FALSE(aligned.connects(3, 7 + 16 * 65536));
+    auto transfer = aligned;
+    transfer.source_stride = 8;
+    transfer.src_hi += 8 * 1023;
+    CHECK(transfer.sourceWords() == 1024);
+    CHECK(transfer.sourceColumns() == 3);
+    CHECK(transfer.connects(3 + 8 * 1023, 7 + 16 * 24));
+    CHECK_FALSE(transfer.connects(3 + 8 * 1023, 8 + 16 * 24));
+    CHECK_FALSE(transfer.connects(7 + 8 * 1022, 7 + 16 * 24));
     const BitRoute copy{3, 6, 7, 10, false, true};
     CHECK(copy.words() == 1);
     CHECK(copy.columns() == 3);

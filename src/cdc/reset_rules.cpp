@@ -1243,6 +1243,14 @@ void resetSlices(const ResetGraph& graph, const FFNode* ff, int lo, int hi, auto
         visit(lo, hi, false);
 }
 
+std::string describeRows(RowRange range, bool aligned) {
+    auto text = bits(range.lo, range.hi);
+    if (range.count > 1)
+        text += " every " + std::to_string(range.stride) + " bits (" + std::to_string(range.count) +
+                (aligned ? " words, aligned)" : " words)");
+    return text;
+}
+
 void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::vector<CrossingReport>& reports,
                StructuralSummary& summary) {
     for (const auto& edge : edges) {
@@ -1263,19 +1271,23 @@ void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::v
             resetSlices(graph, src, route.src_lo, route.src_hi, [&](int lo, int hi, bool active) {
                 if (!active)
                     return;
-                const auto targets = RowRange::destination(route, lo, hi);
-                resetSlices(graph, dst, targets.lo, targets.end(), [&](int left, int right, bool reset) {
-                    if (reset && protectedPin)
-                        return;
-                    targets.clip(left, right, [&](RowRange hit, int offset) {
-                        const bool aligned = route.positional || route.word_aligned;
-                        const auto source = aligned ? bits(lo + offset, lo + offset + (hit.hi - hit.lo)) : bits(lo, hi);
-                        auto& text = routes[reset && !fixed];
-                        text += " " + source + " -> " + bits(hit.lo, hit.hi);
-                        if (hit.count > 1)
-                            text += " every " + std::to_string(hit.stride) + " bits (" + std::to_string(hit.count) +
-                                    (aligned ? " words, aligned)" : " words)");
-                        text += route.control ? " control" : " data";
+                RowRange::source(route).clip(lo, hi, [&](RowRange read, int column) {
+                    const int first = route.src_lo + column;
+                    const auto targets = RowRange::destination(route, first, first + (read.hi - read.lo));
+                    resetSlices(graph, dst, targets.lo, targets.end(), [&](int left, int right, bool reset) {
+                        if (reset && protectedPin)
+                            return;
+                        targets.clip(left, right, [&](RowRange hit, int offset) {
+                            const bool aligned = route.positional || route.word_aligned;
+                            auto source = read;
+                            if (aligned) {
+                                source.lo += offset;
+                                source.hi = source.lo + (hit.hi - hit.lo);
+                            }
+                            auto& text = routes[reset && !fixed];
+                            text += " " + describeRows(source, aligned) + " -> " + describeRows(hit, aligned);
+                            text += route.control ? " control" : " data";
+                        });
                     });
                 });
             });

@@ -60,6 +60,7 @@ from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
 from storage import check_ram_joins as ram_joins
 from storage import check_ram_limits as ram_limits
+from storage import check_ram_reads as ram_reads
 from storage.check_pressure import cases as storage_pressure
 from storage.fields.field_cases import cases as field_writes
 from storage.orientation.check_orientation import cases as column_reads
@@ -340,6 +341,100 @@ class RouteEvidence(unittest.TestCase):
                             actual.update((source, *p) for p in self.mapping_pins(item))
                     if not reason:
                         expected = set(ram_limits.pins(n, depth))
+                        self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
+
+    def test_deep_ram_independent_read_and_write_addresses(self):
+        rows, net = self.run_case(ram_reads.copy())
+        self.assertEqual([(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"],
+                         [("top.mem", "top.second")])
+        (a, b, flags, *_), = net["edges"]
+        self.assertEqual((net["nodes"][a]["name"], net["nodes"][b]["name"]), ("top.mem", "top.second"))
+        self.assertFalse(flags & 64)
+        item = net["bit_maps"][net["edge_bits"][0]]
+        self.assertEqual(item["count"], 1)
+        self.assertEqual(item["primary"], {
+            "source": [0, 4 * 257], "dest": [0, 4 * 512], "kind": "dependency",
+            "source_repeat": {"stride": 4, "count": 257, "aligned": True},
+            "repeat": {"stride": 4, "count": 512, "aligned": True}})
+        self.assertEqual(sum(1 for i, j, role in self.mapping_pins(item)
+                             if i % 4 == j % 4 and role == "data"), 257 * 512 * 4)
+
+    def test_deep_ram_both_writers_feed_either_read_port(self):
+        rows, net = self.run_case(ram_reads.dual())
+        self.assertCountEqual([(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"],
+                              [("top.mem[wa]", "top.qb"), ("top.mem[wb]", "top.qa")])
+        found = []
+        for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+            found.append((net["nodes"][a]["name"], net["nodes"][b]["name"]))
+            self.assertFalse(flags & 64)
+            self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])),
+                             {(i, i % 4, "data") for i in range(2048)})
+        self.assertCountEqual(found, [(f"top.mem[w{a}]", f"top.q{b}") for a in "ab" for b in "ab"])
+
+    def test_deep_ram_reset_on_read_never_points_outside_the_receiver(self):
+        rows, _ = self.run_case(ram_reads.reset(), "--extended-checks")
+        rdc, = [r for r in rows if r["rule"] == "Rdc_crossing"]
+        self.assertEqual(rdc["rationale"].split(" path with asynchronous resets ")[0],
+                         "Same-clock [2:1] every 4 bits (257 words, aligned) -> [1:0] data")
+
+    def test_deep_ram_dynamic_alias_does_not_change_a_fixed_read_of_the_first_word(self):
+        rtl = ram_limits.design(1, 512, group=8, loop=False).replace(
+            "    assign q", """    logic [7:0] fixed, selected, both;
+    wire [7:0] first = mem[511];
+    wire [7:0] word = mem[idx];
+    always_ff @(posedge src) begin
+        fixed <= first;
+        selected <= word;
+        both <= first ^ word;
+    end
+    assign q""")
+        for text in [rtl, rtl.replace("fixed <= first;", "fixed <= word;").replace("selected <= word;", "selected <= first;")]:
+            _, net = self.run_case(text)
+            actual = {}
+            for (a, b, flags, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+                if net["nodes"][a]["name"] != "top.mem":
+                    continue
+                self.assertFalse(flags & 64)
+                dst = net["nodes"][b]["name"].removeprefix("top.")
+                item = net["bit_maps"][ref]
+                self.assertEqual(item["count"], 2 if dst == "both" else 1)
+                actual[dst] = set(self.mapping_pins(item))
+            fixed = {(i, i, "data") for i in range(8)}
+            dynamic = {(i, i % 8, "data") for i in range(8 * 512)}
+            self.assertEqual(set(actual), {"fixed", "selected", "both"})
+            for name, seen in actual.items():
+                expected = fixed if f"{name} <= first;" in text else dynamic
+                self.assertEqual((len(expected - seen), len(seen - expected)), (0, 0))
+
+    def test_deep_ram_runtime_reads_distinguish_separate_columns_from_reductions(self):
+        for depth in ram_joins.DEPTHS:
+            for kind, alias, rtl in ram_joins.runtime_reads(depth):
+                for args in ((), ("--extended-checks",)):
+                    with self.subTest(depth=depth, kind=kind, alias=alias, args=args):
+                        rows, net = self.run_case(rtl, *args)
+                        selected = [r for r in rows if r["source"] in ("top.s1", "top.s2")]
+                        self.assertCountEqual([r["source"] for r in selected], ["top.s1", "top.s2"])
+                        join = kind in ("same", "reduce")
+                        for r in selected:
+                            self.assertEqual(r["rule"], "Ac_cdc03" if join else "Ac_cdc01")
+                            self.assertNotIn("Incomplete reconvergence", r["rationale"])
+                            if join:
+                                self.assertIn("join=top.y[0]", r["rationale"])
+                        edge, = [(flags, net["bit_maps"][ref]) for (a, b, flags, *_), ref
+                                 in zip(net["edges"], net["edge_bits"], strict=True)
+                                 if net["nodes"][a]["name"] == "top.mem" and net["nodes"][b]["name"] == "top.y"]
+                        flags, item = edge
+                        self.assertFalse(flags & 64)
+                        if depth > 256:
+                            self.assertEqual(item["count"], 1)
+                            lane = item["primary"]
+                            if kind != "reduce":
+                                self.assertEqual(lane.get("source_repeat"),
+                                                 {"count": depth, "stride": 2, "aligned": True})
+                        pairs = {"same": [(0, 0)], "other": [(1, 0)],
+                                 "split": [(0, 0), (1, 1)], "reduce": [(0, 0), (1, 0)]}[kind]
+                        expected = {(row * 2 + x, y, "data") for row in range(depth) for x, y in pairs}
+                        actual = set(self.mapping_pins(item))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
 
     def test_deep_ram_joins_follow_written_columns_through_later_reads(self):
@@ -815,16 +910,19 @@ endmodule""")
         self.assertEqual(len(lanes), item["count"])
         for lane in lanes:
             role = "control" if lane["kind"] == "control" else "data"
-            left = range(*lane["source"])
-            lo, hi = lane["dest"]
-            repeat = lane.get("repeat", {})
-            stride, count = repeat.get("stride", 0), repeat.get("count", 1)
-            for row in range(count):
-                right = range(lo + row * stride, hi - (count - row - 1) * stride)
-                if lane["kind"] == "aligned" or lane.get("aligned") or repeat.get("aligned"):
-                    yield from ((i, j, role) for i, j in zip(left, right, strict=True))
-                else:
-                    yield from ((i, j, role) for i in left for j in right)
+            def spans(interval, repeat):
+                lo, hi = interval
+                stride, count = repeat.get("stride", 0), repeat.get("count", 1)
+                for row in range(count):
+                    yield range(lo + row * stride, hi - (count - row - 1) * stride)
+
+            read, write = lane.get("source_repeat", {}), lane.get("repeat", {})
+            for left in spans(lane["source"], read):
+                for right in spans(lane["dest"], write):
+                    if lane["kind"] == "aligned" or lane.get("aligned") or read.get("aligned") or write.get("aligned"):
+                        yield from ((i, j, role) for i, j in zip(left, right, strict=True))
+                    else:
+                        yield from ((i, j, role) for i in left for j in right)
 
     def check_q_pins(self, net, expected):
         actual = {src: set() for src in expected}

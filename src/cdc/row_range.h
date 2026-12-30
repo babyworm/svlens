@@ -12,6 +12,10 @@ struct RowRange {
 
     int end() const { return hi + (count - 1) * stride; }
 
+    static RowRange source(const BitRoute& route) {
+        return {route.src_lo, route.src_lo + route.sourceColumns(), route.source_stride, route.sourceWords()};
+    }
+
     static RowRange destination(const BitRoute& route, int srcLo, int srcHi) {
         const bool aligned = route.positional || route.word_aligned;
         const int start = route.dst_lo + (aligned ? srcLo - route.src_lo : 0);

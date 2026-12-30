@@ -161,13 +161,17 @@ struct BitRoute {
     // conservative destination envelope for range-only consumers.
     bool word_aligned = false;
     int word_stride = 0;
+    int source_stride = 0;
+    int sourceWords() const { return source_stride ? (src_hi - src_lo - 1) / source_stride + 1 : 1; }
+    int sourceColumns() const { return src_hi - src_lo - (sourceWords() - 1) * source_stride; }
     int words() const { return word_stride ? (dst_hi - dst_lo - 1) / word_stride + 1 : 1; }
     int columns() const { return dst_hi - dst_lo - (words() - 1) * word_stride; }
     bool connects(int src, int dst) const {
         if (src < src_lo || src >= src_hi || dst < dst_lo || dst >= dst_hi)
             return false;
-        const int offset = word_stride ? (dst - dst_lo) % word_stride : dst - dst_lo;
-        return offset < columns() && (!(positional || word_aligned) || src - src_lo == offset);
+        const int input = source_stride ? (src - src_lo) % source_stride : src - src_lo;
+        const int output = word_stride ? (dst - dst_lo) % word_stride : dst - dst_lo;
+        return input < sourceColumns() && output < columns() && (!(positional || word_aligned) || input == output);
     }
     auto operator<=>(const BitRoute&) const = default;
 };

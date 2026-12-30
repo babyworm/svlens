@@ -45,13 +45,17 @@ declared indices when it has sufficient layout information.
 
 ### Repeated memory columns
 
-A range can include `repeat` for a write to a uniform memory. Its
-`dest` encloses all copies and can include gaps. Use the positive
-`stride` and `count` to recover each row. Inside each copy,
-`repeat.aligned` pairs equal offsets when true. Otherwise all source
-bits in the range contribute to all columns in that copy. The
-outer `kind` still distinguishes control and data. An older reader
-that ignores `repeat` can overestimate the set of pins.
+A uniform read can carry `source_repeat` on `source`. A uniform write
+can carry `repeat` on `dest`. The outer interval encloses all copies,
+including gaps. Use the positive `stride` and `count` to recover each
+row. The `aligned` flag inside the descriptor pairs equal offsets in
+the two slices. When false, every source bit in the slice can affect
+every destination bit. The outer `kind` distinguishes control and data.
+
+With both descriptors, alignment agrees on both ends. Consider every
+read row with every write row. These are possible structural paths,
+without a guarantee that a given address combination is reachable.
+Skipping either descriptor can overestimate the set of connected pins.
 
 For example, `source: [0,2]`, `dest: [1,11]` and
 `repeat: {"stride":4,"count":3,"aligned":true}` map source bit 0 to
@@ -59,6 +63,10 @@ offsets 1, 5, 9 and bit 1 to 2, 6, 10. These are structurally possible
 rows. Only the addressed word is written in a transaction. The HTML
 viewer uses `[*]` for the repeated dimension and accepts a concrete
 `[row][bit]` in the capture filter.
+
+In the reverse direction, `source: [1,11]` with the same descriptor
+under `source_repeat` and `dest: [0,2]` maps offsets 1, 5, 9 to receiver
+bit 0. The other three offsets map to bit 1.
 
 Check the trace flag separately before inferring completeness.
 
@@ -73,16 +81,26 @@ def mappings(network, i):
     return rows if len(rows) == item["count"] else None
 
 
-def destinations(lane):
-    lo, hi = lane["dest"]
-    repeat = lane.get("repeat", {})
+def slices(lane, side):
+    lo, hi = lane[side]
+    repeat = lane.get("source_repeat" if side == "source" else "repeat", {})
     count = repeat.get("count", 1)
     stride = repeat.get("stride", 0)
     span = hi - lo - (count - 1) * stride
-    aligned = repeat.get("aligned", lane.get("aligned", lane["kind"] == "aligned"))
     for i in range(count):
         start = lo + i * stride
-        yield (start, start + span), aligned
+        yield range(start, start + span)
+
+
+def pairs(lane):
+    descriptor = lane.get("source_repeat", lane.get("repeat", lane))
+    aligned = descriptor.get("aligned", lane["kind"] == "aligned")
+    for src in slices(lane, "source"):
+        for dst in slices(lane, "dest"):
+            if aligned:
+                yield from zip(src, dst, strict=True)
+            else:
+                yield from ((i, j) for i in src for j in dst)
 ```
 
 [The bus permutation fixture](../../bench/cdc_structural/routes/bit_maps/README.md)

@@ -33,6 +33,20 @@ endmodule
             yield row, join, rtl
 
 
+def runtime_reads(depth):
+    """Keep the row variable while changing which column feeds the final FF."""
+    rtl = next(crossings(depth))[2]
+    for alias in (False, True):
+        data = "word" if alias else "mem[idx]"
+        for kind, expression in (("split", data), ("reduce", f"{{1'b0, ^{data}}}"),
+                                 ("same", f"{{1'b0, {data}[0] ^ b2}}"), ("other", f"{{1'b0, {data}[1] ^ b2}}")):
+            update = "{b2, a2}" if kind in ("split", "reduce") else "{1'b0, a2}"
+            body = rtl.replace("mem[idx] <= {b2, a2};", f"mem[idx] <= {update};")
+            wire = "wire [1:0] word = mem[idx];\n    " if alias else ""
+            statement = wire + f"always_ff @(posedge b) y <= {expression};"
+            yield kind, alias, body.replace("assign y = mem[0];", statement)
+
+
 def mixed(depth):
     """A static write can exercise only its own word, regardless of branch order."""
     rtl = next(crossings(depth))[2].replace("a, b, d, e,", "a, b, d, e, sel,")
@@ -107,6 +121,27 @@ def check_join(rtl, depth, row):
     return data[rd["DATA"].index(pin)] == a
 
 
+def check_runtime(rtl, depth):
+    wires, cells, wr, rd = single_writer(rtl, depth)
+    assert rd["ADDR"] == wires["idx"] and wr["CLK"] == wires["b"]
+    y, = [p for c in cells if c["type"] == "$dff"
+          for p in [c["connections"]] if p["Q"] == wires["y"]]
+    assert y["CLK"] == wires["b"]
+    a, b = wires["a2"][0], wires["b2"][0]
+    if y["D"] == rd["DATA"]:
+        assert wr["DATA"] == [a, b]
+        return "split"
+    gate, = [c for c in cells if c["type"] in ("$xor", "$reduce_xor")]
+    pins = gate["connections"]
+    assert y["D"] == pins["Y"] + ["0"]
+    if gate["type"] == "$reduce_xor":
+        assert pins["A"] == rd["DATA"] and wr["DATA"] == [a, b]
+        return "reduce"
+    assert wr["DATA"] == [a, "0"] and pins["B"] == [b]
+    column = rd["DATA"].index(pins["A"][0])
+    return "same" if wr["DATA"][column] == a else "other"
+
+
 def check_mixed(rtl, depth, fixed_first):
     wires, cells, writes, _ = pins(rtl, depth, two_writers=True)
     assert len(writes) == 2
@@ -154,11 +189,13 @@ if __name__ == "__main__":
     for depth in DEPTHS:
         for row, join, rtl in crossings(depth):
             assert check_join(rtl, depth, row) == join
+        for kind, _, rtl in runtime_reads(depth):
+            assert check_runtime(rtl, depth) == kind
         for fixed, join, rtl in mixed(depth):
             assert check_mixed(rtl, depth, fixed) == join
         for width in (1, 2):
             assert check_reset(reset(depth, width), depth) == [(i, i + 1) for i in range(width)]
-        print(depth, "6 joins, 6 disjoint pairs, 2 reset routes")
+        print(depth, "10 joins, 10 disjoint pairs, 2 reset routes")
     for bit in (0, 1):
         assert check_reset(reset(257, 2, bit), 257, bit) == [(bit, bit + 1)]
     print("257 rows, 2 partially reset sources")

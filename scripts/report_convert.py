@@ -235,10 +235,37 @@ def _unproven_hold(hold: dict) -> str:
             clock, event = replay.get("driver_clock"), replay.get("driver_event")
             origin = f" from {driver}" if driver else ""
             parent = f" on {event} {clock}" if driver and clock and event else ""
-            return (f"Data-hold is unproven. Check the generated clock{origin}{parent}. "
-                    "Verify the reset and gate enables before replaying the candidate.")
+            subject = f"Data-hold is unproven. Check the generated clock{origin}{parent}. "
+            blocker = replay.get("blocker")
+            if blocker == "related_parent":
+                return subject + ("The parent cannot advance independently of the opposite clock. "
+                                  "Check SGDC domains and phase before replaying.")
+            if blocker in ("parent_depth", "stationary_driver"):
+                step, count = replay.get("failed_step"), replay.get("parent_edges")
+                if step is not None and count is not None:
+                    subject += f"Replay stopped at candidate step {step} after {count} parent edges. "
+                if blocker == "parent_depth":
+                    return subject + "Increase --data-hold-depth to allow more parent edges."
+                return subject + "The divider stopped changing. Check its reset, enable and next state."
+            return subject + "Verify the reset and gate enables before replaying the candidate."
     return ("Data-hold is unproven. Inspect search limits and startup conditions. "
             "Reproduce a reachable failure before proposing a functional fix.")
+
+
+def _divider_advice(divider: dict) -> str:
+    required = ("parent_clock", "parent_event", "generated_clock", "generated_event", "reset", "reset_active")
+    if any(divider.get(key) is None for key in required):
+        return ""
+    ticks = divider.get("ticks")
+    if not isinstance(ticks, list) or not ticks or not all(
+            isinstance(t, dict) and type(t.get("parent_edges")) is int and t["parent_edges"] > 0 for t in ticks):
+        return ""
+    total = sum(t["parent_edges"] for t in ticks)
+    parent = f"{divider['parent_event']} {divider['parent_clock']}"
+    generated = f"{divider['generated_event']} {divider['generated_clock']}"
+    return (f"Start with {divider['reset']}={divider['reset_active']}, then release reset. "
+            f"Replay {total} parent edge{'s' if total != 1 else ''} ({parent}) to reproduce {generated}. "
+            "The parent may pause between steps. Verify fixed clock timing separately.")
 
 
 def _hold_advice(row: dict) -> str:
@@ -258,6 +285,11 @@ def _hold_advice(row: dict) -> str:
         if status == "violated":
             detail.append("Data-hold is violated under free clocks. Replay the trace and inspect the source "
                           "write enable and destination capture condition.")
+            divider = hold.get("divider_replay")
+            if isinstance(divider, dict):
+                advice = _divider_advice(divider)
+                if advice:
+                    detail.append(advice)
         elif status == "conditional":
             detail.append("Data-hold is conditional. Replay the counterexample with the recorded startup "
                           "and reset sequence. Check whether that initial state is possible.")
@@ -1201,8 +1233,11 @@ def _finding_state(kind: str, row: dict, level: str, rule: str) -> dict:
                 # Candidate depth can change without changing the clock that blocked replay.
                 fields = ("kind", "register", "clock", "event", "edge", "driver_register", "driver_clock",
                           "driver_event", "folded_gates", "related_register", "related_clock", "related_event",
-                          "related_edge")
+                          "related_edge", "blocker")
                 state[name]["clock_replay"] = {key: replay[key] for key in fields if key in replay}
+            divider = check.get("divider_replay")
+            if isinstance(divider, dict):
+                state[name]["divider_replay"] = divider
         if name == "accept_check":
             state[name]["failure_modes"] = {k: _accept_mode_state(check, k) for k in sorted(_ACCEPT_FAILURES)}
         for sub in ("periodic", "liveness"):

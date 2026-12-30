@@ -104,8 +104,18 @@ For an `unproven` row with `evidence.hold_check.clock_replay`, inspect the
 reported effective clock. If a register drives this edge, follow
 `driver_register` to its clock pin, reset and enable. Check their timing
 before interpreting the candidate as a transfer. Comparisons track
-changes to the clock source and its event independently of the
-candidate round count.
+changes to the clock source, event and replay blocker independently
+of the candidate round count. A `parent_depth` stop suggests a higher
+`--data-hold-depth`. For `stationary_driver`, inspect the divider logic.
+For `related_parent`, check the opposite clock's SGDC timing.
+
+For a violation with `evidence.hold_check.divider_replay`, start the
+divider in the reported reset state and then release reset. Replay the
+additional parent events at each listed trace step. The review reports
+the total and the parent polarity. Confirm separately that the physical
+clocks permit the pauses in this free-clock order. Comparisons detect
+changes to the reset, divider and parent event counts. Moving a VCD
+without changing the witness does not change the finding.
 
 On a `proven` row, check `evidence.hold_check.proof_kind`. Only
 `capture_interval` says that svlens proved data-hold over the interval

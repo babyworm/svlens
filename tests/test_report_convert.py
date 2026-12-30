@@ -534,6 +534,59 @@ class AgentReviewTests(unittest.TestCase):
         for key, row in (("before", initial), ("after", after)):
             self.assertEqual(change[key]["hold_check"], row["hold_check"])
 
+    def test_divider_replay_reaches_agent_sarif_and_comparison(self):
+        meta = {"side": "destination", "generated_clock": "top.div", "generated_event": "posedge",
+                "parent_clock": "top.io", "parent_event": "negedge", "reset": "top.rst_n", "reset_active": 0,
+                "folded_gates": 1, "state_bits": 1,
+                "ticks": [{"step": 1, "parent_edges": 1}, {"step": 3, "parent_edges": 2}]}
+        held = {"status": "violated", "divider_replay": meta, "trace": ["first", "change", "capture"]}
+        row = dict(self.row, hold_check=held)
+        self.write([row], [])
+        finding, = self.run_agent("--finding", self.row["id"])["findings"]
+        alert, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+        for text in (finding["review"], alert["message"]["text"]):
+            for fragment in ("under free clocks", "negedge top.io", "posedge top.div", "top.rst_n=0",
+                             "3 parent edges", "may pause", "fixed"):
+                self.assertIn(fragment, text)
+        self.assertEqual(finding["evidence"]["hold_check"], held)
+        self.baseline([row])
+        held["vcd"] = "other/run.vcd"
+        self.write([row], [])
+        self.assertFalse(self.compare()["changes"])
+        for key, value in (("reset_active", 1), ("parent_event", "posedge"),
+                           ("ticks", [{"step": 3, "parent_edges": 1}])):
+            variant = dict(held, divider_replay={**meta, key: value})
+            self.write([dict(row, hold_check=variant)], [])
+            change, = self.compare()["changes"]
+            self.assertEqual(change["after"]["hold_check"]["divider_replay"][key], value)
+
+    def test_divider_replay_disambiguates_a_depth_stop_and_a_clock_constraint(self):
+        replay = {"kind": "internal_clock", "driver_register": "top.div", "driver_clock": "top.io_clk",
+                  "driver_event": "negedge", "candidate_rounds": 4}
+        for blocker, message in (("related_parent", "SGDC"), ("parent_depth", "--data-hold-depth"),
+                                 ("stationary_driver", "stopped changing")):
+            stop: dict = dict(replay, blocker=blocker)
+            if blocker != "related_parent":
+                stop.update(failed_step=4, parent_edges=5)
+            held = {"status": "unproven", "trace": [], "clock_replay": stop}
+            row = dict(self.row, hold_check=held)
+            self.write([row], [])
+            finding, = self.run_agent("--finding", self.row["id"])["findings"]
+            alert, = to_sarif(None, {"crossings": [row]}, self.root)["runs"][0]["results"]
+            for text in (finding["review"], alert["message"]["text"]):
+                self.assertIn(message, text)
+                self.assertIn("top.div", text)
+                if blocker != "related_parent":
+                    self.assertIn("step 4", text)
+                    self.assertIn("5 parent edges", text)
+                if blocker != "parent_depth":
+                    self.assertNotIn("--data-hold-depth", text)
+            self.baseline([row])
+            stop["blocker"] = "other"
+            self.write([row], [])
+            change, = self.compare()["changes"]
+            self.assertEqual(change["before"]["hold_check"]["clock_replay"]["blocker"], blocker)
+
     def test_unreplayed_clock_is_not_a_request_for_more_search_steps(self):
         replay = {"kind": "internal_clock", "clock": "top.gclk", "register": "top.sample",
                   "driver_register": "top.div", "driver_clock": "top.io_clk", "driver_event": "negedge",

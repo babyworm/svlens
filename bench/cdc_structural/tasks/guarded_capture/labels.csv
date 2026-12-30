@@ -1,0 +1,11 @@
+case,selector_clock,selector_width,pass_if,else_value,stages
+task_if,dst_clk,1,1,0,2
+task_case,dst_clk,2,00,0,2
+task_local,dst_clk,1,1,0,2
+inline_if,dst_clk,1,1,0,2
+inline_case,dst_clk,2,00,0,2
+mux,dst_clk,1,1,0,2
+mux_case,dst_clk,2,00,0,2
+remote,ctrl_clk,1,1,0,2
+two_data,dst_clk,1,1,other,2
+single,dst_clk,1,1,0,1

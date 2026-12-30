@@ -147,6 +147,17 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     }
     return rows;
   };
+  window.dividerTiming = d => {
+    if (!d) return;
+    const parent = d.parent_event + ' ' + d.parent_clock;
+    const gates = d.folded_gates ? ' · ' + d.folded_gates + ' folded gate' + (d.folded_gates===1?'':'s') : '';
+    return {
+      driver: d.generated_event + ' ' + d.generated_clock,
+      summary: 'Parent ' + parent + gates + '. Start with ' + d.reset + '=' + d.reset_active +
+        ', then release reset. The parent may pause between steps.',
+      steps: new Map(d.ticks.map(t=>[t.step,t.parent_edges+' × '+parent]))
+    };
+  };
   window.holdLimits = (hold,includePins=true) => {
     const result = [];
     const retry = hold?.focused_retry;
@@ -173,8 +184,14 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
         resource.budget + ' steps.' + progress(resource));
     if (hold?.clock_replay) {
       const stop = hold.clock_replay;
-      result.push('Clock replay blocked after ' + stop.candidate_rounds + ' candidate rounds.' + progress(stop),
-        stop.kind === 'related_clocks' ? 'These edges cannot be scheduled independently.' :
+      result.push('Clock replay blocked after ' + stop.candidate_rounds + ' candidate rounds.' + progress(stop));
+      if (stop.blocker === 'parent_depth' || stop.blocker === 'stationary_driver') {
+        result.push('Stopped at candidate step ' + stop.failed_step + ' after ' + stop.parent_edges + ' parent edges.',
+          stop.blocker === 'parent_depth' ? 'Increase --data-hold-depth to allow more parent edges.' :
+          'The divider stopped changing. Check its enable and reset.');
+      } else if (stop.blocker === 'related_parent') {
+        result.push('The parent cannot advance independently of the opposite clock. Check the SGDC relationship.');
+      } else result.push(stop.kind === 'related_clocks' ? 'These edges cannot be scheduled independently.' :
         'The timing of this internal clock is unknown.');
       if (stop.folded_gates) result.push('Folded clock gates: ' + stop.folded_gates + '.');
       if (includePins) result.push(...window.replayClocks(stop).map(row => row.text + '.'));
@@ -277,6 +294,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
     const hold = crossing.hold_check;
     const fan = hold?.fanout_check;
     const reach = fan?.startup ?? hold?.initial_state_reachability;
+    const divider = !fan && window.dividerTiming(hold?.divider_replay);
     $('detail-hold').textContent = hold
       ? [hold.proof_label ? hold.proof_label + '.' :
            hold.path_exclusion ? 'CDC path excluded.' : 'Data-hold ' + hold.status + '.', hold.reason,
@@ -284,6 +302,7 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
            (hold.vcd_change_step ? 'source change at step ' + hold.vcd_change_step + ', ' : '') +
            'capture at step ' + hold.vcd_capture_step + ' (10 ticks per step).'] : []),
          ...window.holdLimits(hold),
+         ...(divider ? ['Clock driver ' + divider.driver + '.',divider.summary] : []),
          ...(fan ? ['Fanout Sensitivity · For the transition from ' + fan.source + ' through ' + fan.stage +
            ', assume ' + fan.delayed_sampler + '=' + Number(fan.delayed_value ?? fan.old_value) + ' and ' +
            fan.other_sampler + '=' + Number(fan.other_value ?? !fan.old_value) + ' at edge ' + fan.split_edge + '.',
@@ -300,12 +319,13 @@ inline constexpr const char* CDC_HTML_TEMPLATE = R"SVLENSHTML(<!DOCTYPE html>
          ...(periodic.cycle_edges ? [periodic.source_period_ns + ' ns / ' + periodic.dest_period_ns + ' ns.',
            'Original order ' + periodic.original_edges + (periodic.original_order_possible ? ' fits.' : ' is impossible.')] : []),
          ...(periodic.assumptions ?? []), ...(periodic.vcd ? ['VCD ' + periodic.vcd] : []), periodic.edges ?? ''].join(' ') : '';
-    const renderTrace = (id, steps) => $(id).replaceChildren(...(steps ?? []).map(step => {
+    const renderTrace = (id, steps, parent) => $(id).replaceChildren(...(steps ?? []).map((step,index) => {
       const item = document.createElement('li');
-      item.textContent = step;
+      const tick = parent?.get(index + 1);
+      item.textContent = tick ? step + ' · ' + tick : step;
       return item;
     }));
-    renderTrace('detail-hold-trace', fan?.trace ?? hold?.trace);
+    renderTrace('detail-hold-trace', fan?.trace ?? hold?.trace, divider?.steps);
     renderTrace('detail-periodic-trace', periodic?.trace);
     $('detail-rationale').textContent = crossing.rationale || '';
     $('detail-recommendation').textContent = crossing.recommendation || '';

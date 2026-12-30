@@ -163,6 +163,7 @@ body.nx-active > :not(#nx) { display: none !important; }
   margin:0; padding:0 0 0 48px; font-variant-numeric:tabular-nums;
 }
 #nx-details .nx-replay li { padding:1px 8px; }
+#nx-details .nx-parent-tick { color:var(--accent); overflow-wrap:anywhere; }
 #nx-details .nx-replay li[aria-current=step] { background:#1e3545; box-shadow:inset 2px 0 var(--accent); }
 #nx-details .nx-replay li[aria-current=step]::marker { color:var(--accent); }
 #nx-details .nx-wave { font-size:11px; color:var(--muted); }

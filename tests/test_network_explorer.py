@@ -1831,6 +1831,67 @@ clock -name aclk -domain D -period 10
         expect(self.page.locator("#detail-periodic")).to_contain_text("Peak rounds: 5.")
         expect(self.page.locator("#detail-hold")).not_to_contain_text("--data-hold-depth")
 
+    def test_divider_replay_links_the_clock_ff_and_annotates_only_its_ticks(self):
+        path = Path(__file__).resolve().parent / "cdc/hold/clock_driver.sv"
+        report = self.open_report("cdc", "clock_driver", "-D", "RUNNING", "--rtl-context",
+                                  "--data-hold-vcd", "waves", path=path)
+        row, = report["crossings"]
+        self.finding(row["id"], row["id"])
+        tabs = self.inspector.locator("#nx-evidence-tabs")
+        tabs.get_by_role("button", name="Events").click()
+        details = self.page.locator("#nx-details")
+        expect(details.locator(".nx-replay li").first).not_to_contain_text("clock_driver.b")
+        expect(details.locator(".nx-replay li").last).to_contain_text("1 × negedge clock_driver.b")
+        tabs.get_by_role("button", name="Evidence").click()
+        expect(details).to_contain_text("clock_driver.rst_n=0")
+        expect(details).to_contain_text("may pause")
+        expect(details).to_contain_text("2 folded gates")
+        for pane in ("Evidence", "Events"):
+            tabs.get_by_role("button", name=pane).click()
+            driver = details.locator('[data-follow="clock_driver.div_q[3]"]')
+            expect(driver).to_contain_text("posedge clock_driver.div_q[3]")
+            driver.click()
+            expect(self.page.locator("#nx-current")).to_have_text("clock_driver.div_q[3]")
+            self.page.locator("#nx-back").click()
+        self.page.locator("#nx-report").click()
+        expect(self.page.locator("#detail-hold")).to_contain_text("posedge clock_driver.div_q[3]")
+        expect(self.page.locator("#detail-hold")).to_contain_text("clock_driver.rst_n=0")
+        events = self.page.locator("#detail-hold-trace li")
+        expect(events.first).not_to_contain_text("clock_driver.b")
+        expect(events.last).to_contain_text("1 × negedge clock_driver.b")
+
+    def test_divider_replay_distinguishes_repeated_events_and_a_depth_stop(self):
+        path = Path(__file__).resolve().parent / "cdc/hold/divider_steps.sv"
+        mode = self.work / "gate.sgdc"
+        mode.write_text("""current_design divider_steps
+clock -name s -domain DATA -period 10
+clock -name p -domain PARENT -period 10
+reset -name rst_n -value 0 -async
+set_case_analysis -name enable -value 1
+""")
+        for depth in (5, 4):
+            report = self.open_report("cdc", "divider_steps", "--sgdc", mode, "--data-hold-depth", str(depth),
+                                      path=path)
+            row, = [r for r in report["crossings"] if r["dest"] == "divider_steps.stage1"]
+            self.finding(row["id"], row["id"])
+            tabs = self.inspector.locator("#nx-evidence-tabs")
+            details = self.page.locator("#nx-details")
+            if depth == 5:
+                tabs.get_by_role("button", name="Events").click()
+                events = details.locator(".nx-replay li")
+                expect(events).to_have_count(4)
+                self.assertEqual([e.inner_text() for e in events.locator(".nx-parent-tick").all()],
+                                 [f"{n} × posedge divider_steps.p" for n in (1, 2, 2)])
+                details.locator('.nx-window button[data-step="4"]').click()
+                expect(events.last).to_be_focused()
+                expect(events.last).to_be_in_viewport()
+            else:
+                expect(tabs.get_by_role("button", name="Events")).to_have_count(0)
+                tabs.get_by_role("button", name="Evidence").click()
+                expect(details).to_contain_text("candidate step 4")
+                expect(details).to_contain_text("--data-hold-depth")
+                expect(details).not_to_contain_text("timing of this internal clock is unknown")
+
     def test_clock_replay_follows_the_register_generating_the_clock(self):
         path = Path(__file__).resolve().parent / "cdc/hold/clock_driver.sv"
         report = self.open_report("cdc", "clock_driver", "--rtl-context", path=path)

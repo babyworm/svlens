@@ -442,7 +442,11 @@ and diagnostic evidence. Share it with the same care as the RTL.
    matches endpoints without an assigned clock. In Birch, select `VIOLATION-1`.
    The highlighted path runs from `payload` on `src` (10 ns) to `result` on
    `dst` (13 ns). Check **Evidence** for assumptions and **Events** for the
-   recorded data-hold counterexample when available.
+   recorded data-hold counterexample when available. For a replayed divider,
+   each generated step shows its additional parent edges. Select **Inspect FF**
+   in either tab to follow the driver, then use Back to return to the finding.
+   If replay stopped, **Evidence** explains which clock or limit blocked it.
+   A candidate without a verified trace has no **Events** tab.
 2. Click a wire to inspect its endpoints. Click a signal to see **Fan-in**
    and **Fan-out**. Follow `result` back through the control input `synced` to
    `meta`. The inspector shows clock edges, reset details, RTL locations and

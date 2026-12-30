@@ -89,7 +89,7 @@ function pages(container, values, render, first = 40, remember) {
 }
 // One-based indices refer to this replay only. A periodic recheck can
 // reach a different bit or a different capture from the free-clock trace.
-function captureWindow(box, data) {
+function captureWindow(box, data, parent) {
   const w = data.capture_window, steps = data.trace;
   const bar = add(box,'div',null,'nx-window');
   const controls = new Map();
@@ -125,6 +125,8 @@ function captureWindow(box, data) {
     list.replaceChildren();
     for (let n=start;n<=end;n++) {
       const li = add(list,'li',steps[n-1]);
+      const tick = parent?.get(n);
+      if (tick) add(li,'div',tick,'nx-parent-tick');
       if (n===step) {
         li.setAttribute('aria-current','step');
         li.tabIndex = -1;
@@ -330,18 +332,25 @@ function inspect(state) {
         if (f.related_paths?.length) pages(dest,f.related_paths,s=>jump(dest,resolve(s.dest)));
       }
     });
+    const clockLink = (name,text) => {
+      const ff = names.get(name);
+      if (ff && !ff.ambiguous) jump(box,ff,'Inspect FF · '+text);
+      else add(box,'p',text);
+    };
+    const divider = hold?.divider_replay && window.dividerTiming(hold.divider_replay);
     tab('Evidence',()=>{
+      if (divider) {
+        add(box,'strong','Divider replay');
+        clockLink(hold.divider_replay.generated_clock,divider.driver);
+        add(box,'p',divider.summary);
+      }
       const search = (attempt,limits,replay) => {
         if (!cdc || !attempt) return;
         const info = window.holdLimits(attempt,false);
         if (!info.length) return;
         const stop = attempt.clock_replay;
         add(box,'strong',stop ? replay : limits); add(box,'p',info.join(' '));
-        if (stop) for (const {name,text} of window.replayClocks(stop)) {
-          const ff = names.get(name);
-          if (ff && !ff.ambiguous) jump(box,ff,'Inspect FF · '+text);
-          else add(box,'p',text);
-        }
+        if (stop) for (const {name,text} of window.replayClocks(stop)) clockLink(name,text);
       };
       search(hold,'Search limits','Clock replay');
       search(hold?.periodic,'Periodic search limits','Periodic clock replay');
@@ -362,10 +371,18 @@ function inspect(state) {
       if (!data?.trace?.length) return;
       tab(label + ' · ' + data.trace.length,()=>{
         add(box,'p',data.reason || data.failure);
-        if (data.capture_window) return captureWindow(box,data);
+        const parent = data===hold && divider ? divider.steps : null;
+        if (parent) clockLink(hold.divider_replay.generated_clock,divider.driver);
+        if (data.capture_window) return captureWindow(box,data,parent);
         const list = add(box,'ol','','nx-trace');
+        let index = 0;
         pages(list,data.trace,step=>{
-          if (typeof step === 'string') { add(list,'li',step); return; }
+          if (typeof step === 'string') {
+            const li = add(list,'li',step);
+            const tick = parent?.get(++index);
+            if (tick) add(li,'div',tick,'nx-parent-tick');
+            return;
+          }
           const item = add(list,'li');
           const clock = step.edge === 'S' ? check.source_clock : check.dest_clock;
           const edge = ({S:'Source edge',D:'Destination edge'})[step.edge] || step.edge;

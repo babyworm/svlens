@@ -2302,7 +2302,6 @@ bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansio
             if (const auto* decl = item.as_if<VariableDeclStatement>(); decl && i + 1 < list->list.size()) {
                 const auto* loop = list->list[i + 1]->as_if<ForLoopStatement>();
                 if (loop && loop->loopVars.size() == 1 && loop->loopVars.front() == &decl->symbol) {
-                    expansion.unresolvedLoop = true;
                     if (!walkFunctionLoop(*loop, expansion, visit))
                         return false;
                     ++i;
@@ -2331,8 +2330,6 @@ bool walkFunctionBody(const slang::ast::Statement& stmt, TaskExpansion& expansio
         }
         return true;
     }
-    if (stmt.kind == StatementKind::ForLoop)
-        expansion.unresolvedLoop = true;
     return visit(stmt, last);
 }
 
@@ -2704,7 +2701,6 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 locals.emplace(ports[i], copies[i]);
                 frame.push_back(ports[i]);
             }
-            const bool priorLoop = expansion.unresolvedLoop;
             const bool ok = walkFunctionBody(callee->getBody(), expansion, [&](const Statement& stmt, bool last) {
                 if (const auto* ret = stmt.as_if<ReturnStatement>()) {
                     if (!last || !ret->expr)
@@ -2767,9 +2763,14 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 locals.erase(local);
                 references.erase(local);
             }
-            if (!value || !value->type->isEquivalent(*e.type))
+            if (!value || !value->type->isEquivalent(*e.type)) {
+                // An unsupported declaration or guard can stop the walk before
+                // its loop. Never treat that failed call as an opaque argument.
+                callee->getBody().visit(
+                    makeVisitor([&](auto&, const ForLoopStatement&) { expansion.unresolvedLoop = true; },
+                                [](auto&, const Expression&) {}));
                 return nullptr;
-            expansion.unresolvedLoop = priorLoop;
+            }
             return value;
         }
         if (const auto* op = e.as_if<UnaryExpression>(); op && !OpInfo::isLValue(op->op)) {

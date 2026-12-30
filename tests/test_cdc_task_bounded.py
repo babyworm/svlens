@@ -165,8 +165,30 @@ class BoundedTasks(unittest.TestCase):
                     notice, = rows
                     self.assertEqual(notice["task_limit"], {"kind": "statements", "limit": 512})
 
+    def test_loop_counter_type_and_compound_step_determine_the_last_value(self):
+        for body, source in (
+            ("for (logic signed [0:2] k=-2; k<=1; ++k) choose = (k==1) ? r : z;", "p"),
+            ("for (logic [0:2] k=0; k<=4; ++k) choose = k[0] ? r : z;", "p"),
+            ("for (logic [2:0] k=0; k<=4; ++k) choose = k[0] ? r : z;", "u"),
+            ("for (int k=0; k<=5; k+=(k==0) ? 2 : 3) choose = (k==5) ? r : z;", "p"),
+            ("logic v; v = z; for (int i=0; i<0; ++i) v = r; choose = v;", "u"),
+        ):
+            with self.subTest(body=body):
+                self.check_routes(next(loop_cases(body)), {("top." + source, "top.q"): "data"})
+
     def test_unresolved_loop_does_not_return_as_an_opaque_argument_or_vanish_in_a_local(self):
-        sample = next(dynamic_loop_cases())
+        self.check_unresolved_loop(next(dynamic_loop_cases()))
+        for body in (
+            "int n = l ? 1 : 2; for (int i=0; i<n; ++i) choose = i ? r : z;",
+            "for (int i=0, j=0; i<2; i++) choose = i ? r : z;",
+            "if (l) for (int i=0; i<2; ++i) choose = i ? r : z; else choose = z;",
+            "for (integer i=0; i<1 ? 1 : 1'bz; ++i) choose = r;",
+            "for (int k=0; k<2; k += (t ? 2 : 1)) choose = k ? r : z;",
+        ):
+            with self.subTest(body=body):
+                self.check_unresolved_loop(next(loop_cases(body)))
+
+    def check_unresolved_loop(self, sample):
         for target, declaration, use, call in (
             ("top.receive.a", "a", "q <= a;", "choose(p, t, u)"),
             ("top.receive.v", "r, l, z", "logic v; v = choose(r, l, z); q <= v;", "p, t, u"),

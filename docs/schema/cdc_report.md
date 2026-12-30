@@ -929,14 +929,14 @@ has the path of that port: `top.bus.tx.valid`.
     measures elapsed hardware cycles. There is no verified event trace
     or VCD for that attempt. Periodic attempts report this independently
     under `periodic`.
-    An optional `blocker` distinguishes a parent timed against the
-    opposite clock (`related_parent`), an exhausted parent-edge budget
+    An optional `blocker` distinguishes a parent timed against another
+    participating clock (`related_parent`), an exhausted parent-edge budget
     (`parent_depth`) and a divider that reaches a fixed point
     (`stationary_driver`). An internal control that asserts again during
     replay gives `control_reasserted`. These last three include `failed_step`
     in the candidate order and cumulative `parent_edges` tried from reset.
     Increasing `--data-hold-depth` can help with `parent_depth`.
-    Other blockers include additional participating clocks
+    Other blockers include additional internal clocks
     (`additional_clocks`), an internal asynchronous control of the divider
     (`internal_control`) and a primary input affecting its next value
     (`driver_input`). The blocker describes one obstacle. Removing it
@@ -969,7 +969,9 @@ has the path of that port: `top.bus.tx.valid`.
     or reset. For example a toggle starting at zero needs 1, 2 and 2
     rising parent edges for its first three rising events. The logical
     VCD records this per-step count as `parent_edges` and zero on unrelated
-    steps. The parent may pause between events. This replay establishes
+    steps. The parent may pause between events. Auxiliary input clocks
+    may also tick independently when no effective root, sampled state or
+    clock constraint ties their events to the parent. This replay establishes
     event order under that assumption. It makes no claim about fixed
     periods, phases or physical setup and hold times.
     `--data-hold-depth` limits the cumulative number of parent edges

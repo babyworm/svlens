@@ -1651,9 +1651,31 @@ reset -name {pin} -value {active} -async
         self.assertEqual(stalled["clock_replay"]["blocker"], "stationary_driver")
         self.assertNotIn("vcd", stalled)
 
+    def test_divider_release_can_pause_for_independent_auxiliary_edges(self):
+        hold = self.release_case(two=False)
+        self.assertEqual(hold["status"], "violated")
+        self.assertEqual(hold["divider_replay"]["ticks"], [{"step": 3, "parent_edges": 3}])
+        self.assertIn("aux", hold["trace"][0])
+        self.assertIn("ready", hold["trace"][0])
+        self.assertIn("payload", hold["trace"][1])
+        self.assertIn("stage1", hold["trace"][2])
+
+    def test_divider_release_keeps_the_parent_separate_from_every_auxiliary_edge(self):
+        rtl = (HOLD / "clock_controls.sv").read_text()
+        for aux, source, cause in (("PARENT", rtl, "related_parent"),
+                                   ("AUX", rtl.replace("negedge aux", "negedge p"), "related_parent"),
+                                   ("DATA", rtl, "related_clocks")):
+            with self.subTest(aux=aux):
+                hold = self.release_case(rtl=source, two=False, aux=aux)
+                self.assertEqual(hold["status"], "unproven")
+                stop = hold["clock_replay"]
+                self.assertEqual(stop.get("blocker", stop["kind"]), cause)
+                self.assertNotIn("divider_replay", hold)
+                self.assertFalse(hold["trace"])
+                self.assertNotIn("vcd", hold)
+
     def test_clock_replay_traces_the_actual_parent_async_control_and_extra_clocks(self):
-        for defs, blocker in (((), "additional_clocks"), (("-D", "TWO"), "driver_input"),
-                              (("-D", "WIDE"), "additional_clocks")):
+        for defs in ((), ("-D", "TWO"), ("-D", "WIDE")):
             with self.subTest(defs=defs):
                 _, rows = self.crossings("clock_controls", *defs, "--data-hold-direct", "clock_controls.stage1",
                                          "--data-hold-vcd", "waves", rtl=[HOLD / "clock_controls.sv"])
@@ -1662,7 +1684,8 @@ reset -name {pin} -value {active} -async
                 self.assertFalse(hold["trace"])
                 self.assertNotIn("vcd", hold)
                 stop = hold["clock_replay"]
-                self.assertEqual(stop["blocker"], blocker)
+                self.assertEqual(stop["blocker"], "driver_input")
+                self.assertIn("clock_controls.mode", hold["reason"])
                 pins = stop["driver_inputs"]
                 self.assertEqual(len({pin["signal"] for pin in pins}), len(pins))
                 by_name = {pin["signal"]: pin for pin in pins}

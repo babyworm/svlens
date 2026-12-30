@@ -7185,7 +7185,7 @@ private:
             if (!canTrack(bit))
                 return false;
             const auto info = model_.clocking(bit);
-            if (info.edge != from_ && info.edge != to_)
+            if (!contains(clocks_, info.edge))
                 return false;
             // Even an opposite-edge use of the parent or divider state
             // can decide whether a capture occurs. Include enables and
@@ -7249,11 +7249,10 @@ private:
                 if (clk == NoClock || clk == from_ || clk == to_)
                     continue;
                 note(clk, "other_clock", true);
-                if (stop.blocker.empty()) {
+                if (stop.blocker.empty() && !isInput(clk))
                     stop.blocker = "additional_clocks";
-                    const auto signal = isInput(clk) || isRegister(clk) ? clockPath(clk) : clockName(clk);
-                    doubt_ += " Replay also needs " + signal + " edges.";
-                }
+                const auto signal = isInput(clk) || isRegister(clk) ? clockPath(clk) : clockName(clk);
+                doubt_ += " Replay also needs " + signal + " edges.";
             }
             if (!canTrack(output)) {
                 stop.driver_inputs_incomplete = true;
@@ -7285,21 +7284,28 @@ private:
     }
 
     std::optional<Divider> dividerOf(Bit edge, Bit user, HoldCheck::ClockReplay& stop) {
-        if (query_.schedule || open_gate_ || !isRegister(edge) || clocks_.size() != 2 || (edge != from_ && edge != to_))
+        if (query_.schedule || open_gate_ || !isRegister(edge) || (edge != from_ && edge != to_))
             return {};
         const auto output = edge & ~Bit(1);
-        const auto other = edge == from_ ? to_ : from_;
-        if (!isInput(other) || !canTrack(output))
+        if (!canTrack(output))
             return {};
         const auto driver = model_.clocking(output);
         const auto parent = driver.edge;
         if (!isInput(parent) || isFixed(parent & ~Bit(1)) || driver.controls.size() != 1 ||
             running_nodes_.contains(parent >> 1))
             return {};
-        if ((parent >> 1) == (other >> 1) || timedClocks(output, userOf(other))) {
-            stop.blocker = "related_parent";
-            doubt_ += " Parent " + clockPath(parent) + " cannot tick independently of " + clockPath(other) + ".";
-            return {};
+        // Inserting parent ticks must preserve the entire order, including
+        // control flops clocked independently of the source and destination.
+        for (const auto other : clocks_) {
+            if (other == edge)
+                continue;
+            if (other == NoClock || !isInput(other))
+                return {};
+            if ((parent >> 1) == (other >> 1) || timedClocks(output, userOf(other))) {
+                stop.blocker = "related_parent";
+                doubt_ += " Parent " + clockPath(parent) + " cannot tick independently of " + clockPath(other) + ".";
+                return {};
+            }
         }
         if (isClock(parent))
             return {};

@@ -717,6 +717,77 @@ endmodule
                             steps = self.path_names(net, refs if isinstance(refs, int) else refs[j - len(reports)])
                         self.assertEqual(steps, [f"top.selected_{j}", "top.q"] if via else ["top.q"])
 
+    def test_uneven_ram_groups_can_share_one_bounded_read(self):
+        for writes, read, fits in ram_overlaps.uneven():
+            for descending, via in product((False, True), repeat=2):
+                with self.subTest(read=read, descending=descending, via=via):
+                    rtl = ram_overlaps.design(writes, read, descending, via)
+                    alerts, net = self.run_case(rtl, "--extended-checks")
+                    self.assertEqual([r["source"] for r in alerts if r["rule"] == "Ac_cdc01"], ["top.mem"])
+                    (_, _, flags, *path), = net["edges"]
+                    self.assertFalse(flags & (1 | 8 | 64))
+                    steps = ["top.selected_0", "top.q"] if via else ["top.q"]
+                    self.assertEqual(self.path_names(net, path[0]), steps)
+                    ref, = net["edge_bits"]
+                    item = net["bit_maps"][ref]
+                    self.assertLessEqual(item["count"], 256)
+                    raw = list(self.mapping_pins(item))
+                    actual = set(raw)
+                    expected = ram_overlaps.labels(writes, read, descending)
+                    self.assertEqual(len(raw), len(actual))
+                    self.assertEqual(len(expected - actual), 0)
+                    if not fits:
+                        expected = ram_overlaps.labels(("x" * len(read),), read, descending)
+                    self.assertEqual(len(actual ^ expected), 0)
+
+    def test_uneven_ram_groups_retain_prior_ranges_under_origin_pressure(self):
+        writes, read = ram_overlaps.PRESSURE_WRITES, ram_overlaps.PRESSURE_READ
+        exact = ram_overlaps.labels(writes, read, True)
+        # Six groups require 20 lanes each under a 16-lane share.
+        # If all refinements cannot fit, these groups alone stay broad.
+        broad = exact | {(4 * ((group << 10) + row) + 3, 0, "data")
+                         for group in (0, 2, 4, 8, 10, 12) for row in range(512)}
+        for copies, via in product((16, 17), (False, True)):
+            with self.subTest(copies=copies, via=via):
+                rtl = ram_overlaps.design(writes, read, True, via, copies)
+                rows, net = self.run_case(rtl, "--extended-checks")
+                self.assertEqual([r["source"] for r in rows if r["rule"] == "Ac_cdc01"], ["top.mem"])
+                (_, b, flags, *_), = net["edges"]
+                self.assertFalse(flags & 64)
+                self.assertFalse(net["nodes"][b].get("trace_issues"))
+                ref, = net["edge_bits"]
+                item = net["bit_maps"][ref]
+                self.assertEqual(item["count"], copies * (232 if copies == 16 else 118))
+                wanted = exact if copies == 16 else broad
+                actual = list(self.mapping_pins(item))
+                self.assertEqual(len(actual), len(wanted) * copies)
+                self.assertEqual(set(actual), {(s, i, role) for s, _, role in wanted for i in range(copies)})
+
+    def test_uneven_ram_groups_keep_data_control_and_blocked_paths(self):
+        writes, read = ram_overlaps.PRESSURE_WRITES, ram_overlaps.PRESSURE_READ
+        rtl = ram_overlaps.design(writes, read, True, True)
+        rtl = rtl.replace("output logic q);", "output logic q,ctrl,gate,off, output logic [3:0] copies);")
+        rtl = rtl.replace("endmodule", """always @(posedge b) begin
+        ctrl <= selected_0 ? d[0][1] : d[0][0];
+        if (selected_0) gate <= d[0][1];
+        off <= selected_0 & 1'b0;
+        copies <= {4{selected_0}};
+    end
+endmodule""")
+        rows, net = self.run_case(rtl, "--extended-checks")
+        roles = {"q": "data", "ctrl": "control", "gate": "control", "copies": "data"}
+        pins = ram_overlaps.labels(writes, read, True)
+        self.assertCountEqual([r["dest"] for r in rows if r["rule"] == "Ac_cdc01"], ["top." + k for k in roles])
+        self.assertEqual(len(net["edges"]), len(roles))
+        for (_, b, flags, path, *_), ref in zip(net["edges"], net["edge_bits"], strict=True):
+            dest = net["nodes"][b]["name"]
+            signal = dest.removeprefix("top.")
+            self.assertFalse(flags & 64)
+            self.assertEqual(self.path_names(net, path), ["top.selected_0", dest])
+            width = 4 if signal == "copies" else 1
+            expected = {(s, i, roles[signal]) for s, _, _ in pins for i in range(width)}
+            self.assertEqual(set(self.mapping_pins(net["bit_maps"][ref])), expected)
+
     def test_a_full_word_read_keeps_each_writers_live_columns(self):
         rtl = """module top(input logic a,b, input logic [10:0] wa,wb, input logic [3:0] d, output logic [3:0] q);
     logic [3:0] mem [2047:0];

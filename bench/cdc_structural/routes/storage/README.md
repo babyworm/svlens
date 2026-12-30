@@ -318,3 +318,21 @@ Eight designs repeat a 256-group read from one or two writers, directly
 or through distinct wires. Fifteen reads fit the 4,096-origin budget.
 Sixteen reads plus address inputs exceed it. The retry must retain
 every capture bit and its original path.
+
+## Sharing the budget across uneven read groups
+
+The six `uneven()` cases use addresses where some groups require more
+than an equal share of the 256 available lanes. The first five need
+160, 188, 234, 240 and 224 slots when counted across the whole read.
+An inactive group still costs one slot. The last would take 320 slots.
+It keeps the original read map, including all 1,856 reachable Q pins
+and 192 conservative pins. Testing both declaration orders, directly
+and through wires, gives 24 designs with 40,960 reachable Q pins.
+
+Four more designs repeat the 234-slot read. Two groups are inactive,
+leaving 232 data lanes. Sixteen copies and their address inputs fit
+within 4,096 origins. Seventeen do not. All 17 outputs must retain the
+previous 118-lane map in that case. Only the six groups that exceeded
+their equal shares remain broad. The route tests also reuse one read
+as a data input, a mux control, an enable and a repeated bit. Masking
+that read with zero must remove the blocked edge.

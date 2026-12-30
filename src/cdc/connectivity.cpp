@@ -1971,6 +1971,7 @@ struct Origin {
     bool logic : 1 = false, guard : 1 = false; // as in Projection
     enum class Loss : uint8_t { None, SameSource, Mixed };
     Loss loss : 2 = Loss::None;
+    bool refine : 1 = false;
     WordRead word_read;
     std::string_view operation;
     LogicPaths::Id path = 0;
@@ -2910,6 +2911,8 @@ bool originBefore(const Origin& a, const Origin& b) {
 void mergeOrigin(Origin& prior, const Origin& origin, LogicPaths* evidence) {
     prior.repeated = true;
     prior.loss = std::max(prior.loss, origin.loss);
+    // Never grant a pooled budget to a coalesced path that did not qualify.
+    prior.refine &= origin.refine;
     prior.logic |= origin.logic;
     if (prior.path == LogicPaths::missing) {
         prior.path = origin.path;
@@ -3022,6 +3025,7 @@ void coalesce(Feed& feed, LogicPaths* evidence, bool pack) {
                           : paths[count - 1].path == origin.path)) {
                 paths[count - 1].output.hi = origin.output.hi;
                 paths[count - 1].loss = std::max(paths[count - 1].loss, origin.loss);
+                paths[count - 1].refine &= origin.refine;
             } else {
                 paths[count++] = origin;
             }
@@ -3304,6 +3308,9 @@ struct ExtendedWalk {
     std::unordered_map<const slang::ast::ValueSymbol*, Boundary> ports;
     std::unordered_map<const slang::ast::ValueSymbol*, int> storage_depths;
     std::unordered_map<const FFNode*, std::vector<MemoryAccess>> writes;
+    std::map<std::tuple<const FFNode*, int64_t, WordRead, uint32_t, uint32_t>, bool> read_fits;
+    using RefinedRows = std::vector<std::pair<int, WordRead>>;
+    std::map<std::tuple<const FFNode*, int64_t, WordRead>, RefinedRows> refined_rows;
 };
 
 thread_local ExtendedWalk* g_extended = nullptr;
@@ -4135,6 +4142,78 @@ private:
         return true;
     }
 
+    enum class RowResult { Original, Projected, Overflow };
+
+    RowResult writerGroup(Feed& feed, FFNode* ff, BitRange bits, const SignalBits& read, int64_t stride,
+                          const std::vector<MemoryAccess>& writes, bool folded, int64_t column, uint64_t freeBits,
+                          uint64_t address, int64_t budget) {
+        const auto range = ff->variable->getType().getFixedRange();
+        RowMasks matches;
+        bool shared = false;
+        for (const auto& write : writes) {
+            if (((address ^ write.rows.value) & ~freeBits & write.rows.fixed) || column < write.columns.lo ||
+                column >= write.columns.hi)
+                continue;
+            const svlens::IndexMask rows{~freeBits | write.rows.fixed, address | write.rows.value};
+            if (int64_t(matches.size()) >= budget)
+                return RowResult::Overflow;
+            shared = shared || std::ranges::any_of(matches, [&](auto other) { return overlap(rows, other); });
+            matches.push_back(rows);
+        }
+        if (shared) {
+            if (!disjointRows(matches, size_t(budget)))
+                return RowResult::Overflow;
+            // A disjoint cover of the entire read needs no extra paths.
+            if (folded) {
+                uint64_t total = 0;
+                for (auto rows : matches)
+                    total += uint64_t{1} << std::popcount(~rows.fixed);
+                if (total == (uint64_t{1} << std::popcount(freeBits)))
+                    return RowResult::Original;
+            }
+        }
+        if (matches.empty()) {
+            auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, bits, bits});
+            origin.inactive = true;
+            origin.word_read = read.word_read;
+            return RowResult::Projected;
+        }
+        // Complementary port masks can describe the original route.
+        if (matches.size() == 2 && matches[0].fixed == matches[1].fixed) {
+            const auto bit = matches[0].value ^ matches[1].value;
+            if (std::has_single_bit(bit)) {
+                matches[0].fixed &= ~bit;
+                matches[0].value &= ~bit;
+                matches.pop_back();
+            }
+        }
+        if (folded && matches.size() == 1 && matches[0].fixed == ~freeBits)
+            return RowResult::Original;
+
+        if (isRetry())
+            budget = 1;
+        const auto start = feed.origins.size();
+        for (const auto& rows : matches) {
+            SignalBits pins;
+            pins.bits = {0, ff->bitSpan()};
+            pins.foldAddresses(range, stride, rows);
+            if (!pins.exact || pins.count > budget || feed.origins.size() + pins.count > TraceGap::maxOrigins) {
+                // Never publish part of a write union. The caller keeps
+                // the original conservative projection in this case.
+                feed.origins.resize(start);
+                return RowResult::Overflow;
+            }
+            budget -= pins.count;
+            for (int64_t i = 0; i < pins.count; ++i) {
+                const auto lo = pins.bits.lo + pins.rowOffset(i) + column;
+                auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, {lo, lo + 1}, bits, folded});
+                origin.word_read = pins.word_read;
+            }
+        }
+        feed.extra_row_groups |= feed.origins.size() - start > 1;
+        return RowResult::Projected;
+    }
+
     // Each folded read group covers only one run of free address bits.
     // Other free bits have already been selected by the current packed row.
     // Share the existing row budget across all these groups.
@@ -4164,69 +4243,48 @@ private:
             address = row & ~group;
         }
 
-        RowMasks matches;
-        bool shared = false;
-        for (const auto& write : writes) {
-            if (((address ^ write.rows.value) & ~freeBits & write.rows.fixed) || column < write.columns.lo ||
-                column >= write.columns.hi)
-                continue;
-            const svlens::IndexMask rows{~freeBits | write.rows.fixed, address | write.rows.value};
-            if (int64_t(matches.size()) >= budget)
-                return false;
-            shared = shared || std::ranges::any_of(matches, [&](auto other) { return overlap(rows, other); });
-            matches.push_back(rows);
-        }
-        if (shared) {
-            if (!disjointRows(matches, size_t(budget)))
-                return false;
-            // A disjoint cover of the entire read needs no extra paths.
-            if (folded) {
-                uint64_t total = 0;
-                for (auto rows : matches)
-                    total += uint64_t{1} << std::popcount(~rows.fixed);
-                if (total == (uint64_t{1} << std::popcount(freeBits)))
+        const auto result =
+            writerGroup(feed, ff, bits, read, stride, writes, folded, column, freeBits, address, budget);
+        if (result != RowResult::Overflow || !folded || isRetry() || budget <= 0 || budget == kMaxIndexedRows)
+            return result == RowResult::Projected;
+
+        // Only an overflowing share pays for checking the entire read.
+        // The same column can use different address masks in other reads.
+        auto [it, fresh] = g_extended->read_fits.try_emplace(
+            std::tuple{ff, column, read.word_read, read.row_mask, read.row_value}, false);
+        Feed scratch;
+        auto project = [&](uint64_t base) {
+            scratch.origins.clear();
+            return writerGroup(scratch, ff, bits, read, stride, writes, true, column, freeBits, base, kMaxIndexedRows);
+        };
+        if (fresh) {
+            const uint64_t outer = uint64_t(~read.row_mask) & ~freeBits;
+            size_t total = 0;
+            for (auto choice = outer;; choice = (choice - 1) & outer) {
+                if (project(read.row_value | choice) == RowResult::Overflow)
                     return false;
+                // Inactive and unchanged groups still need one slot.
+                total += std::max<size_t>(1, scratch.origins.size());
+                if (total > kMaxIndexedRows)
+                    return false;
+                if (!choice)
+                    break;
             }
+            it->second = true;
         }
-        if (matches.empty()) {
-            auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, bits, bits});
-            origin.inactive = true;
-            origin.word_read = read.word_read;
-            return true;
-        }
-        // Complementary port masks can describe the original route.
-        if (matches.size() == 2 && matches[0].fixed == matches[1].fixed) {
-            const auto bit = matches[0].value ^ matches[1].value;
-            if (std::has_single_bit(bit)) {
-                matches[0].fixed &= ~bit;
-                matches[0].value &= ~bit;
-                matches.pop_back();
-            }
-        }
-        if (folded && matches.size() == 1 && matches[0].fixed == ~freeBits)
+        if (!it->second || project(address) != RowResult::Projected || scratch.origins.empty() ||
+            scratch.origins.front().inactive)
             return false;
 
-        if (isRetry())
-            budget = 1;
-        const auto start = feed.origins.size();
-        for (const auto& rows : matches) {
-            SignalBits pins;
-            pins.bits = {0, ff->bitSpan()};
-            pins.foldAddresses(range, stride, rows);
-            if (!pins.exact || pins.count > budget || feed.origins.size() + pins.count > TraceGap::maxOrigins) {
-                // Never publish part of a write union. The caller keeps
-                // the original conservative projection in this case.
-                feed.origins.resize(start);
-                return false;
-            }
-            budget -= pins.count;
-            for (int64_t i = 0; i < pins.count; ++i) {
-                const auto lo = pins.bits.lo + pins.rowOffset(i) + column;
-                auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, {lo, lo + 1}, bits, folded});
-                origin.word_read = pins.word_read;
-            }
-        }
-        feed.extra_row_groups |= feed.origins.size() - start > 1;
+        // Keep the established origin through tracing. Applying larger
+        // groups now could push another input past the origin limit.
+        auto& lanes = g_extended->refined_rows[{ff, bits.lo, read.word_read}];
+        if (lanes.empty())
+            for (const auto& pin : scratch.origins)
+                lanes.emplace_back(int(pin.source.lo), pin.word_read);
+        auto& origin = feed.origins.emplace_back(Origin{ff, nullptr, bits, bits});
+        origin.word_read = read.word_read;
+        origin.refine = true;
         return true;
     }
 
@@ -4844,6 +4902,46 @@ void routeOutputCopies(const slang::ast::Expression& expr, BitRange want, BitRan
     flush();
 }
 
+// Commit refinements together after the original routes have survived
+// tracing. An overfull aggregate keeps every previous source and path.
+void refineRows(Feed& feed) {
+    const auto& refined = g_extended->refined_rows;
+    if (refined.empty() || feed.incomplete)
+        return;
+    auto& origins = feed.origins;
+    size_t total = origins.size();
+    auto rows = [&](const Origin& o) { return refined.find({o.ff, o.source.lo, o.word_read}); };
+    bool any = false;
+    for (const auto& origin : origins) {
+        if (!origin.refine || origin.inactive)
+            continue;
+        const auto it = rows(origin);
+        if (it == refined.end())
+            return;
+        any = true;
+        total += it->second.size() - 1;
+        if (total > TraceGap::maxOrigins)
+            return;
+    }
+    if (!any)
+        return;
+    const auto count = origins.size();
+    origins.reserve(total);
+    origins.resize(total);
+    for (size_t i = count; i; --i) {
+        auto origin = origins[i - 1];
+        if (origin.refine && !origin.inactive) {
+            for (auto [lo, word] : std::views::reverse(rows(origin)->second)) {
+                origin.source = {lo, lo + 1};
+                origin.word_read = word;
+                origins[--total] = origin;
+            }
+        } else
+            origins[--total] = origin;
+    }
+    assert(total == 0);
+}
+
 bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordered_map<FFNode*, size_t>& incoming,
                      std::vector<FFEdge>& edges, const std::unordered_map<std::string, FFNode*>& outputs,
                      const LocalValues& locals, KnownRoutes& known, HierarchyWalk& walk,
@@ -5052,6 +5150,8 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         feed.compacted = 0;
     }
     coalesce(feed, g_extended->paths, false);
+    if (!walk.isRetry())
+        refineRows(feed);
     auto eachWrite = [&](BitRange bits, bool aligned, auto&& live) {
         auto emit = [&](BitRange row) {
             if (replaced.empty()) {

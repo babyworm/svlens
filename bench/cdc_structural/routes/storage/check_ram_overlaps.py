@@ -48,6 +48,38 @@ def overlaps():
         yield from product((writes, writes[::-1]), (read,), (False, True))
 
 
+PRESSURE_WRITES = (
+    "xxx0x0xxx0xxxx",
+    "x01xxxx0xx01xx",
+    "xxxx1xxxxxxx0x",
+    "xx0xxxx11xx0xx",
+)
+PRESSURE_READ = "xxxx0xxxxxxxxx"
+
+
+def uneven():
+    # Most groups fit one equal share. Other groups can use the slack.
+    # The last mask needs more than 256 lanes over the whole read.
+    yield (
+        ("1xxxxxx0xxxx0x", "1x10xxxxxx1x1x", "xxxxxxxxxx11xx", "xx1x0xxxxxx1xx"),
+        "xxx1xxxxx0xxxx",
+        True,
+    )
+    yield (
+        ("x0xxxxxx0xxx10", "xxx1xx0x0x0x0x", "xxxxx1xxxx0xxx", "xxxxx1xx0xxx00"),
+        "xx1x1xxxx0xxxx",
+        True,
+    )
+    yield PRESSURE_WRITES, PRESSURE_READ, True
+    yield ("xxxxx1xxxxxx1x", "xxx1xxxx1xx0xx", "x0xxx1xxx001xx"), "xxxx1xxxxxxxxx", True
+    yield ("xxx1xxxxx0xxxx", "xx1x1x111xxxxx", "xx0x0x10xxxxxx"), "xxxxxxx01xxxxx", True
+    yield (
+        ("xxxxxx0xxxxxx", "xxxxxxxx1xxxx", "xxxxx111xxxxx", "xxx0xxxx0xxxx"),
+        "xxxx0xxxx1xxx",
+        False,
+    )
+
+
 def boundaries():
     # Disjoint writes, overlapping writes, and 256 vs 512 repeat groups.
     yield ("xxxxxxxx000", "xxxxxxxx011", "xxxxxxxx101"), "1xxxxxxxxxx", True
@@ -158,6 +190,15 @@ if __name__ == "__main__":
         sum(overlap_counts),
         "Q pins",
     )
+    for writes, read, exact in uneven():
+        for descending, via in product((False, True), repeat=2):
+            count = check(writes, read, descending, via)
+            print(
+                read, descending, via, "fits" if exact else "overflows", count, "Q pins"
+            )
+    for copies, via in product((16, 17), (False, True)):
+        count = check(PRESSURE_WRITES, PRESSURE_READ, True, via, copies)
+        print(copies, "uneven reads", via, count, "pin pairs")
     for writes, read, exact in boundaries():
         print(
             writes,

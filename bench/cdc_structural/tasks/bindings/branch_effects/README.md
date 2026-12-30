@@ -338,3 +338,11 @@ launch states per frontend. These include 64 out-of-range attempts in
 the signed-address case with `saved[5:2]`. Before optimization, a decoder
 can still reach a bit whose address cannot be represented. The checker
 records those extra pins separately and tests actual binary influence.
+
+## Shared selector writes
+
+[18 automatic tasks, functions and inline controls](shared_updates/README.md)
+check when the caller observes a partial assignment to the packed index.
+The 216 labels include an earlier copy, a later copy and an overwrite.
+The function returns zero to a separate bit. An alert to that bit is an
+unexpected endpoint outside the labelled source and capture pairs.

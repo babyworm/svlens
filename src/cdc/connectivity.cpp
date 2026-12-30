@@ -280,6 +280,7 @@ std::optional<BitRange> constantPart(const slang::ast::Expression& expr) {
 // same storage geometry. Ordinary interval queries still need every row.
 constexpr int kStorageRead = -1;
 int uniformReadDepth(const slang::ast::ValueSymbol* symbol);
+const slang::ast::Expression& addressDriver(const slang::ast::Expression& address);
 
 // The signal `expr` names, through selects and packed struct members, and
 // its bits; nullopt for anything else, a constant included (parameters,
@@ -350,8 +351,16 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
         } else if (signal->exact && expr.kind == EK::ElementSelect && expr.type && expr.type->isIntegral() &&
                    value.type && value.type->hasFixedRange()) {
             const auto range = value.type->getFixedRange();
-            const auto& index = expr.as<slang::ast::ElementSelectExpression>().selector();
-            const auto mask = svlens::indexMask(index, range);
+            const auto& selector = expr.as<slang::ast::ElementSelectExpression>().selector();
+            const auto& index =
+                uniformDepth == kStorageRead && value.type->isUnpackedArray() ? addressDriver(selector) : selector;
+            auto mask = svlens::indexMask(index, range);
+            if (&index != &selector && index.getConstant()) {
+                const auto known = svlens::fixedIndexBits(index);
+                if (known.fixed == (uint64_t{1} << index.type->getBitWidth()) - 1 &&
+                    int64_t(known.value) >= range.lower() && int64_t(known.value) <= range.upper())
+                    mask = {UINT64_MAX, known.value};
+            }
             const auto width = widthOf(expr);
             if (uniformDepth == kStorageRead && value.type->isUnpackedArray())
                 uniformDepth = uniformReadDepth(signal->signal());
@@ -370,6 +379,9 @@ std::optional<SignalBits> signalBits(const slang::ast::Expression& expr, bool re
                     signal->stride = width;
                 }
                 signal->bits.hi = width;
+            } else if (read && mask.fixed && value.type->isUnpackedArray() && range.fullWidth() > kMaxIndexedRows) {
+                // A sparse address can select few rows in a large memory.
+                signal->readWindows(range, width, mask, 1, false);
             } else if (!expr.type->isScalar() || mask.fixed) {
                 signal->selectRows(range, width, mask);
             } else {
@@ -1013,6 +1025,7 @@ struct Driver {
     const slang::ast::Statement* arm = nullptr;
     bool loop = false;
     bool unconditional = false;
+    bool continuous = false;
     std::vector<FixedIndex> indices;
 };
 
@@ -1165,7 +1178,8 @@ public:
         Driver source;
         source.value = &assign.right();
         source.logic = assign.isCompound();
-        if (!delayed_ && !source.logic && !assign.timingControl && namedSignal(assign.left()))
+        source.continuous = !delayed_ && !source.logic && !assign.timingControl;
+        if (source.continuous && namedSignal(assign.left()))
             source.scalar = scalarPath(assign.right());
         addDriver(assign.left(), 0, source, facts_);
     }
@@ -1531,6 +1545,7 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                 driver.target = {0, widthOf(&net.getType())};
                 driver.width = driver.target.hi;
                 driver.value = init;
+                driver.continuous = !net.getDelay();
                 driver.scalar = scalarPath(*init);
                 facts.drivers[&net].push_back(std::move(driver));
             }
@@ -3161,6 +3176,40 @@ int uniformReadDepth(const slang::ast::ValueSymbol* symbol) {
 thread_local const InstanceFrame* g_instance_frame = nullptr;
 thread_local InstanceFactsCache* g_instance_facts = nullptr;
 thread_local WalkMemo* g_walk_memo = nullptr;
+
+// Use the driver only to bound the selected rows. The original index
+// expression still supplies the control dependencies and RTL witness.
+const slang::ast::Expression& addressDriver(const slang::ast::Expression& address) {
+    using namespace slang::ast;
+    if (!g_instance_facts || !address.type->isIntegral() || address.type->isSigned() ||
+        address.type->getBitWidth() > 32)
+        return address;
+    const auto width = widthOf(address);
+    const Expression* index = &address;
+    for (int depth = 0; depth < 16; ++depth) {
+        const auto* ref = index->as_if<NamedValueExpression>();
+        if (!ref)
+            break;
+        const auto& symbol = ref->symbol;
+        const auto found = g_instance_facts->find(ownerOf(symbol));
+        if (found == g_instance_facts->end())
+            break;
+        const auto& facts = found->second;
+        const auto drivers = facts.drivers.find(&symbol);
+        if (drivers == facts.drivers.end() || drivers->second.size() != 1 || facts.inputs.contains(&symbol) ||
+            facts.inouts.contains(&symbol) || facts.opaque.contains(&symbol) || facts.aliased_bits.contains(&symbol))
+            break;
+        if (const auto* net = symbol.as_if<NetSymbol>(); net && net->getDelay())
+            break;
+        const auto& driver = drivers->second.front();
+        if (!driver.continuous || driver.writer || !driver.exact || driver.target_expr || driver.offset ||
+            driver.target != BitRange{0, width} || !driver.value || !driver.value->type->isIntegral() ||
+            driver.value->type->isSigned() || widthOf(*driver.value) != width)
+            break;
+        index = driver.value;
+    }
+    return *index;
+}
 
 // A signal of a path can be a wire rather than the FF that drives it, and
 // another instance can drive it by a path. Enter that elaborated instance,

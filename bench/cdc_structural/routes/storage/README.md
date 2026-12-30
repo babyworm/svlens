@@ -161,3 +161,11 @@ The receiver writes one entire register at a fixed row address. Its
 per-byte update may use the matching input byte or reuse one input
 byte. The independent check follows each enable and its two mux arms
 from the previous Q and the launch payload to the D pin.
+
+Run `python3 -B check_ram_addresses.py` for 42 row-selection cases.
+A Yosys memory read's address vector gives all reachable row numbers
+by varying its distinct input pins and preserving constants. Narrow,
+even, odd, middle-bit, quarter-bank and literal addresses are checked
+in both index orders, directly and through one or two continuous drivers.
+A separate conservative test keeps the full word set for sequential,
+delayed, multiply driven and conditionally unrestricted addresses.

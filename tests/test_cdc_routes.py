@@ -58,6 +58,7 @@ from parity.check_parity import cases as parity_cases
 from parity.check_parity import pressure as parity_pressure
 from repeated.check_repeated import cases as repeated_cases
 from retention.check_retention import cases as retention_cases
+from storage import check_ram_addresses as ram_addresses
 from storage import check_ram_joins as ram_joins
 from storage import check_ram_limits as ram_limits
 from storage import check_ram_reads as ram_reads
@@ -342,6 +343,33 @@ class RouteEvidence(unittest.TestCase):
                     if not reason:
                         expected = set(ram_limits.pins(n, depth))
                         self.assertEqual((len(expected - actual), len(actual - expected)), (0, 0))
+
+    def test_deep_ram_address_one_driver_proof_does_not_cross_a_clock_or_delay(self):
+        rtl = ram_addresses.design(512, "{idx[8:1],1'b0}", "net", False)
+        stmt = "wire [8:0] masked = {idx[8:1],1'b0};"
+        for driver in ("wire [8:0] masked; assign #1 masked={idx[8:1],1'b0};",
+                       stmt + " assign masked=idx;",
+                       "logic [8:0] masked; always_ff @(posedge a) masked<={idx[8:1],1'b0};",
+                       "wire [8:0] masked = d[0] ? idx : {idx[8:1],1'b0};"):
+            with self.subTest(driver=driver):
+                _, net = self.run_case(rtl.replace(stmt, driver), "--data-hold-max-steps", "64")
+                ref, = [ref for (a, *_), ref in zip(net["edges"], net["edge_bits"], strict=True)
+                        if net["nodes"][a]["name"] == "top.mem"]
+                item = net["bit_maps"][ref]
+                self.assertEqual(set(self.mapping_pins(item)), {(i, i % 8, "data") for i in range(4096)})
+
+    def test_deep_ram_address_masks_match_direct_and_aliased_rows(self):
+        for depth, mask, value, form, descending, rtl in ram_addresses.cases():
+            with self.subTest(depth=depth, mask=mask, value=value, form=form, descending=descending):
+                _, net = self.run_case(rtl)
+                (a, b, flags, *_), = net["edges"]
+                self.assertFalse(flags & 64)
+                self.assertEqual((net["nodes"][a]["name"], net["nodes"][b]["name"]), ("top.mem", "top.q"))
+                rows = ram_addresses.rows(depth, mask, value)
+                expected = {((i if descending else depth - 1 - i) * 8 + j, j, "data")
+                            for i in rows for j in range(8)}
+                got = set(self.mapping_pins(net["bit_maps"][net["edge_bits"][0]]))
+                self.assertEqual((len(expected - got), len(got - expected)), (0, 0))
 
     def test_deep_ram_folding_excludes_fixed_address_register_updates(self):
         for n in (2, 4, 16):

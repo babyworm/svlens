@@ -65,6 +65,7 @@ from bench.cdc_structural.tasks.bindings.temporaries.check_labels import (
 from bench.cdc_structural.tasks.bounded.check_labels import cases
 from bench.cdc_structural.tasks.guarded_capture import designs as guarded
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
+from bench.cdc_structural.tasks.stage_order import designs as order
 
 
 class BoundedTasks(unittest.TestCase):
@@ -99,6 +100,24 @@ class BoundedTasks(unittest.TestCase):
     def test_task_writes_distinct_words_before_the_two_captures(self):
         self.check_word_sites("shared", "full", "case", "binary", "old_guard", "old_rhs",
                               "input", "local", "inline", "same", "nba")
+
+    def test_stage_count_depends_on_the_value_seen_at_the_read(self):
+        for case in order.cases():
+            with self.subTest(site=case.name):
+                rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+                row, = rows
+                first = "top.stage1" if case.stages == 2 else "top.stage2"
+                self.assertEqual((row["source"], row["dest"]), ("top.src", first))
+                expected = {("top.src", first): "data"}
+                if case.guarded:
+                    expected["top.sel", first] = "control"
+                if case.stages == 2:
+                    expected[first, "top.stage2"] = "data"
+                    self.assertEqual((row["category"], row["sync_type"], row["sync_stages"]),
+                                     ("INFO", "two_ff", 2))
+                else:
+                    self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
+                self.assertEqual({pair: paths[0]["role"] for pair, paths in observe(net).items()}, expected)
 
     def test_task_and_inline_gates_have_the_same_capture_role(self):
         template = """module top(input logic s, d, a, b, output logic q2);

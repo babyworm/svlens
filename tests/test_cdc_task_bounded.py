@@ -215,6 +215,52 @@ class BoundedTasks(unittest.TestCase):
                     self.assertEqual(Path(context["file"]).name, "top.sv")
                     self.assertTrue(context["column"] > 0)
 
+    def test_unresolved_indexed_write_points_to_the_address_in_all_call_positions(self):
+        targets = {
+            "inside": ("top.receive.value", "argument"), "after": ("top.receive.value", "argument"),
+            "inner": ("top.q", "register"), "temporary": ("top.receive.tmp", "local"),
+        }
+        for site, (target, kind) in targets.items():
+            rtl = dynamic_index.nested_write(site)
+            for args in ((), ("--deep-tasks", "--extended-checks")):
+                with self.subTest(site=site, args=args):
+                    rows, net = analyze(BIN, rtl, (*args, "--network-json"), graph=True)
+                    notices = [r for r in rows if r["rule"] == "Setup_task"]
+                    self.assertEqual(len(notices), 1)
+                    notice = notices[0]
+                    self.assertEqual(notice["task_limit"], {"kind": "write_value", "signal": target})
+                    self.assertIn("indexed write", notice["rationale"])
+                    self.assertIn("address", notice["recommendation"])
+                    self.assertNotIn("loop", notice["recommendation"])
+                    context = notice["task_context"]
+                    self.assertEqual((context["cause"], context["target_kind"]), ("indexed_write", kind))
+                    line = rtl.splitlines()[context["line"] - 1]
+                    self.assertTrue(line[context["column"] - 1:].startswith("idx] = mark(lo)"))
+                    self.assertIn("choose(", rtl.splitlines()[notice["dest_line"] - 1])
+                    self.assertFalse([pair for pair in observe(net) if pair[1] == "top.q"])
+                    self.assertEqual(("top.u", "top.snapshot") in observe(net), site != "inside")
+
+    def test_indexed_write_notice_skips_an_earlier_resolved_address(self):
+        rtl = dynamic_index.nested_write("inside").replace("        if (sel)", """        saved[idx] = prior;
+        if (sel)""")
+        rows, _ = analyze(BIN, rtl, ("--network-json",), graph=True)
+        notice, = [r for r in rows if r["rule"] == "Setup_task"]
+        line = rtl.splitlines()[notice["task_context"]["line"] - 1]
+        self.assertIn("mark(lo)", line)
+
+    def test_indexed_write_limit_survives_argument_fallback_and_allows_deep_retry(self):
+        for case in dynamic_index.wide_cases():
+            with self.subTest(site=case.site):
+                rows, net = analyze(BIN, case.rtl, ("--network-json",), graph=True)
+                self.assertEqual([r["task_limit"] for r in rows if r["rule"] == "Setup_task"],
+                                 [{"kind": "expressions", "limit": 16384}])
+                self.assertFalse([pair for pair in observe(net) if pair[1] == "top.q"])
+                rows, net = analyze(BIN, case.rtl, ("--deep-tasks", "--network-json"), graph=True)
+                self.assertFalse([r for r in rows if r["rule"] == "Setup_task"])
+                expected = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels
+                            if role != "absent"}
+                self.assertEqual({pair: paths[0]["role"] for pair, paths in observe(net).items()}, expected)
+
     def test_unresolved_task_write_names_the_receiver_and_rhs(self):
         for sample in dynamic_loop_cases():
             for options in ((), ("--extended-checks",)):

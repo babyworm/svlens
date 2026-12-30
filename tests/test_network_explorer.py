@@ -29,6 +29,7 @@ from routes.storage import check_ram_limits as ram_limits
 from routes.storage import check_ram_reads as ram_reads
 from tasks.bindings.boundaries.arrivals.check_arrivals import designs as arrival_cases
 from tasks.bindings.boundaries.check_labels import undriven
+from tasks.bindings.branch_effects.dynamic_index import nested_write
 from tasks.bindings.effects.check_labels import order_probes
 from tasks.bindings.flow.check_flow import dynamic_loop_cases
 from tasks.bounded.check_labels import cases as bounded_tasks
@@ -1364,6 +1365,17 @@ clock -name aclk -domain D -period 10
         self.page.locator("#nx-report").click()
         expect(self.page.locator("#detail-hold")).to_contain_text("CDC path excluded.")
         expect(self.page.locator("#detail-hold")).not_to_contain_text("Data-hold proven")
+
+    def test_indexed_write_notice_links_the_argument_to_the_failing_address(self):
+        report = self.open_report("cdc", "top", "--rtl-context", rtl=nested_write("inside"))
+        notice, = [r for r in report["crossings"] if r["rule"] == "Setup_task"]
+        self.finding("Setup_task", notice["id"])
+        panel = self.page.locator("#nx-empty")
+        expect(panel).to_contain_text("Argument value unresolved")
+        expect(panel).to_contain_text("Indexed write")
+        expect(panel.locator("[aria-current=true]")).to_contain_text("saved[idx] = mark(lo)")
+        self.inspector.get_by_role("button", name="Indexed write", exact=False).click()
+        expect(self.inspector.locator(".nx-lines mark").last).to_have_text("idx")
 
     def test_unresolved_task_write_shows_the_sampled_expression(self):
         report = self.open_report("cdc", "top", "--rtl-context", rtl=next(dynamic_loop_cases()).rtl)

@@ -1862,17 +1862,17 @@ struct TaskExpansion {
     const slang::ast::ValueSymbol* stopped_signal = nullptr;
     std::vector<const slang::ast::ValueSymbol*> substituted;
     slang::ast::EvalContext* iteration = nullptr;
-    std::optional<TaskLimit::Context> unresolvedLoop;
+    std::optional<TaskLimit::Context> unresolvedFunction;
 
-    bool loopFailure(const char* cause, slang::SourceLocation location) {
-        if (!kind && !unresolvedLoop)
-            unresolvedLoop = TaskLimit::Context{cause, location, {}};
+    bool functionFailure(const char* cause, slang::SourceLocation location) {
+        if (!kind && !unresolvedFunction)
+            unresolvedFunction = TaskLimit::Context{cause, location, {}};
         return false;
     }
 
     std::nullptr_t unknownWrite(slang::SourceLocation site, const slang::ast::ValueSymbol* signal, const char* target) {
-        if (!kind && unresolvedLoop)
-            unresolvedLoop->target_kind = target;
+        if (!kind && unresolvedFunction)
+            unresolvedFunction->target_kind = target;
         return stop("write_value", 0, site, signal);
     }
 
@@ -2152,13 +2152,22 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
     using namespace slang::ast;
     if (!write || sub.subroutineKind != SubroutineKind::Function)
         return write;
+    auto unresolved = [&](const Expression& index) {
+        expansion.functionFailure("indexed_write", index.sourceRange.start());
+        return nullptr;
+    };
     const auto* bit = write->left().as_if<ElementSelectExpression>();
-    if (!bit)
+    if (!bit) {
+        const auto* slice = write->left().as_if<RangeSelectExpression>();
+        if (slice && !slice->left().getConstant())
+            return unresolved(slice->left());
         return write;
+    }
+    auto& index = const_cast<Expression&>(bit->selector());
     const auto* base = bit->value().as_if<NamedValueExpression>();
     if (!base || !declaredIn(base->symbol, sub) || base->symbol.kind != SymbolKind::Variable ||
         !base->type->isSimpleBitVector() || !base->type->hasFixedRange() || bit->type->getBitWidth() != 1)
-        return write;
+        return index.getConstant() ? write : unresolved(index);
     // Both arms of a one-bit vector update have the declared storage
     // type. Its bit-select alone would always be unsigned.
     auto assign = [&](Expression& target, Expression& rhs) {
@@ -2169,18 +2178,17 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
         return nodes.emplace<AssignmentExpression>(std::nullopt, false, *target.type, target, *value, nullptr,
                                                    write->sourceRange);
     };
-    auto& index = const_cast<Expression&>(bit->selector());
     if (index.getConstant()) {
         if (base->type->getBitWidth() == 1 && constantBitSpan(*bit))
             return assign(const_cast<NamedValueExpression&>(*base), const_cast<Expression&>(write->right()));
         return write;
     }
     if (!index.type->isIntegral() || !pureTaskExpression(index) || !pureTaskExpression(write->right()))
-        return nullptr;
+        return unresolved(index);
     const auto width = index.type->getBitWidth();
     const bool sign = index.type->isSigned();
     if (width == 0 || width > 64)
-        return nullptr;
+        return unresolved(index);
     const auto range = base->type->getFixedRange();
     const auto limit = int64_t{1} << std::min<unsigned>(32, width - unsigned(sign));
     const auto lower = std::max<int64_t>(range.lower(), sign ? -limit : 0);
@@ -2202,12 +2210,12 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
     EvalContext eval(sub, EvalFlags::CacheResults);
     auto* lhs = taskSlice(nodes, sub, *base, eval, lo, hi);
     if (!lhs)
-        return nullptr;
+        return unresolved(index);
     std::vector<Expression*> bits;
     for (auto i = hi; i > lo; --i) {
         auto* old = taskSlice(nodes, sub, *base, eval, i - 1, i);
         if (!old)
-            return nullptr;
+            return unresolved(index);
         const auto lane = range.isLittleEndian() ? range.right + (i - 1) : range.right - (i - 1);
         auto* key =
             nodes.emplace<IntegerLiteral>(nodes, *index.type, slang::SVInt(width, uint64_t(lane), sign), false, span);
@@ -2409,15 +2417,15 @@ bool walkFunctionLoop(const slang::ast::ForLoopStatement& loop, TaskExpansion& e
     const auto* init = index->getInitializer();
     if (!init || index->lifetime != VariableLifetime::Automatic || !index->getType().isSimpleBitVector() ||
         !loop.initializers.empty() || !loop.stopExpr || loop.steps.size() != 1)
-        return expansion.loopFailure("loop_header", loop.sourceRange.start());
+        return expansion.functionFailure("loop_header", loop.sourceRange.start());
     const auto& step = *loop.steps.front();
     if (const auto* op = step.as_if<UnaryExpression>()) {
         if (!OpInfo::isLValue(op->op) || namedSignal(op->operand()) != index)
-            return expansion.loopFailure("loop_step", step.sourceRange.start());
+            return expansion.functionFailure("loop_step", step.sourceRange.start());
     } else if (const auto* set = step.as_if<AssignmentExpression>();
                !set || set->isNonBlocking() || set->timingControl || namedSignal(set->left()) != index ||
                !pureTaskExpression(set->right()))
-        return expansion.loopFailure("loop_step", step.sourceRange.start());
+        return expansion.functionFailure("loop_step", step.sourceRange.start());
 
     size_t remaining = expansion.remaining;
     const auto* body = singleArm(&loop.body, expansion, remaining);
@@ -2425,11 +2433,11 @@ bool walkFunctionLoop(const slang::ast::ForLoopStatement& loop, TaskExpansion& e
     const auto* target = write ? namedSignal(write->left()) : nullptr;
     if (!target || target == index || target->kind != SymbolKind::Variable || instanceSignal(*target) ||
         !pureTaskExpression(write->right()))
-        return expansion.loopFailure("loop_body", loop.body.sourceRange.start());
+        return expansion.functionFailure("loop_body", loop.body.sourceRange.start());
     if (!pureTaskExpression(*init))
-        return expansion.loopFailure("loop_initial", init->sourceRange.start());
+        return expansion.functionFailure("loop_initial", init->sourceRange.start());
     if (!pureTaskExpression(*loop.stopExpr))
-        return expansion.loopFailure("loop_condition", loop.stopExpr->sourceRange.start());
+        return expansion.functionFailure("loop_condition", loop.stopExpr->sourceRange.start());
     // Charge the declaration and the loop once, and each execution of the
     // body including any sequential wrappers removed by singleArm.
     const size_t cost = expansion.remaining - remaining + 1;
@@ -2444,18 +2452,18 @@ bool walkFunctionLoop(const slang::ast::ForLoopStatement& loop, TaskExpansion& e
     eval.pushEmptyFrame();
     auto value = init->eval(eval);
     if (!value.isInteger() || value.integer().hasUnknown())
-        return expansion.loopFailure("loop_initial", init->sourceRange.start());
+        return expansion.functionFailure("loop_initial", init->sourceRange.start());
     auto* counter = eval.createLocal(index, std::move(value));
     const auto& type = index->getType();
     while (true) {
         if (!counter || !counter->isInteger() || counter->integer().hasUnknown())
-            return expansion.loopFailure("loop_step", step.sourceRange.start());
+            return expansion.functionFailure("loop_step", step.sourceRange.start());
         // An increment can produce a widened integer. The next comparison
         // sees the value stored in the declared counter, including wrap.
         *counter = counter->convertToInt(type.getBitWidth(), type.isSigned(), type.isFourState());
         const auto more = loop.stopExpr->eval(eval);
         if (!more.isInteger() || more.integer().hasUnknown())
-            return expansion.loopFailure("loop_condition", loop.stopExpr->sourceRange.start());
+            return expansion.functionFailure("loop_condition", loop.stopExpr->sourceRange.start());
         if (more.isFalse())
             return true;
         if (expansion.remaining < cost)
@@ -2465,9 +2473,9 @@ bool walkFunctionLoop(const slang::ast::ForLoopStatement& loop, TaskExpansion& e
         const bool valid = visit(*body, false);
         expansion.iteration = previous;
         if (!valid)
-            return expansion.loopFailure("loop_body", body->sourceRange.start());
+            return expansion.functionFailure("loop_body", body->sourceRange.start());
         if (!step.eval(eval))
-            return expansion.loopFailure("loop_step", step.sourceRange.start());
+            return expansion.functionFailure("loop_step", step.sourceRange.start());
     }
 }
 
@@ -2964,12 +2972,20 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 references.erase(local);
             }
             if (!value || !value->type->isEquivalent(*e.type)) {
-                // An unsupported declaration or guard can stop the walk before
-                // its loop. Never treat that failed call as an opaque argument.
-                if (!expansion.kind && !expansion.unresolvedLoop)
+                // An opaque call can hide a write or turn its address into
+                // payload. Keep the index site distinct from the caller.
+                if (!expansion.kind && !expansion.unresolvedFunction)
                     callee->getBody().visit(makeVisitor(
                         [&](auto&, const ForLoopStatement&) {
-                            expansion.loopFailure("function_body", callee->location);
+                            expansion.functionFailure("function_body", callee->location);
+                        },
+                        [&](auto&, const AssignmentExpression& assign) {
+                            const auto& lhs = assign.left();
+                            const auto* bit = lhs.as_if<ElementSelectExpression>();
+                            const auto* range = lhs.as_if<RangeSelectExpression>();
+                            const auto* index = bit ? &bit->selector() : range ? &range->left() : nullptr;
+                            if (index && !index->getConstant())
+                                expansion.functionFailure("function_body", callee->location);
                         },
                         [](auto&, const Expression&) {}));
                 return nullptr;
@@ -3035,9 +3051,9 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         auto* value = bindActual(bind, *args[i], 0, siblings, !level);
         if (value && value->type->isEquivalent(formals[i]->getType()))
             locals.emplace(formals[i], Local{value, saved.expressions - expansion.expressions - 1});
-        else if (expansion.unresolvedLoop)
+        else if (expansion.unresolvedFunction)
             return expansion.unknownWrite(args[i]->sourceRange.start(), formals[i], "argument");
-        else if (!level && args.size() == 1 && effects.empty()) {
+        else if (!expansion.kind && !level && args.size() == 1 && effects.empty()) {
             singleUse = true;
             expansion = saved;
         } else {
@@ -3252,7 +3268,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 write = writtenOut(*write);
             const size_t before = expansion.expressions;
             auto* value = bind(bind, write->right(), 0, false, orderedRhs);
-            if (!value && expansion.unresolvedLoop)
+            if (!value && expansion.unresolvedFunction)
                 return expansion.unknownWrite(write->right().sourceRange.start(), &target->symbol, "local");
             if (!value || !value->type->isEquivalent(*write->left().type))
                 return nullptr;
@@ -3350,7 +3366,7 @@ static BoundTask boundTask(const slang::ast::Expression& expr) {
             g_subroutine_cache->task_limits.push_back(
                 {entry->getHierarchicalPath(), expansion.kind, expansion.limit, expr.sourceRange.start(),
                  expansion.stopped_at, expansion.stopped_signal ? expansion.stopped_signal->getHierarchicalPath() : "",
-                 std::move(expansion.unresolvedLoop)});
+                 std::move(expansion.unresolvedFunction)});
     }
     return result;
 }

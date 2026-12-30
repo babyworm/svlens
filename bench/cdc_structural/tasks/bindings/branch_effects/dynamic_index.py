@@ -213,3 +213,23 @@ def range_cases():
             site, width, abs(left - right) + 1, left, read, low=min(left, right),
             ascending=left < right, signed=signed, store=store,
         )
+
+
+def nested_write(site):
+    """An indexed update calls a function that also writes module state."""
+    rtl = Sample(site, 2, 4, 3, 3).rtl
+    helper = """
+    logic touched;
+    function automatic logic mark(input logic x);
+        touched = x;
+        mark = ~x;
+    endfunction
+"""
+    return rtl.replace("    function automatic logic choose", helper + "    function automatic logic choose").replace(
+        "saved[idx] = lo", "saved[idx] = mark(lo)"
+    )
+
+
+def wide_cases():
+    for site in SITES:
+        yield Sample(site, 12, 4096, 3, 3)

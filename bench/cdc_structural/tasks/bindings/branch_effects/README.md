@@ -248,6 +248,22 @@ extra pins in `proc_only`. The labels require binary influence, checked
 by flipping each input on RTL and both netlists. Netlist X/Z differences
 are counted separately.
 
+### Coverage stops and retries
+
+Run `python3 -B check_indexed_stops.py` with Icarus. Four call sites
+each use a 4,096-bit variable with a 12-bit index. Exhaustive binary
+replay covers 262,144 captures. The default expression budget stops
+expansion. With `--deep-tasks`, the graph should include 12 address
+controls, a branch control, both payloads, the retained data and the
+independent snapshot. A missing path still counts as missing when the
+tool provides a coverage notice.
+
+Four more cases call a function with a side effect on the right of
+the indexed write. Replaying 256 inputs checks the sampled values.
+Expanding the same call once per bit could duplicate its effect.
+In both budget modes `Setup_task` points to the indexed write and its
+caller. These controls are separate from the scored pair counts.
+
 ### Optional simulator comparison
 
 From the same saved case run the following commands.

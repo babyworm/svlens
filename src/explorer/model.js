@@ -28,7 +28,7 @@ const level = f => f.category || f.severity;
 const rule = f => f.rule || f.type || 'Review';
 const taskSignal = f => f?.task_limit?.signal || '';
 const taskCauseLabel = f => ({loop_condition:'Loop condition', loop_step:'Loop step', loop_initial:'Loop initializer',
-  loop_header:'Loop header', loop_body:'Loop body'})[f?.task_context?.cause] || 'Function body';
+  loop_header:'Loop header', loop_body:'Loop body', indexed_write:'Indexed write'})[f?.task_context?.cause] || 'Function body';
 const taskStopLabel = f => f?.task_context?.target_kind === 'argument' ? 'Argument value' :
   f?.task_context?.target_kind === 'local' ? 'Local assignment' :
   f?.task_limit?.kind === 'local_value' ? 'Local value' :

@@ -228,7 +228,7 @@ const slang::ast::ValueSymbol* writtenVariable(const slang::ast::Expression& tar
 
 /// The variables that count the passes of a `for` or `foreach` loop.
 std::vector<const slang::ast::ValueSymbol*> loopCounters(const slang::ast::Statement& stmt);
-/// What decides how often a loop runs, except for constants and its own counters.
+/// What decides how often a loop runs, except for constants and its own counters, unless its body moves one.
 std::vector<const slang::ast::Expression*> loopLimits(const slang::ast::Statement& stmt);
 /// The variables that count the passes of the loops around a write.
 std::vector<const slang::ast::ValueSymbol*> loopCounters(const AssignInfo& write);
@@ -239,7 +239,18 @@ const slang::ast::Statement* loopBody(const slang::ast::Statement& stmt);
 /// The assignments that `expr` makes, in the order in which it makes them: `t = a` before the rest of
 /// `q <= (t = a)`. The outputs of a call are not among them: see splitCallOutputs(). `s <<= 1` is one that
 /// slang has not made, `s = s << 1`. slang has none for `count++`: it gets one that reads the count.
-std::vector<const slang::ast::AssignmentExpression*> assignmentsIn(const slang::ast::Expression& expr);
+/// `guards` gets for each what decides whether it happens, as `a` in `a && (t = b)`.
+std::vector<const slang::ast::AssignmentExpression*>
+assignmentsIn(const slang::ast::Expression& expr,
+              std::vector<std::vector<const slang::ast::Expression*>>* guards = nullptr);
+/// slang visits a declaration in a block without the initializer that runs there.
+void visitInitializer(const auto& declaration, auto& visitor) {
+    const auto* init = declaration.symbol.getInitializer();
+    if (init && declaration.symbol.lifetime == slang::ast::VariableLifetime::Automatic)
+        init->visit(visitor);
+}
+/// The indices in a write target, each variable inside them being read.
+std::vector<const slang::ast::Expression*> indicesOf(const slang::ast::Expression& target);
 
 /// Register writes of a task or void function, or of a blocking assignment
 /// from a local automatic function. Shared blocking effects must be unconditional.

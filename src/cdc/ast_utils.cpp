@@ -557,6 +557,7 @@ struct SubroutineReadsCacheData {
     std::unordered_map<std::string, std::optional<BodyState>> replays;          // by subroutine and fixed arguments
     std::unordered_map<const void*, std::optional<TaskOutputReads>> task_reads; // by call, or by one output
     std::unordered_map<const slang::ast::SubroutineSymbol*, const slang::ast::Expression*> returned;
+    std::unordered_map<const slang::ast::Statement*, bool> moved_counters; // by loop
 };
 
 namespace {
@@ -4169,6 +4170,7 @@ std::vector<CallWrite> writtenByCalls(const slang::ast::Statement& stmt, bool lo
             if (!task.body || task.opaque)
                 visitor.visitDefault(run);
         },
+        [&](auto& visitor, const VariableDeclStatement& declaration) { visitInitializer(declaration, visitor); },
         [&](auto& visitor, const CallExpression& call) {
             if (!call.isSystemCall()) {
                 const auto& sub = *std::get<0>(call.subroutine);
@@ -4226,19 +4228,45 @@ const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expre
     return write && write->isNonBlocking() ? write : nullptr;
 }
 
-std::vector<const slang::ast::AssignmentExpression*> assignmentsIn(const slang::ast::Expression& expr) {
+std::vector<const slang::ast::AssignmentExpression*>
+assignmentsIn(const slang::ast::Expression& expr, std::vector<std::vector<const slang::ast::Expression*>>* guards) {
     using namespace slang::ast;
     std::vector<const AssignmentExpression*> found;
+    std::vector<const Expression*> deciding;
+    auto push = [&](const AssignmentExpression& write) {
+        found.push_back(&write);
+        if (guards)
+            guards->push_back(deciding);
+    };
     auto add = [&](auto& self, const auto& e) {
         self.visitDefault(e);
         if (const auto* write = assignmentOf(e); write && !write->isLValueArg())
-            found.push_back(write);
+            push(*write);
     };
     auto visitor = makeVisitor([&](auto& self, const AssignmentExpression& e) { add(self, e); },
-                               [&](auto& self, const UnaryExpression& e) { add(self, e); });
+                               [&](auto& self, const UnaryExpression& e) { add(self, e); },
+                               [&](auto& self, const BinaryExpression& e) {
+                                   e.left().visit(self);
+                                   const bool skips = OpInfo::isShortCircuit(e.op);
+                                   if (skips)
+                                       deciding.push_back(&e.left());
+                                   e.right().visit(self);
+                                   if (skips)
+                                       deciding.pop_back();
+                               },
+                               [&](auto& self, const ConditionalExpression& e) {
+                                   const auto outer = deciding.size();
+                                   for (const auto& condition : e.conditions) {
+                                       condition.expr->visit(self);
+                                       deciding.push_back(condition.expr);
+                                   }
+                                   e.left().visit(self);
+                                   e.right().visit(self);
+                                   deciding.resize(outer);
+                               });
     expr.visit(visitor);
     if (const auto* copy = taskRegisterCopy(expr))
-        found.push_back(copy);
+        push(*copy);
     return found;
 }
 
@@ -4259,6 +4287,35 @@ std::vector<const slang::ast::ValueSymbol*> loopCounters(const slang::ast::State
     return counters;
 }
 
+// Whether the body of a loop, or a routine that it calls, writes one of these counters.
+static bool movesCounter(const slang::ast::Statement& stmt,
+                         const std::vector<const slang::ast::ValueSymbol*>& counters) {
+    using namespace slang::ast;
+    const auto* body = counters.empty() ? nullptr : loopBody(stmt);
+    if (!body)
+        return false;
+    bool moved = false;
+    auto check = [&](const Expression& target) {
+        const auto list = targetList(target);
+        for (const auto* part : list.parts.empty() ? std::vector{&target} : list.parts)
+            moved |= part && std::ranges::find(counters, writtenVariable(*part)) != counters.end();
+    };
+    body->visit(makeVisitor(
+        [&](auto& self, const AssignmentExpression& e) {
+            check(e.left());
+            self.visitDefault(e);
+        },
+        [&](auto& self, const UnaryExpression& e) {
+            if (OpInfo::isLValue(e.op))
+                check(e.operand());
+            self.visitDefault(e);
+        },
+        [&](auto& self, const VariableDeclStatement& declaration) { visitInitializer(declaration, self); }));
+    return moved || std::ranges::any_of(writtenByCalls(*body, false), [&](const CallWrite& write) {
+               return std::ranges::find(counters, write.symbol) != counters.end();
+           });
+}
+
 std::vector<const slang::ast::Expression*> loopLimits(const slang::ast::Statement& stmt) {
     using namespace slang::ast;
     std::vector<const Expression*> limits;
@@ -4274,7 +4331,18 @@ std::vector<const slang::ast::Expression*> loopLimits(const slang::ast::Statemen
         limits.push_back(&loop->cond);
     else if (const auto* loop = stmt.as_if<DoWhileLoopStatement>())
         limits.push_back(&loop->cond);
-    const auto counters = loopCounters(stmt);
+    auto counters = loopCounters(stmt);
+    // `if (a) i = 4;` makes `a` a part of the limit.
+    std::optional<bool> known;
+    if (g_subroutine_cache)
+        if (const auto it = g_subroutine_cache->moved_counters.find(&stmt);
+            it != g_subroutine_cache->moved_counters.end())
+            known = it->second;
+    const bool moves = known ? *known : movesCounter(stmt, counters);
+    if (g_subroutine_cache && !known)
+        g_subroutine_cache->moved_counters.emplace(&stmt, moves);
+    if (moves)
+        counters.clear();
     std::erase_if(limits, [&](const Expression* limit) {
         return !limit || std::ranges::all_of(variablesIn({nullptr, {}, {limit}}), [&](const ValueSymbol* read) {
             return std::ranges::find(counters, read) != counters.end();
@@ -4387,6 +4455,21 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
                                    assignments.push_back(std::move(info));
                                });
     };
+    // `outer` decides whether the expression is evaluated.
+    auto assignIn = [&](const slang::ast::Expression& expr, std::span<const slang::ast::Expression* const> outer = {}) {
+        std::vector<std::vector<const slang::ast::Expression*>> guards;
+        const auto writes = assignmentsIn(expr, &guards);
+        for (auto& own : guards)
+            own.insert(own.end(), outer.begin(), outer.end());
+        for (size_t i = 0; i < writes.size(); ++i) {
+            const auto first = assignments.size();
+            assign(*writes[i]);
+            for (auto& write : std::span(assignments).subspan(first)) {
+                write.guards = guards[i];
+                write.skippable = !guards[i].empty();
+            }
+        }
+    };
     // slang has no assignment for an initializer, and takes operands that are not const.
     auto initialize = [&](const slang::ast::VariableSymbol& symbol, const slang::ast::Expression& init) {
         auto& nodes = symbol.getParentScope()->getCompilation();
@@ -4404,6 +4487,8 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
         if (!init || symbol.lifetime != slang::ast::VariableLifetime::Automatic ||
             (parent && parent->kind == slang::syntax::SyntaxKind::ForVariableDeclaration))
             break;
+        if (headers)
+            assignIn(*init);
         initialize(symbol, *init);
         break;
     }
@@ -4421,8 +4506,7 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
                             std::ranges::find(task.used, writtenVariable(*entry.target)) != task.used.end();
             return;
         }
-        for (const auto* assignment : assignmentsIn(expr))
-            assign(*assignment);
+        assignIn(expr);
         if (expr.kind == slang::ast::ExpressionKind::Call) {
             splitCallOutputs(expr.as<slang::ast::CallExpression>(),
                              [&](const slang::ast::AssignmentExpression& output, std::string lhs_name,
@@ -4493,9 +4577,11 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
                 collect(*arm, assignments, headers);
             break;
         }
-        for (const auto& condition : cond.conditions)
-            for (const auto* assignment : assignmentsIn(*condition.expr))
-                assign(*assignment);
+        std::vector<const slang::ast::Expression*> earlier; // of `a &&& b`
+        for (const auto& condition : cond.conditions) {
+            assignIn(*condition.expr, earlier);
+            earlier.push_back(condition.expr);
+        }
         const auto first = assignments.size();
         collect(cond.ifTrue, assignments, headers);
         const auto middle = assignments.size();
@@ -4516,8 +4602,7 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     }
     case slang::ast::StatementKind::Case: {
         const auto& cs = stmt.as<slang::ast::CaseStatement>();
-        for (const auto* assignment : assignmentsIn(cs.expr))
-            assign(*assignment);
+        assignIn(cs.expr);
         // Matching depends on the selector and preceding item expressions.
         auto guards = caseSelectors(cs);
         auto arm = [&](const slang::ast::Statement& branch) {
@@ -4532,8 +4617,10 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
         };
         for (const auto& item : cs.items) {
             for (const auto* value : item.expressions)
-                if (value && !value->getConstant())
+                if (value && !value->getConstant()) {
+                    assignIn(*value, value == cs.items[0].expressions[0] ? decltype(guards){} : guards);
                     guards.push_back(value);
+                }
             arm(*item.stmt);
         }
         if (cs.defaultCase)
@@ -4553,8 +4640,10 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
                 const auto* loop = stmt.as_if<slang::ast::ForLoopStatement>();
                 if (loop)
                     for (const auto* counter : loop->loopVars)
-                        if (const auto* init = counter->getInitializer())
+                        if (const auto* init = counter->getInitializer()) {
+                            assignIn(*init);
                             initialize(*counter, *init);
+                        }
                 std::vector<const slang::ast::Expression*> parts;
                 if (loop) {
                     parts.assign(loop->initializers.begin(), loop->initializers.end());
@@ -4564,8 +4653,7 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
                     parts = loopLimits(stmt);
                 for (const auto* part : parts)
                     if (part)
-                        for (const auto* assignment : assignmentsIn(*part))
-                            assign(*assignment);
+                        assignIn(*part);
             }
             applyJumps(std::span(assignments).subspan(start), repeats);
             // Those before this loop leave the loop around it.

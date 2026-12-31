@@ -362,7 +362,15 @@ static void collectReadPaths(const slang::ast::Expression& expr, std::vector<std
                 const FixedIndices fixed(read.fixed);
                 collectReadPaths(*read.expr, paths, skip);
             }
+            for (const auto* input : inoutReads(call))
+                input->visit(visitor);
             visitor.visitDefault(call);
+        },
+        [&](auto& visitor, const slang::ast::AssignmentExpression& assign) {
+            if (!assign.isLValueArg())
+                return visitor.visitDefault(assign);
+            for (const auto* index : indicesOf(assign.left())) // of an output argument
+                index->visit(visitor);
         },
         [&](auto&, const slang::ast::ValueExpressionBase& named) { add(named, ""); }));
 }
@@ -379,8 +387,9 @@ public:
         std::unordered_set<const Expression*> outputs;
         for (const auto& write : writes) {
             auto& sources = sources_[writtenVariable(*write.target)];
-            std::ranges::copy(readBy(write).expressions, std::back_inserter(sources));
-            std::ranges::copy(write.guards, std::back_inserter(sources));
+            for (const auto* read : readBy(write).expressions)
+                sources.insert(read);
+            sources.insert(write.guards.begin(), write.guards.end());
             outputs.insert(write.assignment);
             for (const auto* counter : loopCounters(write))
                 counters.insert(counter);
@@ -391,9 +400,10 @@ public:
                 for (const auto* argument : call.arguments())
                     if (const auto* output = argument ? argument->template as_if<AssignmentExpression>() : nullptr;
                         output && call.isSystemCall() && !outputs.contains(output))
-                        sources_.erase(writtenVariable(output->left()));
+                        lost_.insert(writtenVariable(output->left()));
                 visitor.visitDefault(call);
             },
+            [&](auto& visitor, const VariableDeclStatement& declaration) { visitInitializer(declaration, visitor); },
             [&](auto& visitor, const ForeachLoopStatement& loop) {
                 for (const auto* counter : loopCounters(loop)) {
                     counters.insert(counter);
@@ -402,12 +412,14 @@ public:
                 visitor.visitDefault(loop);
             }));
         for (const auto& write : writtenByCalls(body, true))
-            sources_.erase(write.symbol);
-        std::erase_if(sources_, [&](const auto& entry) {
-            const auto* variable = entry.first ? entry.first->template as_if<VariableSymbol>() : nullptr;
+            lost_.insert(write.symbol);
+        auto isOther = [&](const ValueSymbol* symbol) {
+            const auto* variable = symbol ? symbol->as_if<VariableSymbol>() : nullptr;
             return !variable || !(variable->lifetime == VariableLifetime::Automatic || counters.contains(variable) ||
                                   std::ranges::find(temps.known, variable) != temps.known.end());
-        });
+        };
+        std::erase_if(lost_, isOther);
+        std::erase_if(sources_, [&](const auto& entry) { return isOther(entry.first) || lost_.contains(entry.first); });
     }
 
     // FFNode::load_condition_reads and load_condition_bits.
@@ -454,11 +466,16 @@ private:
     };
 
     // Adds the reads of `expressions`, and to `own` the variables of the block among them.
-    void add(const std::vector<const slang::ast::Expression*>& expressions, Reads& reads,
+    void add(const std::ranges::range auto& expressions, Reads& reads,
              std::unordered_set<const slang::ast::ValueSymbol*>& own) const {
         for (const auto* expression : expressions) {
             collectReadPaths(*expression, reads.paths, [&](const slang::ast::ValueSymbol& symbol) {
-                const auto variable = sources_.find(&canonicalSignal(symbol));
+                const auto* signal = &canonicalSignal(symbol);
+                if (lost_.contains(signal)) { // no signal has this name
+                    reads.paths.push_back(signal->getHierarchicalPath() + " (variable)");
+                    return true;
+                }
+                const auto variable = sources_.find(signal);
                 if (variable != sources_.end())
                     own.insert(variable->first);
                 return variable != sources_.end();
@@ -467,7 +484,8 @@ private:
         }
     }
 
-    std::unordered_map<const slang::ast::ValueSymbol*, std::vector<const slang::ast::Expression*>> sources_;
+    std::unordered_map<const slang::ast::ValueSymbol*, std::unordered_set<const slang::ast::Expression*>> sources_;
+    std::unordered_set<const slang::ast::ValueSymbol*> lost_;         // written in a way that is not known
     std::unordered_map<const slang::ast::ValueSymbol*, Reads> reads_; // with those of all that it is computed from
 };
 
@@ -682,6 +700,9 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
             for (const auto& item : caseStmt.items)
                 for (const auto* expr : item.expressions)
                     if (expr) {
+                        // Only the first one is always evaluated.
+                        collectAssignedVars(*expr, assign_infos,
+                                            expr == caseStmt.items[0].expressions[0] ? controls : items);
                         collectReferencedSignals(*expr, items.guards);
                         items.conditions.push_back(expr);
                     }

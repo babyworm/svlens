@@ -564,6 +564,17 @@ always_ff @(posedge clk_b {event}) begin {load} end
                     # The hold search does not follow every loop, which leaves a CAUTION.
                     self.assertIn(row["category"], ("INFO", "CAUTION") if settled else ("VIOLATION",))
 
+    def test_a_write_in_a_case_item_beside_another_element(self):
+        for body, dest in (("case (loc) w2: ; (a[0] = w2): x = 1; default: x = 0; endcase a[1] <= raw;", "a"),
+                           ("case (loc) (x = raw): ; default: ; endcase", "x")):
+            case = f"""logic raw, w1, w2, x, loc = 0; logic [1:0] a;
+always_ff @(posedge clk_a) raw <= d;
+always_ff @(posedge clk_b) begin loc <= ~loc; w1 <= ~w1; w2 <= w1; end
+always @(posedge clk_b) begin {body} end"""
+            with self.subTest(body=body):
+                self.assertIn(("top.raw", "top." + dest, "VIOLATION"),
+                              [(c["source"], c["dest"], c["category"]) for c in self.run_cdc(case)])
+
     def test_a_gated_clock_event_is_an_enable_of_the_stage(self):
         """A flop under `iff` holds its value as one under `if` does, so it is no further stage."""
         for event, held in (("iff e2", ""), ("", "if (e2)")):
@@ -625,12 +636,42 @@ assign q = s3;
               "if (v2 && s) q <= src; end"), False),
             (("begin automatic logic ok; automatic onoff_t go = OFF; ok = $cast(go, w1); "
               "if (v2 && go == ON) q <= src; end"), False),
+            (("begin automatic onoff_t go = OFF; automatic logic ok = $cast(go, w1); "
+              "if (v2 && go == ON) q <= src; end"), False),
             ("if (v2) begin : part foreach (w[j]) if (w[j]) disable part; q <= src; end", True),
             ("begin automatic logic go; go = 0; if (w2) go = 1; if (v2 && go) q <= src; end", True),
             ("begin automatic logic go; go = 0; if (w1) go = 1; if (v2 && go) q <= src; end", False),
             ("begin automatic logic v2 = w2; if (v2) q <= src; end", False),
             ("begin automatic logic go; go = w2; bump(go); if (v2 && go) q <= src; end", False),
             ("begin automatic logic [1:0] go; go = 0; go[w1] = 1; if (v2 && go[0]) q <= src; end", False),
+            # The body, also a task that it calls, can move the counter to the end.
+            (("begin automatic int k = 0; for (int j = 0; j < 2; j++) begin k++; if (raw[j]) j = 2; end "
+              "if (v2 && k == 2) q <= src; end"), False),
+            (("begin automatic int k = 0; for (int j = 0; j < 2; j++) begin k++; if (w[j]) j = 2; end "
+              "if (v2 && k == 2) q <= src; end"), True),
+            ("for (int j = 0; j < 2; j++) begin if (v2) q <= src; if (raw[j]) j++; end", False),
+            (("begin automatic int k = 0; for (int j = 0; j < 2; j++) begin k++; skip(j); end "
+              "if (v2 && k == 2) q <= src; end"), False),
+            (("begin automatic int k = 0; for (int j = 0; j < 2; j++) begin k++; "
+              "for (int l = 0; l < 2; l++) if (raw[l]) j = 2; end if (v2 && k == 2) q <= src; end"), False),
+            # An operand that is not always evaluated writes only then.
+            ("begin automatic logic s = 0; n = 0; if (w1 && (s = 1)) n = 1; if (v2 && s) q <= src; end", False),
+            ("begin automatic logic s = 0; n = 0; if (w2 && (s = 1)) n = 1; if (v2 && s) q <= src; end", True),
+            ("begin automatic logic s = 0; n = 0; if (w1 || (s = 1)) n = 1; if (v2 && s) q <= src; end", False),
+            ("begin automatic logic s = 0; n = w1 ? (s = 1) : 0; if (v2 && s) q <= src; end", False),
+            ("begin automatic logic s = 0; automatic logic t = w1 && (s = 1); if (v2 && s) q <= src; end", False),
+            ("begin automatic logic s = 0; if (w1 &&& (s = 1)) n = 1; if (v2 && s) q <= src; end", False),
+            ("begin automatic logic s = 0; case (1'b1) (s = w1): n = 1; endcase if (v2 && s) q <= src; end", False),
+            ("begin automatic logic s = 0; case (1'b1) w1: n = 1; (s = 1): n = 0; endcase if (v2 && s) q <= src; end",
+             False),
+            ("begin automatic logic s = 0; case (1'b1) w2: n = 1; (s = 1): n = 0; endcase if (v2 && s) q <= src; end",
+             True),
+            (("begin automatic logic s = 0; for (int j = (s = w1) ? 0 : 1; j < 2; j++) n = 1; "
+              "if (v2 && s) q <= src; end"), False),
+            # An output of a function is not read by the call, and hides a flop of its name.
+            (("begin automatic logic o, stop = copy(w2, o); for (int j = 0; j < 2; j++) begin if (stop) break; "
+              "if (v2) q <= src; end end"), True),
+            ("begin automatic logic w2 = 0; automatic logic t = copy(w1, w2); if (v2 && w2) q <= src; end", False),
         ):
             case = self.held("v2") + f"""
 typedef enum logic {{OFF, ON}} onoff_t;
@@ -638,6 +679,8 @@ logic w1, w2, i; logic [1:0] w, raw; integer n;
 always_ff @(posedge clk_b) begin v1<=valid; v2<=v1; w1<=sel; w2<=w1; w<={{2{{w2}}}}; end
 always_ff @(posedge clk_a) begin i<=d; raw<={{2{{d}}}}; end
 task automatic bump(inout logic x); x = x ^ sel; endtask
+task automatic skip(inout int x); if (sel) x = 2; endtask
+function automatic logic copy(input logic x, output logic y); y = x; return x; endfunction
 always @(posedge clk_b) begin {load} end
 """
             for extended in (False, True):

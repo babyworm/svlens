@@ -1111,6 +1111,18 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                                  "order, then pass the saved values to the task.";
             continue;
         }
+        if (stop.kind == "checker") {
+            row.rationale = "svlens does not analyze the body of a checker, and this one drives a signal outside of "
+                            "it. Registers and crossings through it may be missing.";
+            row.recommendation = "[Setup_task] Trace the outputs of the checker by hand, or write it as a module.";
+            continue;
+        }
+        if (stop.kind == "unsupported" && stop.task.starts_with('$')) {
+            row.rationale = "The value of this system call is used, so svlens does not analyze its output arguments. "
+                            "Registers and crossings that they write may be missing.";
+            row.recommendation = "[Setup_task] Make the call a statement of its own, or trace its outputs by hand.";
+            continue;
+        }
         if (stop.kind == "unsupported") {
             row.rationale = "Task expansion does not support a statement or expression at this location. Register "
                             "writes and crossings through this call may be missing.";

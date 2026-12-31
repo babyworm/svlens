@@ -534,6 +534,10 @@ const BodySummary& summaryOf(const slang::ast::SubroutineSymbol& sub, BodySummar
     auto summarize = [&](BodySummary& into) {
         BodySummarizer summarizer;
         sub.getBody().visit(summarizer);
+        // Another module has the body of an extern routine of an interface.
+        if (const auto* proto = sub.flags.has(slang::ast::MethodFlags::InterfaceExtern) ? sub.getPrototype() : nullptr)
+            for (const auto* impl = proto->getFirstExternImpl(); impl; impl = impl->getNextImpl())
+                impl->impl->getBody().visit(summarizer);
         into = std::move(summarizer.summary);
     };
     if (!g_subroutine_cache) {
@@ -580,13 +584,12 @@ bool hasOutput(const slang::ast::CallExpression& call) {
     });
 }
 
-// Whether a function that `expr` calls writes signals.
+// Whether a function or system call in `expr` writes signals.
 bool callsWriter(const slang::ast::Expression& expr) {
     bool found = false;
     expr.visit(slang::ast::makeVisitor([&](auto& visitor, const slang::ast::CallExpression& call) {
         std::set<const slang::ast::SubroutineSymbol*> seen; // a reference counts for the routine called here only
-        if (!call.isSystemCall())
-            found |= writesSignals(*std::get<0>(call.subroutine), seen) || hasOutput(call);
+        found |= hasOutput(call) || (!call.isSystemCall() && writesSignals(*std::get<0>(call.subroutine), seen));
         visitor.visitDefault(call);
     }));
     return found;
@@ -3807,7 +3810,7 @@ static BoundTask boundTask(const slang::ast::Expression& expr) {
         const auto it = std::ranges::find_if(args, [](const auto* arg) { return callsWriter(*arg); });
         return it == args.end() ? nullptr : *it;
     };
-    if (!entry && (!skipped || ((call->thisClass() || !writes(*skipped)) && !writingArgument())))
+    if (!entry && (!skipped || (!writes(*skipped) && !writingArgument())))
         return {};
     // Nested substitutions depend on the caller's bindings and remaining budget.
     if (g_subroutine_cache)
@@ -3903,6 +3906,47 @@ public:
             init->visit(*this);
     }
     void handle(const slang::ast::ClassType&) {}
+    // The CDC analysis does not enter a checker. Only one that drives a signal outside of it matters.
+    void handle(const slang::ast::CheckerInstanceSymbol& checker) {
+        using namespace slang::ast;
+        bool drives = false;
+        auto outside = [&](const Expression& target) {
+            const auto list = targetList(target);
+            auto parts = list.parts;
+            if (parts.empty())
+                parts.push_back(&target);
+            for (const auto* part : parts) {
+                const auto* symbol = part ? writtenVariable(*part) : nullptr;
+                drives |= symbol && instanceSignal(*symbol);
+            }
+        };
+        for (const auto& port : checker.getPortConnections())
+            if (const auto* formal = port.formal.as_if<FormalArgumentSymbol>();
+                formal && formal->direction != ArgumentDirection::In)
+                if (const auto* actual = std::get_if<const Expression*>(&port.actual); actual && *actual) {
+                    const auto* assign = (*actual)->as_if<AssignmentExpression>();
+                    outside(assign ? assign->left() : **actual);
+                }
+        checker.body.visit(makeVisitor(
+            [&](auto& visitor, const AssignmentExpression& assign) {
+                outside(assign.left());
+                visitor.visitDefault(assign);
+            },
+            [&](auto& visitor, const CallExpression& call) {
+                std::set<const SubroutineSymbol*> seen;
+                drives |= !call.isSystemCall() && writesSignals(*std::get<0>(call.subroutine), seen);
+                visitor.visitDefault(call);
+            },
+            [&](auto& visitor, const GenerateBlockSymbol& block) {
+                if (!block.isUninstantiated)
+                    visitor.visitDefault(block);
+            }));
+        // One row also stands for the checkers inside.
+        if (drives)
+            add(checker, "checker", checker.location, "");
+        else
+            visitDefault(checker);
+    }
     void handle(const slang::ast::ConcurrentAssertionStatement&) {}
     void handle(const slang::ast::ImmediateAssertionStatement& stmt) {
         const bool outer = std::exchange(observed_, true);
@@ -3936,6 +3980,7 @@ public:
     void handle(const slang::ast::ExpressionStatement& stmt) {
         const auto task = boundTask(stmt.expr);
         const auto* call = stmt.expr.as_if<slang::ast::CallExpression>();
+        statement_ = call;
         // boundTask() has a limit for a call statement that it does not expand, but not for `r = f(p);`.
         const bool outer = std::exchange(covered_, call ? !call->isSystemCall() : task.body && !task.opaque);
         const bool observed = std::exchange(observed_, call && call->isSystemCall());
@@ -3951,10 +3996,12 @@ public:
         assign.right().visit(*this);
     }
     void handle(const slang::ast::CallExpression& call) {
-        const auto* sub = call.isSystemCall() || call.thisClass() ? nullptr : std::get<0>(call.subroutine);
+        const auto* sub = call.isSystemCall() ? nullptr : std::get<0>(call.subroutine);
         std::set<const slang::ast::SubroutineSymbol*> writers, readers;
-        const bool lost = !covered_ && sub && !g_subroutine_cache->task_writes.contains(&call) &&
-                          (writesSignals(*sub, writers) || hasOutput(call));
+        // The output of a system call is only followed in a statement of its own.
+        const bool writes = hasOutput(call) || (sub && writesSignals(*sub, writers));
+        const bool lost =
+            writes && !covered_ && (sub ? !g_subroutine_cache->task_writes.contains(&call) : &call != statement_);
         const auto at = call.sourceRange.start();
         bool hidden = false;
         const bool followed = sub && !observed_ && followsOutputs(call);
@@ -3967,8 +4014,11 @@ public:
                             add(*owner, "local_value", at, value->symbol.getHierarchicalPath(), sub);
                 return false;
             });
-        if (lost || hidden)
+        // Nothing gets what a statement reads that only calls a routine without outputs or writes.
+        if (sub && (lost || (hidden && (writes || &call != statement_))))
             add(*sub, "unsupported", at, "", sub);
+        else if (lost)
+            add(std::string(call.getSubroutineName()), "unsupported", at, "");
         const bool outer = std::exchange(covered_, covered_ || lost);
         for (const auto* arg : callReads(call))
             if (arg)
@@ -4006,15 +4056,19 @@ private:
         });
     }
     // Every instance of a module reads the same static local.
-    void add(const slang::ast::SubroutineSymbol& sub, const char* kind, slang::SourceLocation at, std::string signal,
+    void add(const slang::ast::Symbol& sub, const char* kind, slang::SourceLocation at, std::string signal,
              const slang::ast::SubroutineSymbol* called = nullptr) {
-        auto task = sub.getHierarchicalPath();
+        add(sub.getHierarchicalPath(), kind, at, std::move(signal), called);
+    }
+    void add(std::string task, const char* kind, slang::SourceLocation at, std::string signal,
+             const slang::ast::SubroutineSymbol* called = nullptr) {
         if (added_.emplace(task, kind, at, signal).second)
             found.push_back({{std::move(task), kind, 0, at, at, std::move(signal), {}},
                              called ? called->getHierarchicalPath() : std::string()});
     }
     std::set<std::tuple<std::string, std::string, slang::SourceLocation, std::string>> added_;
     const slang::ast::ProceduralBlockSymbol* block_ = nullptr;
+    const slang::ast::CallExpression* statement_ = nullptr; // the call that is the whole statement
     bool covered_ = false;
     bool observed_ = false; // the value only goes to an assertion or a system task
 };

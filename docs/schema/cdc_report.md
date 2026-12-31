@@ -334,7 +334,15 @@ unresolved; a selected bit does not establish timing or mode safety.
   A value that a block only gives to an assertion or a system task has no
   row, nor has a branch of the block that a constant turns off. Inside a
   called routine both count, so its row can appear although nothing is
-  missing. A class method and `$cast` have no row.
+  missing. A `$cast` or another system call with an output argument has a
+  row only when its value is used, because the output is analyzed when the
+  call is the whole statement. `source` is then the name of the system
+  call, or that of the called routine if the call is one of its arguments.
+  A method that writes a signal has a row, but not a statement that only
+  calls one to read signals or change its object, nor a method that a
+  derived class overrides if that of the declared class writes nothing.
+  A `checker` row marks a checker instance, named by `source`, that drives
+  a signal outside of it. svlens does not analyze checkers.
   An unsupported task that writes only its output arguments has no row,
   because those are analyzed at the call, unless a function in its
   arguments writes a signal or it has one of the reads above.

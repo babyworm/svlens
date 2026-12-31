@@ -410,6 +410,29 @@ LOST_OUTSIDE = {
                       "local_value"),
     # Only the inner call has a row: its caller writes nothing but its own arguments.
     "own_ref": ("", "r <= pk::smaller(t, r);", "unsupported"),
+    # A system call only has its output when it is the whole statement.
+    "cast_condition": ("enum logic [1:0] {A, B} e;", "if (!$cast(e, {1'b0, t})) ;", "unsupported"),
+    "cast_value": ("enum logic [1:0] {A, B} e;", "r <= $cast(e, {1'b0, t});", "unsupported"),
+    "cast_argument": ("enum logic [1:0] {A, B} e; task automatic cap(input logic x); q <= x; endtask",
+                      "cap($cast(e, {1'b0, t}));", "unsupported"),
+    "method": ("class C; function void wr(input logic b); q <= b; endfunction endclass C c = new;", "c.wr(t);",
+               "unsupported"),
+    "method_ref": ("class C; function void wr(ref logic o, input logic b); o = b; endfunction endclass C c = new;",
+                   "c.wr(q, t);", "unsupported"),
+    "method_value": ("class C; function logic wr(input logic b); q <= b; return b; endfunction endclass C c = new;",
+                     "r <= c.wr(t);", "unsupported"),
+    "method_output": (("class C; function logic wr(output logic o, input logic b); o = b; return 1; endfunction "
+                       "endclass C c = new;"), "if (c.wr(q, t)) ;", "unsupported"),
+    "extern": ("", "x.wr(t);", "unsupported"),
+    "exported": ("user #(1) u(dst_clk, t, y);", "", "unsupported"),
+    "checker": ("chk u(dst_clk, t, q);", "", "checker"),
+    "checker_nested": ("wrap u(dst_clk, t, q);", "", "checker"),
+    "checker_in_checker": (("checker low(logic v); always_ff @(posedge dst_clk) q <= v; endchecker "
+                            "checker high(logic v); low k(v); endchecker high u(t);"), "", "checker"),
+    "checker_bits": ("logic a, b; pair u(dst_clk, {t, t}, {a, b});", "", "checker"),
+    "checker_call": (("function automatic void set(input logic v); q <= v; endfunction "
+                      "checker low(logic v); always_ff @(posedge dst_clk) set(v); endchecker low u(t);"), "",
+                     "checker"),
 }
 # Nothing is lost here: the statement on dst_clk.
 NOTHING_LOST = {
@@ -422,6 +445,10 @@ NOTHING_LOST = {
     "assertion": "assert (!j.get());",
     "display": '$display("%b", j.get());',
     "static_write": "step(t); step.v = 1'b0;",
+    "cast": "$cast(m, t);",
+    "cast_dropped": "void'($cast(m, t));",
+    "method_state": "k.count(t); if (k.n > 3) r <= 0;",
+    "method_check": "k.check(t); r <= 0;",
 }
 
 
@@ -442,16 +469,39 @@ interface ifc #(parameter W = 2) (input logic clk, input logic d_i);
     function automatic logic set(input logic b); d <= b; return b; endfunction
     function automatic logic outer(input logic b); return set(b); endfunction
 endinterface
+interface ext; extern task wr(input logic b); modport p(export wr); endinterface
+module prov(ext.p x, output logic z); task x.wr(input logic b); z <= b; endtask endmodule
+interface bare; modport m(import task wr(input logic b)); modport p(export wr); endinterface
+module prov2(bare.p x, output logic z); task x.wr(input logic b); z <= b; endtask endmodule
+module user #(parameter C = 0) (input logic clk, t, bare.m x); if (C) always @(posedge clk) x.wr(t); endmodule
+checker chk(input logic clk, input logic d, output logic o); always_ff @(posedge clk) o <= d; endchecker
+checker pair(input logic clk, input logic [1:0] d, output logic [1:0] o);
+    always_ff @(posedge clk) o <= d;
+endchecker
+checker wrap(input logic clk, input logic d, output logic o); chk c(clk, d, o); endchecker
+// Neither of these drives a signal of the design.
+checker inside_only(logic clk, logic d);
+    logic s, h;
+    chk c(clk, d, s);
+    always_ff @(posedge clk) h <= d;
+    assert property (@(posedge clk) s == h);
+endchecker
 module unused(input logic a, b, output logic s, c);
     function automatic logic add(input logic x, y, output logic co); co = x & y; return x ^ y; endfunction
     always_comb s = add(a, b, c);
 endmodule
 module top(input logic src_clk, dst_clk, t_i, output logic q, r);
-    logic t, m; {declared}
+    logic t, m, n; ext x(); prov px(x, m); bare y(); prov2 py(y, n); user uy(dst_clk, t, y);
+    {declared}
     ifc j(dst_clk, t_i);
     always_ff @(posedge src_clk) t <= t_i;
     task step(input logic x); static logic v; v = x; endtask
     function automatic logic f(input logic b); m <= b; return b; endfunction
+    class K; int n; function void count(input logic b); n += b; endfunction
+        function void check(input logic b); if (b !== m) $error("differs"); endfunction endclass
+    K k = new;
+    inside_only watch(dst_clk, t);
+    checker off(logic v); if (0) begin always_ff @(posedge dst_clk) m <= v; end endchecker off none(t);
     always @(posedge dst_clk) begin {run} end
 endmodule
 """

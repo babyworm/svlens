@@ -2946,7 +2946,7 @@ private:
                 sources.push_back(&*store);
             }
             take(store->value);
-            if (reach != Reach::All && !part)
+            if ((reach != Reach::All && !part) || write.reads_counter)
                 take(store->condition);
             if (reach == Reach::All || fills(*store->write))
                 last = store->write;

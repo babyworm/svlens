@@ -195,6 +195,9 @@ struct AssignInfo {
     bool in_loop = false;                             // one that repeats
     const slang::ast::Statement* statement = nullptr; // reads all of its inputs before it writes
     std::vector<BlockStep> path;                      // innermost first
+    bool reads_counter = false; // of a loop that can end early: `guards` then decide the value, too
+    // Only inside collectAssignments(): the header of a loop gives its counter a first or the next value.
+    enum class Header { None, Start, Step } header = Header::None;
 };
 
 /// Where an always block reads signals, and in which expressions.

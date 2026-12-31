@@ -2346,6 +2346,24 @@ assign q = m[2] & n[2];
             (("begin : part for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) if (j == 0) begin "
               "if (a) disable part; end else q <= ~q; end"), direct),
             ("forever begin q <= a; break; end", direct),
+            # What ends a loop early decides the value of its counter, up to the next one that sets it.
+            ("begin : part for (i = 0; i < 4; i = i + 1) if (a) disable part; end q <= i[2];", direct),
+            ("begin : part for (i = 0; i < 4; i = i + 1) if (a) disable part; end if (i == 4) q <= ~q;", direct),
+            ("for (i = 0; i < 4; i++) if (a) break; q <= i[2];", direct),
+            ("for (i = 0; i < 4 && !a; i++); if (i == 4) q <= ~q;", direct),
+            ("for (i = 0; i < 4; i++) begin if (a) continue; if (e) break; end q <= i[2];", direct),
+            ("for (i = 0; i < 4; i++) if (a) break; if (e) i = 2; q <= i[2];", direct),
+            ("begin : part for (i = 0; i < 4; i++) if (a) disable part; end t = i[2]; q <= t;", direct),
+            ("begin : part for (i = 0; i < 4; i++) if (a) disable part; end t = i == 4; if (t) q <= ~q;", direct),
+            ("i = 0; if (e) i = 1; if (i == 0) begin for (i = 0; i < 4; i++) if (a) break; q <= ~q; end", []),
+            ("for (i = 0; i < 4; i++) if (a) break; if (i < 4) for (i = 0; i < 2; i++) q <= ~q;", direct),
+            ("for (i = 0; i < 4; i++) if (a) break; i = 0; if (i == 0) begin i = 1; q <= ~q; end", []),
+            (("for (int j = 0; j < 2; j++) begin for (i = 0; i < 4; i++) if (a) break; "
+              "if (i < 4) begin q <= ~q; break; end end"), direct),
+            ("for (i = 0; i < 4; i++) if (a) continue; q <= i[2];", []),
+            ("for (i = 0; i < 4; i++) if (a) break; i = 2; q <= i[2];", []),
+            ("for (i = 0; i < 4; i++) if (a) break; for (i = 0; i < 4; i++) m[i] <= ~m[i];", []),
+            ("begin : part for (i = 0; i < 4; i++) if (a) disable part; end for (i = 0; i < 2; i++) q <= ~q;", []),
             # Each pass has its own lane.
             ("for (int i = 0; i < 4; i++) begin m[i] <= n[i]; n[i] = w[i]; end", [("n", "CAUTION", "two_ff")]),
             ("for (int i = 0; i < 4; i++) begin n[i] = w[i]; m[i] <= n[i]; end", [("m", "VIOLATION", "none")]),

@@ -4400,8 +4400,10 @@ static bool otherBranch(const AssignInfo& a, const AssignInfo& b) {
 
 // The conditions of the jumps in these entries of a loop or block decide whether the writes and jumps after them
 // happen. If the loop repeats, one that leaves it also skips the later passes, so that it and the jumps that can
-// skip it decide about the whole loop. For a block, only the jumps that end it count.
-static void applyJumps(std::span<AssignInfo> entries, bool repeats, const slang::ast::Symbol* block = nullptr) {
+// skip it decide about the whole loop. For a block, only the jumps that end it count. A `continue` of `loop` goes on
+// with its step.
+static void applyJumps(std::span<AssignInfo> entries, bool repeats, const slang::ast::Symbol* block = nullptr,
+                       const slang::ast::Statement* loop = nullptr) {
     struct Jump {
         size_t at;
         std::vector<const slang::ast::Expression*> conditions;
@@ -4427,7 +4429,10 @@ static void applyJumps(std::span<AssignInfo> entries, bool repeats, const slang:
     for (size_t i = 0; !jumps.empty() && i < entries.size(); ++i) {
         std::unordered_set<const slang::ast::Expression*> known(entries[i].guards.begin(), entries[i].guards.end());
         for (const auto& jump : jumps)
-            if (const bool after = jump.at < i && !otherBranch(entries[jump.at], entries[i]); after || jump.whole) {
+            if (const bool after = jump.at < i && !otherBranch(entries[jump.at], entries[i]) &&
+                                   !(entries[i].header == AssignInfo::Header::Step && entries[i].statement == loop &&
+                                     entries[jump.at].statement->kind == slang::ast::StatementKind::Continue);
+                after || jump.whole) {
                 entries[i].skippable |= after;
                 for (const auto* condition : jump.conditions)
                     if (known.insert(condition).second) {
@@ -4436,6 +4441,101 @@ static void applyJumps(std::span<AssignInfo> entries, bool repeats, const slang:
                         entries[i].skippable = true;
                     }
             }
+    }
+}
+
+// What ends a loop early decides the value that its counter has after it. Gives those conditions to the later writes
+// that read this value, until the counter is set again.
+static void passCounters(std::span<AssignInfo> entries) {
+    using namespace slang::ast;
+    if (std::ranges::none_of(entries, [](const auto& entry) { return entry.header == AssignInfo::Header::Step; }))
+        return;
+    std::unordered_map<const Expression*, std::unordered_set<const ValueSymbol*>> known;
+    auto reads = [&](const Expression* expr, const ValueSymbol* counter) {
+        const auto [it, added] = known.try_emplace(expr);
+        if (added)
+            for (const auto* symbol : variablesIn({nullptr, {}, {expr}}))
+                it->second.insert(symbol);
+        return it->second.contains(counter);
+    };
+    struct Reader {
+        std::vector<const Expression*> own; // the value and the indices
+        size_t guards;                      // without those from here
+        const ValueSymbol* sets;            // the counter that it always sets
+        std::unordered_set<const Expression*> conditions;
+    };
+    std::vector<Reader> readers;
+    for (const auto& entry : entries) {
+        auto& reader = readers.emplace_back(Reader{{}, entry.guards.size(), nullptr, {}});
+        reader.conditions.insert(entry.guards.begin(), entry.guards.end());
+        if (!entry.target)
+            continue;
+        reader.own = indicesOf(*entry.target);
+        reader.own.push_back(entry.value);
+        if (entry.target->kind == ExpressionKind::NamedValue && !entry.skippable && !entry.body_guards &&
+            !entry.assignment->isNonBlocking())
+            reader.sets = writtenVariable(*entry.target);
+    }
+    // The conditions of the branches around an entry, which are read before it. With `once`, only those that no loop
+    // reads again.
+    using Conditions = std::unordered_set<const Expression*>;
+    auto around = [](const AssignInfo& entry, bool once) {
+        Conditions conditions;
+        for (size_t i = entry.path.size(); i-- > 0 && !(once && entry.path[i].repeats);)
+            if (entry.path[i].arm)
+                for (const auto* condition : conditionsOf(entry, i).expressions)
+                    conditions.insert(condition);
+        return conditions;
+    };
+    struct Setter {
+        const std::vector<BlockStep>* path;
+        Conditions before;
+    };
+    for (size_t at = 0; at < entries.size(); ++at) {
+        const auto& step = entries[at];
+        if (step.header != AssignInfo::Header::Step || step.guards.empty())
+            continue;
+        const auto* counter = writtenVariable(*step.target);
+        const auto before = around(step, true);
+        std::vector<Setter> setters;
+        for (size_t i = at + 1; i < entries.size(); ++i) {
+            auto& later = entries[i];
+            auto& reader = readers[i];
+            auto read = [&](const Expression* expr) { return reads(expr, counter); };
+            const auto end = later.guards.begin() + reader.guards;
+            const bool value = later.target && std::ranges::any_of(reader.own, read);
+            const bool guard = later.target && std::any_of(later.guards.begin(), end, [&](const auto* condition) {
+                                   return !before.contains(condition) && read(condition);
+                               });
+            if ((!value && !guard && reader.sets != counter) || otherBranch(step, later))
+                continue;
+            std::vector<const Setter*> hiding;
+            for (const auto& setter : setters)
+                if (std::ranges::all_of(*setter.path, [&](const BlockStep& outer) {
+                        return std::ranges::find(later.path, outer) != later.path.end();
+                    }))
+                    hiding.push_back(&setter);
+            // A condition around the write that sets the counter again was read before that write.
+            const bool uses = hiding.empty()
+                                  ? value || guard
+                                  : guard && std::any_of(later.guards.begin(), end, [&](const auto* condition) {
+                                        return !before.contains(condition) && read(condition) &&
+                                               std::ranges::all_of(hiding, [&](const Setter* setter) {
+                                                   return setter->before.contains(condition);
+                                               });
+                                    });
+            if (uses) {
+                later.reads_counter = true;
+                for (const auto* condition : step.guards)
+                    if (reader.conditions.insert(condition).second)
+                        later.guards.push_back(condition);
+            }
+            if (reader.sets == counter && hiding.empty()) {
+                setters.push_back({&later.path, around(later, false)});
+                if (later.path.empty())
+                    break;
+            }
+        }
     }
 }
 
@@ -4635,8 +4735,28 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
         break;
     default:
         if (const auto* body = loopBody(stmt)) {
+            const auto* outside = headers ? nullptr : stmt.as_if<slang::ast::ForLoopStatement>();
+            auto count = [&](const auto& parts, AssignInfo::Header header) {
+                const auto first = assignments.size();
+                for (const auto* part : parts)
+                    assignIn(*part);
+                for (auto& entry : std::span(assignments).subspan(first))
+                    entry.header = header;
+            };
+            // Only a counter that is declared outside of the loop can be read after it.
+            if (outside && outside->initializers.empty())
+                outside = nullptr;
+            if (outside)
+                count(outside->initializers, AssignInfo::Header::Start);
+            const auto start = assignments.size();
             collect(*body, assignments, headers);
             const bool repeats = !runsOnce(stmt, std::span(assignments).subspan(start));
+            const auto limits = loopLimits(stmt);
+            if (outside && (!limits.empty() ||
+                            std::ranges::any_of(std::span(assignments).subspan(start), [](const AssignInfo& entry) {
+                                return !entry.target && entry.statement->kind != slang::ast::StatementKind::Continue;
+                            })))
+                count(outside->steps, AssignInfo::Header::Step);
             if (headers) {
                 const auto* loop = stmt.as_if<slang::ast::ForLoopStatement>();
                 if (loop)
@@ -4656,13 +4776,12 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
                     if (part)
                         assignIn(*part);
             }
-            applyJumps(std::span(assignments).subspan(start), repeats);
+            applyJumps(std::span(assignments).subspan(start), repeats, nullptr, &stmt);
             // Those before this loop leave the loop around it.
             const auto own = std::ranges::remove_if(assignments.begin() + start, assignments.end(), [](const auto& e) {
                 return !e.target && e.statement->kind != slang::ast::StatementKind::Disable;
             });
             assignments.erase(own.begin(), own.end());
-            const auto limits = loopLimits(stmt);
             for (size_t i = start; i < assignments.size(); ++i) {
                 auto& write = assignments[i];
                 write.in_loop |= repeats;
@@ -4678,7 +4797,9 @@ void collectAssignments(const slang::ast::Statement& stmt, std::vector<AssignInf
     const auto start = assignments.size();
     collect(stmt, assignments, headers);
     applyJumps(std::span(assignments).subspan(start), false);
-    std::erase_if(assignments, [](const AssignInfo& entry) { return !entry.target; });
+    passCounters(std::span(assignments).subspan(start));
+    std::erase_if(assignments,
+                  [](const AssignInfo& entry) { return !entry.target || entry.header != AssignInfo::Header::None; });
 }
 
 // The indices in a write target, each variable inside them being read.

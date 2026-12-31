@@ -337,7 +337,7 @@ module root1; int x; endmodule
 module root2; initial $display(root1.x); endmodule
 SV
 echo roots.sv > roots.f
-[ "$("$SVLENS" check --version)" = "svlens check 0.5.5" ] || fail "check version"
+[ "$("$SVLENS" check --version)" = "svlens check 0.6.0" ] || fail "check version"
 "$SVLENS" check -F roots.f 2>"$WORK/err" || fail "check should infer both roots"
 "$SVLENS" check --top root2 roots.sv 2>"$WORK/err"
 [ "$?" -eq 1 ] || fail "check should honor explicit root selection"

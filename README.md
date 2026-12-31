@@ -142,7 +142,7 @@ svlens help all
 - large-SoC waiver / baseline rollout and CI gates: [`docs/waiver-baselines.md`](docs/waiver-baselines.md)
 - Coding agent JSON, SARIF and PR summaries in [`docs/report-integration.md`](docs/report-integration.md)
 - release / packaging flow: [`docs/release.md`](docs/release.md)
-- current release notes: [`docs/releases/v0.5.5.md`](docs/releases/v0.5.5.md)
+- current release notes: [`docs/releases/v0.6.0.md`](docs/releases/v0.6.0.md)
 - contributing guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - feature roadmap: [`docs/design/feature-roadmap.md`](docs/design/feature-roadmap.md)
 

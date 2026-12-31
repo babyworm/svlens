@@ -1,0 +1,7 @@
+source,dest,bits,mode,result
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,10:0,settled,source_invariant
+top_earlgrey.u_usbdev.u_reg.u_usbctrl_device_address.q,top_earlgrey.u_usbdev.cdc_sys_to_usb.u_sync_1.q_o,6:0,settled,reset_invariant
+top_earlgrey.u_usbdev.syncevent.prim_flop_2sync.u_sync_2.q_o,top_earlgrey.u_usbdev.event_link_reset_q,3,settled,reset_invariant
+top_earlgrey.u_usbdev.syncevent.d_sync_q,top_earlgrey.u_usbdev.event_link_reset_q,3,settled,reset_invariant
+top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,2:0,settled,changes
+top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,2:0,vbus_low,reset_invariant

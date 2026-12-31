@@ -69,7 +69,10 @@ struct Setup {
         for (const auto& cell : inputs.declaredCells) {
             if (!definitions.contains(cell))
                 note("Setup_cell", cell, cell, "No instance of this declared cell in the elaborated design.");
-            if (inputs.safeSyncCells.contains(cell) && inputs.safeMuxCells.contains(cell))
+            if (inputs.safeMuxCells.contains(cell) &&
+                (inputs.safeSyncCells.contains(cell) ||
+                 (inputs.sdc &&
+                  std::ranges::any_of(inputs.sdc->sync_cells, [&](const auto& rule) { return rule.module == cell; }))))
                 note("Setup_cell", cell, cell, "Cell declared as both a synchronizer and a glitch-free clock mux.",
                      true);
         }

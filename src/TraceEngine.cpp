@@ -47,22 +47,28 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
     std::vector<std::vector<size_t>> children;
     std::vector<size_t> roots;
     std::unordered_set<std::string> visited;
+    std::unordered_set<std::string> expanded;
     struct Step {
         const PortInfo* reached; // far end of the hop, inside the next instance
         int depth;
         size_t hop;
     };
     std::queue<Step> frontier;
-    auto add = [&](const Connection& conn, int depth, std::optional<size_t> parent,
-                   std::optional<BitRange> allowed = std::nullopt) {
+    auto addRange = [&](const Connection& conn, int depth, std::optional<size_t> parent,
+                        std::optional<BitRange> allowed, std::optional<BitRange> selected,
+                        std::optional<int64_t> selector, bool unverifiedThrough) {
         auto near = bits(conn, fanOut);
         auto far = bits(conn, !fanOut);
-        // Carry the intersected slice through equal-width copies. A full
-        // intermediate bus must not restore lanes excluded by a previous hop.
+        if (selected)
+            (fanOut ? far : near) = *selected;
+        if (selector)
+            (fanOut ? near : far) = BitRange{*selector, *selector};
+        // A pair of ordinal ranges records corresponding positions even
+        // when the value is transformed. A coarse edge has no such proof.
         if (allowed && (near.high < allowed->low || near.low > allowed->high))
             return;
-        if (allowed && conn.kind == ConnectionKind::Direct && !conn.narrowing && !conn.extendedFrom &&
-            near.width() == far.width()) {
+        if (allowed && (conn.kind == ConnectionKind::Direct || (conn.sourceBits && conn.destBits)) && !conn.narrowing &&
+            !conn.extendedFrom && near.width() == far.width()) {
             const auto low = std::max(near.low, allowed->low);
             const auto high = std::min(near.high, allowed->high);
             far = {far.low + (low - near.low), far.low + (high - near.low)};
@@ -72,15 +78,33 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
                                farEnd(conn).fullPath(), far.high, far.low);
         if (!visited.insert(std::move(key)).second)
             return;
-        hops.push_back({conn, depth});
+        hops.push_back({conn, depth, selected.has_value(), unverifiedThrough});
         auto& clipped = hops.back().connection;
-        if (near.width() < bits(conn, fanOut).width()) {
+        if (selected) {
+            clipped.destBits = *selected;
+            if (selector)
+                clipped.sourceBits = BitRange{*selector, *selector};
+        } else if (near.width() < bits(conn, fanOut).width()) {
             clipped.sourceBits = fanOut ? near : far;
             clipped.destBits = fanOut ? far : near;
         }
         children.emplace_back();
         (parent ? children[*parent] : roots).push_back(hops.size() - 1);
         frontier.push({&farEnd(conn), depth + 1, hops.size() - 1});
+    };
+
+    auto add = [&](const Connection& conn, int depth, std::optional<size_t> parent,
+                   std::optional<BitRange> allowed = std::nullopt, bool unverifiedThrough = false) {
+        if (conn.kind == ConnectionKind::Approximate && !conn.destBits && !graph_.selectorBits.empty()) {
+            const auto it = graph_.selectorBits.find({conn.source.fullPath(), conn.dest.fullPath()});
+            if (it != graph_.selectorBits.end()) {
+                for (const auto& [selector, ranges] : it->second)
+                    for (auto slice : ranges)
+                        addRange(conn, depth, parent, allowed, slice, selector, unverifiedThrough);
+                return;
+            }
+        }
+        addRange(conn, depth, parent, allowed, std::nullopt, std::nullopt, unverifiedThrough);
     };
 
     for (const auto& conn : graph_.connections)
@@ -92,6 +116,11 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
         frontier.pop();
         if (depth > maxDepth)
             continue;
+        // Multiple edges can reach the same slice. BFS reaches it first
+        // with the most depth left. Keep all incoming edges but expand once.
+        const auto active = bits(hops[hop].connection, !fanOut);
+        if (!expanded.insert(fmt::format("{}[{}:{}]", reached->fullPath(), active.high, active.low)).second)
+            continue;
         auto it = index.find(reached->instancePath);
         if (it == index.end())
             continue;
@@ -102,10 +131,9 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
         const auto deps = graph_.portDependencies.find(reached->instancePath);
         if (deps == graph_.portDependencies.end()) {
             for (const auto* conn : it->second)
-                add(*conn, depth, hop);
+                add(*conn, depth, hop, std::nullopt, true);
             continue;
         }
-        const auto active = bits(hops[hop].connection, !fanOut);
         const auto& known = deps->second;
         const auto reachedBit = fanOut ? known.inputBit.find(reached->portName) : known.inputBit.end();
         const auto reachedOut = fanOut ? known.outputs.end() : known.outputs.find(reached->portName);
@@ -116,10 +144,40 @@ std::vector<TraceHop> TraceEngine::trace(const std::string& portPattern, int max
             if (out != known.outputs.end() &&
                 (bit == known.inputBit.end() || !PortDependencies::has(out->second, bit->second)))
                 continue;
+            if (out != known.outputs.end()) {
+                const auto routes = known.routes.find(out->first);
+                if (routes != known.routes.end()) {
+                    for (const auto& route : routes->second) {
+                        if (route.inputBit != bit->second)
+                            continue;
+                        const auto from = fanOut ? route.input : route.output;
+                        const auto to = fanOut ? route.output : route.input;
+                        const auto low = std::max(from.low, active.low);
+                        const auto high = std::min(from.high, active.high);
+                        if (low <= high)
+                            add(*conn, depth, hop, BitRange{to.low + low - from.low, to.low + high - from.low});
+                    }
+                    continue;
+                }
+                if (const auto windows = known.windows.find(out->first);
+                    windows != known.windows.end() && !known.copies.contains(out->first)) {
+                    const auto bound = windows->second.find(bit->second);
+                    if (bound != windows->second.end()) {
+                        const auto& [input, aligned] = bound->second;
+                        if (fanOut || aligned) {
+                            const BitRange overlap{std::max(active.low, input.low), std::min(active.high, input.high)};
+                            if (overlap.low <= overlap.high)
+                                add(*conn, depth, hop, aligned ? std::optional(overlap) : std::nullopt);
+                        } else
+                            add(*conn, depth, hop, input);
+                        continue;
+                    }
+                }
+            }
             const auto copy = known.copies.find(fanOut ? conn->source.portName : reached->portName);
             if (copy == known.copies.end() ||
                 copy->second.input != (fanOut ? reached->portName : conn->dest.portName)) {
-                add(*conn, depth, hop);
+                add(*conn, depth, hop, std::nullopt, out == known.outputs.end());
                 continue;
             }
             const auto offset = copy->second.inputBits.low * (fanOut ? -1 : 1);
@@ -179,6 +237,10 @@ std::string TraceEngine::formatTrace(const std::vector<TraceHop>& hops,
         else
             os << indent << dst << " <- " << src;
 
+        if (hop.control)
+            os << "  [control]";
+        if (hop.unverifiedThrough)
+            os << "  [unverified through " << (fanOut ? conn.source : conn.dest).instancePath << "]";
         if (conn.kind != ConnectionKind::Approximate && sourceWidth != destWidth)
             os << "  \u26a0 " << sourceWidth << "b\u2192" << destWidth << "b";
 

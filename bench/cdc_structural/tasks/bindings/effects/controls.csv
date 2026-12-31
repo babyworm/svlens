@@ -1,0 +1,8 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t,contrast
+effect_controls,exchange_alias,p_i,data,absent,t_i,absent,data,captured_explicit
+effect_controls,read_live_wire,p_i,data,absent,p_i,data,absent,captured_explicit
+effect_controls,reuse_first_read,t_i,absent,data,t_i,absent,data,read_only_nested_sites
+effect_controls,write_before_receive,~p_i,data,absent,t_i,absent,data,late_caller_write
+effect_controls,reverse_exchanges,p_i,data,absent,t_i,absent,data,two_exchanges
+effect_controls,ignored_pure_call,t_i,absent,data,t_i,absent,data,ignored_nested_call
+effect_controls,keep_first_schedule,p_i,data,absent,t_i,absent,data,task_twice_plain

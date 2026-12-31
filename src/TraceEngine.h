@@ -11,6 +11,8 @@ namespace connect {
 struct TraceHop {
     Connection connection;
     int depth;
+    bool control = false;
+    bool unverifiedThrough = false; // the parent hop may not reach this port inside the instance
 };
 
 class TraceEngine {

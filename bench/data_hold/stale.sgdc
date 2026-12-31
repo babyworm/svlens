@@ -1,0 +1,4 @@
+current_design staged
+clock -name clk_a -period 10 -domain A
+clock -name clk_b -period 2 -domain B
+set_case_analysis -name ready -value 1

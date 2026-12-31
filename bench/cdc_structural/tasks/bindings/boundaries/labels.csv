@@ -1,0 +1,36 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+aliases,alias_ternary,p_i,data,absent,,,
+aliases,alias_after_copy,t_i,absent,data,p_i,data,absent
+aliases,alias_lane,p_i,data,absent,t_i,absent,data
+repeated,repeated_not,~p_i,data,absent,,,
+repeated,repeated_xor,p_i ^ t_i,data,data,,,
+repeated,binary_identity,(p_i === 1'bz && t_i !== 1'b1) ? 1'bx : p_i,data,absent,,,
+calls,repeated_not_inner,~p_i,data,absent,,,
+calls,repeated_not_actual,~p_i,data,absent,,,
+calls,repeated_xor_inner,p_i ^ t_i,data,data,,,
+calls,repeated_xor_actual,p_i ^ t_i,data,data,,,
+lanes,ascending_copy,p_i,data,absent,t_i,absent,data
+lanes,overlap_copy,t_i,absent,data,p_i,data,absent
+slices,shift_down,t_i,absent,data,p_i,data,absent
+slices,shift_up,t_i,absent,data,p_i,data,absent
+slices,reverse_down,p_i,data,absent,t_i,absent,data
+slices,reverse_up,p_i,data,absent,t_i,absent,data
+slices,splice_down,p_i,data,absent,t_i,absent,data
+slices,splice_up,p_i,data,absent,t_i,absent,data
+slices,parts_down,t_i,absent,data,p_i,data,absent
+slices,parts_up,t_i,absent,data,p_i,data,absent
+lanes,partial_default,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+lanes,whole_default,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+lanes,same_lane,p_i,data,absent,t_i,absent,data
+lanes,xor_lane,(p_i === 1'bz && t_i === 1'b1) ? 1'bx : p_i,data,absent,t_i,absent,data
+selectors,complementary_if,(t_i === 1'b0 || t_i === 1'b1) ? p_i : 1'bx,data,absent,,,
+selectors,binary_case,(t_i === 1'b0 || t_i === 1'b1) ? p_i : 1'b0,data,absent,,,
+selectors,binary_casez,(t_i === 1'bx) ? 1'b0 : p_i,data,absent,,,
+selectors,casez_first,t_i === 1'b1 || t_i === 1'bz,absent,control,,,
+selectors,casez_reverse,(p_i !== 1'b1 && p_i !== 1'bz) && (t_i === 1'b1 || t_i === 1'bz),control,control,,,
+case_keys,case_key,(t_i === 1'b1) ? p_i : 1'b0,data,control,,,
+case_keys,casez_key,(t_i === 1'b1 || t_i === 1'bz) ? p_i : 1'b0,data,control,,,
+case_keys,case_multi,(p_i === 1'b0 && t_i === 1'b1) || (p_i === 1'b1 && t_i === 1'b0),control,control,,,
+case_keys,casez_high,t_i === 1'b1 || t_i === 1'bz,absent,control,,,
+case_keys,casez_low,p_i === 1'b1 || p_i === 1'bz,control,absent,,,
+case_keys,casez_both,(p_i === 1'b1 || p_i === 1'bz) && (t_i === 1'b1 || t_i === 1'bz),control,control,,,

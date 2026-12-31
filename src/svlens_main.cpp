@@ -2,6 +2,7 @@
 #include "CdcRunner.h"
 #include "CdcRunnerUtils.h"
 #include "CommonCli.h"
+#include "Gui.h"
 #include "ConnRunner.h"
 #include "ConnRunnerUtils.h"
 #include "JsonUtils.h"
@@ -125,10 +126,23 @@ void printDocsPointer(std::FILE* out) {
     fmt::print(out, "Docs:\n  {}\n\n", commoncli::docsHint());
 }
 
+void printCheckUsage() {
+    fmt::print("svlens check v" SVLENS_VERSION " -- Check SystemVerilog compilation and drivers\n\n"
+               "Usage:\n  {}\n\n"
+               "  -h, --help       Show this help\n"
+               "  --top <module>   Select a root. By default slang infers all top modules.\n"
+               "  -f, -F           Read a filelist as in the analysis modes.\n\n"
+               "Runs slang's post-elaboration analysis without generating structural reports.\n"
+               "Exit codes: 0 success, 1 compiler rejection, 255 invalid input or tool error.\n",
+               commoncli::usageLine("check"));
+}
+
 void printUsage(std::FILE* out) {
     const std::string usage = std::string("svlens v") + SVLENS_VERSION +
                               " -- Unified SystemVerilog structural analysis\n\n"
-                              "Usage:\n"
+                              "Usage:\n" +
+                              "  " + commoncli::usageLine("check") +
+                              "\n"
                               "  " +
                               commoncli::usageLine("conn") +
                               "\n"
@@ -141,9 +155,11 @@ void printUsage(std::FILE* out) {
                               "  " +
                               commoncli::usageLine("all") +
                               "\n"
-                              "  svlens help [conn|cdc|metrics|all]\n"
-                              "  svlens --version\n\n"
+                              "  svlens help [check|conn|cdc|metrics|all]\n"
+                              "  svlens --version\n"
+                              "  svlens --gui                     Choose RTL and run checks (Python 3 + Tk)\n\n"
                               "Modes:\n"
+                              "  check     Compile and check all selected roots without generating reports\n"
                               "  conn      Port / connectivity analysis\n"
                               "  cdc       Clock-domain crossing analysis\n"
                               "  metrics   RTL transformation complexity analysis\n"
@@ -154,11 +170,15 @@ void printUsage(std::FILE* out) {
                               "  svlens metrics -f rtl/filelist.f --top soc_top\n"
                               "  svlens all -f rtl/filelist.f --top soc_top -o reports\n\n"
                               "Options:\n"
+                              "  Add --gui to conn, cdc or all to open the results after analysis.\n"
+                              "  Add --network-json to export the conn or cdc network for scripts.\n"
+                              "  Add --rtl-context to include RTL excerpts in HTML reports. Review before sharing.\n"
                               "  Run 'svlens help <mode>' for a mode's options. In 'svlens all', give each\n"
                               "  analysis's options with its prefix (--conn-format, --cdc-sdc, --metrics-topk).\n"
                               "  An option that takes a value accepts '--name value' and '--name=value'.\n\n"
                               "Exit Codes:\n"
                               "  0       Success: no counted findings\n"
+                              "  1       check: compiler rejection\n"
                               "  1-254   conn: counted issues; cdc: VIOLATIONs (plus CAUTIONs with --strict);\n"
                               "          each capped at 254. metrics: 2 = regression (--fail-on-regression).\n"
                               "          all: the largest of the three.\n"
@@ -186,6 +206,10 @@ void printAllUsage(std::FILE* out) {
         "  <SV_FILES...> / -f / -F        SystemVerilog sources or filelists\n\n"
         "Common:\n"
         "  -o, --output <dir>             Output root (default: ./svlens_reports)\n"
+        "  --gui                          Open both result lists, or use --conn-gui or --cdc-gui\n"
+        "  --network-json                 Write both networks, or use --conn-network-json or --cdc-network-json\n"
+        "  --rtl-context                  Write both HTML reports with RTL excerpts. Review before sharing.\n"
+        "                                 Use --conn-rtl-context or --cdc-rtl-context for one report.\n"
         "  -q, --quiet                    Short console output from every analysis\n"
         "  -h, --help                     Show this help\n"
         "  --version                      Show version\n"
@@ -570,6 +594,12 @@ int runAllMode(const std::vector<std::string>& args) {
     }
 
     const fs::path root(route.outputRoot);
+    if (route.gui)
+        connOpts.gui = cdcOpts.gui = true;
+    if (route.networkJson)
+        connOpts.networkJson = cdcOpts.networkJson = true;
+    if (route.rtlContext)
+        connOpts.rtlContext = cdcOpts.rtlContext = true;
     connOpts.outputDir = (root / "conn").string();
     cdcOpts.outputDir = (root / "cdc").string();
     metricsOpts.outputDir = (root / "metrics").string();
@@ -617,7 +647,11 @@ int runAllMode(const std::vector<std::string>& args) {
     cdccli::CdcInputs cdcInputs;
     metrics::BaselineReport baseline;
     if (!runModeCheck(modes[kConn], [&] { return connect::loadConnInputs(connOpts, connInputs); }) ||
-        !runModeCheck(modes[kCdc], [&] { return cdccli::loadCdcInputs(cdcOpts, cdcInputs); }) ||
+        !runModeCheck(modes[kCdc],
+                      [&] {
+                          const bool shared = cdcOpts.sgdc && connInputs.sgdc && cdcOpts.sdcFile == connOpts.sgdcFile;
+                          return cdccli::loadCdcInputs(cdcOpts, cdcInputs, shared ? &*connInputs.sgdc : nullptr);
+                      }) ||
         !runModeCheck(modes[kMetrics], [&] { return metrics::loadBaselineForRun(metricsOpts, baseline); }))
         return kToolErrorExit;
 
@@ -660,7 +694,14 @@ int runAllMode(const std::vector<std::string>& args) {
         return kToolErrorExit;
     }
     fmt::print("{}Summary written to: {}\n", connOpts.quiet ? "" : "\n", summaryPath.string());
-    return std::max({run.connExit, run.cdcExit, run.metricsExit});
+    const int status = std::max({run.connExit, run.cdcExit, run.metricsExit});
+    if (status != kToolErrorExit) {
+        if (connOpts.gui)
+            svlens::openGuiReport(connOpts.outputDir, "connect_report.html");
+        if (cdcOpts.gui)
+            svlens::openGuiReport(cdcOpts.outputDir, "cdc_report.html");
+    }
+    return status;
 }
 
 // ---------------------------------------------------------------------------
@@ -685,6 +726,8 @@ int dispatch(const std::vector<std::string>& args) {
         const std::string topic = rest.empty() ? std::string() : rest.front();
         if (topic.empty())
             printUsage(stdout);
+        else if (topic == "check")
+            printCheckUsage();
         else if (topic == "conn")
             connect::printConnUsage();
         else if (topic == "cdc")
@@ -694,11 +737,33 @@ int dispatch(const std::vector<std::string>& args) {
         else if (topic == "all" || topic == "both")
             printAllUsage(stdout);
         else {
-            printError("svlens", "unknown help topic '" + topic + "' (expected conn, cdc, metrics, or all)");
+            printError("svlens", "unknown help topic '" + topic + "' (expected check, conn, cdc, metrics, or all)");
             printUsage(stderr);
             return kToolErrorExit;
         }
         return 0;
+    }
+    if (mode == "check") {
+        if (rest.empty()) {
+            printError("svlens check", "no input given (see 'svlens help check')");
+            return kToolErrorExit;
+        }
+        if (std::ranges::find(rest, "--help") != rest.end() || std::ranges::find(rest, "-h") != rest.end()) {
+            printCheckUsage();
+            return 0;
+        }
+        if (std::ranges::find(rest, "--version") != rest.end()) {
+            fmt::print("svlens check " SVLENS_VERSION "\n");
+            return 0;
+        }
+        auto inputs = args;
+        inputs.front() = "svlens check";
+        svlens::CompilationSession session;
+        std::string error;
+        const int status = session.check(inputs, error);
+        if (!error.empty())
+            printError("svlens check", error);
+        return status;
     }
     if (mode == "conn")
         return runSingleMode(kConn, runConnMain, rest);
@@ -709,7 +774,7 @@ int dispatch(const std::vector<std::string>& args) {
     if (mode == "all" || mode == "both")
         return runAllMode(rest);
 
-    printError("svlens", "unknown mode '" + mode + "' (expected conn, cdc, metrics, or all)");
+    printError("svlens", "unknown mode '" + mode + "' (expected check, conn, cdc, metrics, or all)");
     printUsage(stderr);
     return kToolErrorExit;
 }
@@ -718,7 +783,7 @@ std::string programName(const std::vector<std::string>& args) {
     if (args.empty())
         return "svlens";
     const auto& mode = args.front();
-    if (mode == "conn" || mode == "cdc" || mode == "metrics" || mode == "all")
+    if (mode == "check" || mode == "conn" || mode == "cdc" || mode == "metrics" || mode == "all")
         return "svlens " + mode;
     return mode == "both" ? "svlens all" : "svlens";
 }
@@ -726,6 +791,14 @@ std::string programName(const std::vector<std::string>& args) {
 } // namespace
 
 int main(int argc, char* argv[]) {
+    if (argc == 2 && std::string_view(argv[1]) == "--gui") {
+        static constexpr char launcher[] =
+#include "launcher.inc"
+            ;
+        execlp("python3", "python3", "-I", "-c", launcher, argv[0], static_cast<char*>(nullptr));
+        printError("svlens", "cannot start python3 for the file picker. Try svlens all --gui --top top -F sources.f");
+        return kToolErrorExit;
+    }
 #ifdef SIGPIPE
     // A reader that stops early (`svlens conn ... | head`) must not kill the
     // run: console output then fails quietly, and the reports and the exit

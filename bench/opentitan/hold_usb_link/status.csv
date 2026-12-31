@@ -1,0 +1,15 @@
+source,source_bit,first,second,lane,field,field_bit
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,0,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,0,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,0
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,1,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,1,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,1
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,2,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,2,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,2
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,3,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,3,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,3
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,4,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,4,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,4
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,5,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,5,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,5
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,6,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,6,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,6
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,7,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,7,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,7
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,8,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,8,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,8
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,9,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,9,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,9
+top_earlgrey.u_usbdev.usbdev_impl.frame_o,10,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,10,top_earlgrey.u_usbdev.u_reg.usbstat_frame_qs,10
+top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,0,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,11,top_earlgrey.u_usbdev.u_reg.usbstat_link_state_qs,0
+top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,1,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,12,top_earlgrey.u_usbdev.u_reg.usbstat_link_state_qs,1
+top_earlgrey.u_usbdev.usbdev_impl.u_usbdev_linkstate.link_state_q,2,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_1.q_o,top_earlgrey.u_usbdev.cdc_usb_to_sys.u_sync_2.q_o,13,top_earlgrey.u_usbdev.u_reg.usbstat_link_state_qs,2

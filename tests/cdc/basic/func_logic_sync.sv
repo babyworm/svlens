@@ -4,8 +4,8 @@
 //   * s1_body <= inv_a();     returns !a_body: logic before the
 //     synchronizer, CAUTION Ac_cdc02 (as `s1 <= !a`)
 //   * s1_arg  <= inv(a_arg);  the same through an argument (was INFO)
-//   * s2_mid  <= inv_s1();    logic between the stages: no synchronizer,
-//     VIOLATION (as `s2 <= !s1`; INFO while the body was read as a copy)
+//   * s2_mid  <= and_s1();    logic between the stages: no synchronizer,
+//     VIOLATION (as `s2 <= s1 & d`; INFO while the body was read as a copy)
 //   * s2_copy <= pass(s1_copy); a copy between the stages: INFO two_ff
 //   * s1_local <= cp_local(a_local); returns a local it set to its
 //     argument: a copy, INFO two_ff (was CAUTION Ac_cdc02)
@@ -42,8 +42,8 @@ module func_logic_sync (
         return !x;
     endfunction
 
-    function automatic logic inv_s1();
-        return !s1_mid;
+    function automatic logic and_s1();
+        return s1_mid & d;
     endfunction
 
     function automatic logic pass(input logic x);
@@ -56,7 +56,7 @@ module func_logic_sync (
         s1_arg  <= inv(a_arg);
         s2_arg  <= s1_arg;
         s1_mid  <= a_mid;
-        s2_mid  <= inv_s1();
+        s2_mid  <= and_s1();
         s1_copy <= a_copy;
         s2_copy <= pass(s1_copy);
     end

@@ -1,0 +1,6 @@
+# Separate post-reset interval. Do not combine with the PLIC reset experiment.
+current_design top_earlgrey
+clock -name clk_main_i -domain MAIN
+set_case_analysis -name u_keymgr.rst_ni -value 1
+set_case_analysis -name u_flash_ctrl.rst_ni -value 1
+set_case_analysis -name u_flash_eflash.rst_ni -value 1

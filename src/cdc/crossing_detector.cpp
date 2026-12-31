@@ -6,6 +6,7 @@
 #include <cmath>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace sv_cdccheck {
 
@@ -137,6 +138,51 @@ bool ClockDatabase::sameGateOrigin(const FFNode& launch, const FFNode& capture) 
     });
 }
 
+bool ClockDatabase::sameFifoReadClock(const FFNode& pointer, const FFNode& capture) const {
+    if (sameGateOrigin(pointer, capture))
+        return true;
+    if (verified_gate_masters.empty() || !pointer.domain || !capture.domain ||
+        pointer.domain->edge != capture.domain->edge)
+        return false;
+
+    // Only bridge a generated-clock boundary if the declaration and
+    // physical gate chain agree. Stop at the first non-unit origin.
+    std::unordered_set<const ClockSource*> lineage;
+    auto trace = [&](const FFNode& ff) -> GateBranch {
+        const auto event = gate_branches.find(ff.clock_path);
+        if (event == gate_branches.end())
+            return {};
+        GateBranch branch = event->second;
+        const auto* source = ff.domain->source;
+        std::unordered_set<const ClockSource*> seen;
+        while (source && !source->is_unsafe_comb_clock && seen.insert(source).second) {
+            if (source->type == ClockSource::Type::Generated && !source->master)
+                break;
+            const auto net = net_by_path.find(branch.origin);
+            if (net == net_by_path.end() || net->second->source != source)
+                break;
+            lineage.insert(source);
+            const auto link = verified_gate_masters.find(branch.origin);
+            if (link == verified_gate_masters.end())
+                return branch;
+            branch.gated |= link->second.gated;
+            branch.origin = link->second.origin;
+            source = source->master;
+        }
+        return {};
+    };
+    const auto from = trace(pointer);
+    const auto to = trace(capture);
+    if (from.origin.empty() || from.origin != to.origin || !(from.gated || to.gated) || lineage.size() < 2)
+        return false;
+    // A shared generated master creates a Divided record. An explicit
+    // async/exclusive group or YAML constraint anywhere in the chain wins.
+    return std::ranges::none_of(relationships, [&](const auto& rel) {
+        return (rel.sdc_declared || rel.relationship != DomainRelationship::Type::Divided) && lineage.contains(rel.a) &&
+               lineage.contains(rel.b);
+    });
+}
+
 CrossingDetector::CrossingDetector(const std::vector<FFEdge>& edges,
                                    const ClockDatabase& clock_db)
     : edges_(edges), clock_db_(clock_db) {}
@@ -159,14 +205,20 @@ void CrossingDetector::analyze() {
         if (net->is_gated)
             gated.insert(net->source);
     const auto names = clock_db_.constraintSources();
-    for (auto& edge : edges_) {
-        if (!edge.source || !edge.dest) continue;
-        if (!edge.source->domain || !edge.dest->domain) continue;
-
-        if (clock_db_.sameCaptureDomain(*edge.source->domain, *edge.dest->domain))
-            continue;
-
-        CrossingReport report;
+    // Most edges in a large design can be local. Collect only crossing
+    // pointers so we size the reports without repeating the domain check.
+    std::vector<const FFEdge*> candidates;
+    for (const auto& edge : edges_) {
+        if (edge.source && edge.dest && edge.source->domain && edge.dest->domain &&
+            !clock_db_.sameCaptureDomain(*edge.source->domain, *edge.dest->domain))
+            candidates.push_back(&edge);
+    }
+    // Leave modest headroom for later clock, reset and port findings.
+    // An exact fit would relocate the whole report on the first append.
+    crossings_.reserve(crossings_.size() + candidates.size() + candidates.size() / 8);
+    for (const auto* candidate : candidates) {
+        const auto& edge = *candidate;
+        auto& report = crossings_.emplace_back();
         report.source_domain = edge.source->domain;
         report.dest_domain = edge.dest->domain;
         report.source_signal = edge.source->hier_path;
@@ -226,17 +278,13 @@ void CrossingDetector::analyze() {
             report.sdc_max_delay_datapath_only = declaredMaxDelay->datapath_only;
         }
 
-        // A multicycle path relaxes which STA edges are checked; it does
-        // not synchronize anything. Record the declared setup/hold pair
-        // for this clock pair as context (a setup and a hold declaration
-        // together are the normal form, not a conflict), without ever
-        // changing the category below. Two declarations of the same kind,
-        // or a clock name resolving to multiple sources, is ambiguous and
-        // no cycle count is selected -- same policy as set_max_delay.
+        // Keep the STA reference of each check independently. A duplicate
+        // kind or ambiguous clock name invalidates the entire pair.
         for (const auto& constraint : multicycle_paths_) {
             if (!report.source_domain->source || !report.dest_domain->source ||
                 constraint.from != report.source_domain->source->name ||
-                constraint.to != report.dest_domain->source->name || constraint.cycles <= 0)
+                constraint.to != report.dest_domain->source->name || constraint.cycles < 0 ||
+                (constraint.cycles == 0 && !constraint.hold))
                 continue;
             const auto* from = names.at(constraint.from);
             const auto* to = names.at(constraint.to);
@@ -244,6 +292,8 @@ void CrossingDetector::analyze() {
                 report.sdc_multicycle_ambiguous = true;
                 report.sdc_multicycle_setup_cycles.reset();
                 report.sdc_multicycle_hold_cycles.reset();
+                report.sdc_multicycle_setup_start.reset();
+                report.sdc_multicycle_hold_start.reset();
                 report.sdc_multicycle_start_referenced = false;
             };
             if (!from || !to) {
@@ -253,12 +303,15 @@ void CrossingDetector::analyze() {
             if (from != report.source_domain->source || to != report.dest_domain->source)
                 continue;
             auto& slot = constraint.hold ? report.sdc_multicycle_hold_cycles : report.sdc_multicycle_setup_cycles;
-            if (slot) {
+            if (slot || (constraint.start && constraint.end)) {
                 markAmbiguous();
                 break;
             }
             slot = constraint.cycles;
-            report.sdc_multicycle_start_referenced = report.sdc_multicycle_start_referenced || constraint.start;
+            auto& reference = constraint.hold ? report.sdc_multicycle_hold_start : report.sdc_multicycle_setup_start;
+            if (constraint.start || constraint.end)
+                reference = constraint.start;
+            report.sdc_multicycle_start_referenced |= constraint.start;
         }
 
         if (isIsochronousHandshakePair(edge)) {
@@ -271,7 +324,6 @@ void CrossingDetector::analyze() {
                 "[Ac_cdc01] Intentional isochronous handshake primitive detected — verify primitive assumptions and integration constraints";
             report.rationale =
                 "Recognized isochronous_4phase_handshake by primitive name plus src_req_q/dst_req_q or dst_ack_q/src_ack_q structural signature in the same instance; downgrade to informational review.";
-            crossings_.push_back(std::move(report));
             continue;
         }
 
@@ -285,7 +337,6 @@ void CrossingDetector::analyze() {
                 "[Ac_cdc01] Intentional syncreg primitive detected — verify the primitive is used as the designed CLKA/CLKB synchronizer";
             report.rationale =
                 "Recognized syncreg by primitive name plus regA/regB structural signature in the same instance; downgrade to informational review.";
-            crossings_.push_back(std::move(report));
             continue;
         }
 
@@ -304,7 +355,29 @@ void CrossingDetector::analyze() {
             report.category = ViolationCategory::Violation;
             report.id = "VIOLATION-" + std::to_string(++violation_counter_);
             report.rule = "Ac_cdc01";
-            if (edge.dest->width > 1) {
+            const auto& paths = clock_db_.phase_paths;
+            auto src = paths.find(edge.source->clock_path);
+            auto dst = paths.find(edge.dest->clock_path);
+            if (src != paths.end() && dst != paths.end() && src->second.root == dst->second.root &&
+                (src->second.live() || dst->second.live()) &&
+                !clock_db_.isSdcDeclaredRelationship(report.source_domain, report.dest_domain)) {
+                // Equal polarity expressions (possibly complemented) give
+                // a fixed nominal relationship while the controls hold.
+                const auto delta = src->second.polarity ^ dst->second.polarity;
+                std::optional<bool> opposite;
+                if (delta <= 1)
+                    opposite = (report.source_domain->edge != report.dest_domain->edge) != bool(delta);
+                report.dynamic_phase = std::make_shared<CrossingReport::DynamicPhase>(
+                    src->second.root, src->second.live(), dst->second.live(), opposite, src->second.controls,
+                    dst->second.controls);
+            }
+            // A packed register can receive separate scalar crossings from unrelated sources.
+            const bool scalarLane = edge.source->width == 1 && !edge.bit_mapping_partial &&
+                                    edge.bit_routes.size() == 1 && edge.bit_routes.front().positional &&
+                                    !edge.bit_routes.front().control &&
+                                    edge.bit_routes.front().dst_hi - edge.bit_routes.front().dst_lo == 1;
+            const bool bus = edge.dest->width > 1 && !scalarLane;
+            if (bus) {
                 report.recommendation =
                     "[Ac_cdc01] Review the clock relationship and use a coherent multi-bit CDC scheme "
                     "(bundled-data handshake, async FIFO, or validated Gray-coded protocol) at " +
@@ -317,7 +390,7 @@ void CrossingDetector::analyze() {
             }
             report.rationale =
                 "Source and destination domains are treated as asynchronous; CDC synchronization is required.";
-            if (edge.dest->width > 1)
+            if (bus)
                 report.rationale += " Independent bit synchronizers alone do not prove coherent bus capture.";
         } else if (relationship && (*relationship == DomainRelationship::Type::PhysicallyExclusive ||
                                     *relationship == DomainRelationship::Type::LogicallyExclusive)) {
@@ -370,6 +443,14 @@ void CrossingDetector::analyze() {
             }
         }
 
+        if (const auto& read = edge.dest->blocking_read) {
+            report.blocking_read = read;
+            report.rationale +=
+                " " + report.dest_signal + " reads " + read->signal +
+                " after a blocking update on the same edge. This read adds no separate sampling stage before " +
+                report.dest_signal + ".";
+        }
+
         // Ac_cdc08 review hint: a direct fast-to-slow transfer between
         // related clocks can change more than once per destination cycle.
         // The periods justify a stability question, never a safe verdict:
@@ -395,8 +476,11 @@ void CrossingDetector::analyze() {
         // proven here, so this hint never downgrades the crossing.
         if (report.category == ViolationCategory::Violation && edge.dest->width > 1) {
             std::string controls;
+            const auto* reset = clock_db_.declaredReset(*edge.dest);
             for (const auto& signal : report.capture_conditions) {
-                if (ClockTreeAnalyzer::isResetName(signal))
+                const auto leaf = leafSignalName(signal); // an interface signal has its full path
+                if (ClockTreeAnalyzer::isResetName(leaf) ||
+                    (reset && leaf == leafSignalName(edge.dest->async_guard.path)))
                     continue;
                 if (!controls.empty())
                     controls += ", ";
@@ -448,34 +532,36 @@ void CrossingDetector::analyze() {
         }
         if (report.sdc_multicycle_setup_cycles || report.sdc_multicycle_hold_cycles) {
             report.rationale += " A declared SDC multicycle path (";
-            bool first = true;
-            if (report.sdc_multicycle_setup_cycles) {
-                report.rationale += "setup " + std::to_string(*report.sdc_multicycle_setup_cycles) +
-                                    (*report.sdc_multicycle_setup_cycles == 1 ? " cycle" : " cycles");
-                first = false;
-            }
-            if (report.sdc_multicycle_hold_cycles) {
-                report.rationale += std::string(first ? "" : ", ") + "hold " +
-                                    std::to_string(*report.sdc_multicycle_hold_cycles) +
-                                    (*report.sdc_multicycle_hold_cycles == 1 ? " cycle" : " cycles");
-            }
-            if (report.sdc_multicycle_start_referenced)
-                report.rationale += ", start-referenced";
-            report.rationale += ") relaxes STA capture edges; it does not establish synchronization or CDC "
-                                "safety. Verify the source data stays stable for the declared window and the "
-                                "hold relationship in STA.";
+            auto describe = [&](const char* kind, int cycles, std::optional<bool> start) {
+                report.rationale += kind;
+                report.rationale += std::to_string(cycles) + (cycles == 1 ? " cycle" : " cycles");
+                if (start.has_value())
+                    report.rationale += *start ? " -start" : " -end";
+                else
+                    report.rationale += " (reference unspecified)";
+            };
+            if (report.sdc_multicycle_setup_cycles)
+                describe("setup ", *report.sdc_multicycle_setup_cycles, report.sdc_multicycle_setup_start);
+            if (report.sdc_multicycle_setup_cycles && report.sdc_multicycle_hold_cycles)
+                report.rationale += ", ";
+            if (report.sdc_multicycle_hold_cycles)
+                describe("hold ", *report.sdc_multicycle_hold_cycles, report.sdc_multicycle_hold_start);
+            report.rationale += ") specifies timing intent. It does not establish synchronization or CDC safety. "
+                                "Verify data stability and check the setup and hold edges in STA.";
             report.recommendation += ". Review the SDC multicycle path independently of CDC classification";
         } else if (report.sdc_multicycle_ambiguous) {
-            report.rationale += " Multiple SDC multicycle-path constraints match this clock pair; "
-                                "the active timing requirement is unresolved.";
+            report.rationale += " A clock name or SDC multicycle declaration is ambiguous for this clock pair. "
+                                "The active timing requirement is unresolved.";
         }
-
-        crossings_.push_back(std::move(report));
     }
 }
 
 std::vector<CrossingReport> CrossingDetector::getCrossings() const {
     return crossings_;
+}
+
+std::vector<CrossingReport> CrossingDetector::releaseCrossings() {
+    return std::exchange(crossings_, {});
 }
 
 } // namespace sv_cdccheck

@@ -105,27 +105,43 @@ std::vector<CouplingEdge> AnalysisEngine::computeCoupling(const ReportData& data
     return result;
 }
 
-std::vector<RiskItem> AnalysisEngine::classifyRisks(const std::vector<Issue>& issues) const {
-    std::vector<RiskItem> result;
-    result.reserve(issues.size());
+// A stricter gate can promote extensions to errors. Check the actual bit flow.
+static void classifyWidth(RiskItem& item, const ConnectionGraph& graph) {
+    const auto& issue = item.issue;
+    bool truncates = false;
+    const auto actual = graph.implicitWidthChanges.find(issue.port.fullPath());
+    if (actual != graph.implicitWidthChanges.end() && actual->second.dropsOnlyPadding) {
+        item.level = RiskItem::Level::LOW;
+        item.reason = "only padding is discarded";
+        return;
+    }
+    if (const auto& conn = issue.connection) {
+        truncates = conn->narrowing || (!conn->extendedFrom && conn->source.width > conn->dest.width);
+    } else if (actual != graph.implicitWidthChanges.end()) {
+        truncates = issue.port.direction == slang::ast::ArgumentDirection::In ? actual->second.width > issue.port.width
+                                                                              : issue.port.width > actual->second.width;
+    }
+    item.level = truncates ? RiskItem::Level::HIGH : RiskItem::Level::LOW;
+    item.reason = truncates ? "width truncation may silently lose data bits"
+                            : "width extension is typically safe (zero/sign extension)";
+}
 
-    for (const auto& issue : issues) {
+std::vector<RiskItem> AnalysisEngine::classifyRisks(const ReportData& data) const {
+    std::vector<RiskItem> result;
+    result.reserve(data.active.size());
+
+    for (const auto& issue : data.active) {
         RiskItem item;
         item.issue = issue;
 
         switch (issue.type) {
             case Issue::Type::WIDTH_MISMATCH:
-                // Truncation (source wider than dest, or than a narrower net
-                // between them) is HIGH risk; extension is LOW.
-                if (issue.connection.has_value() &&
-                    (issue.connection->narrowing || (!issue.connection->extendedFrom &&
-                                                     issue.connection->source.width > issue.connection->dest.width))) {
-                    item.level = RiskItem::Level::HIGH;
-                    item.reason = "width truncation may silently lose data bits";
-                } else {
-                    item.level = RiskItem::Level::LOW;
-                    item.reason = "width extension is typically safe (zero/sign extension)";
-                }
+                classifyWidth(item, data.graph);
+                break;
+
+            case Issue::Type::MULTIPLE_DRIVERS:
+                item.level = RiskItem::Level::HIGH;
+                item.reason = "overlapping active drivers can resolve to an indeterminate value";
                 break;
 
             case Issue::Type::TYPE_MISMATCH:
@@ -138,9 +154,24 @@ std::vector<RiskItem> AnalysisEngine::classifyRisks(const std::vector<Issue>& is
                 item.reason = "missing protocol signals can cause bus hangs or data corruption";
                 break;
 
+            case Issue::Type::UNDRIVEN_NET:
+                item.level = RiskItem::Level::MEDIUM;
+                item.reason = "an undriven wire can propagate high impedance or unknown data";
+                break;
+
             case Issue::Type::UNDRIVEN_INPUT:
                 item.level = RiskItem::Level::MEDIUM;
                 item.reason = "undriven input will hold an indeterminate value";
+                break;
+
+            case Issue::Type::UNREAD_INPUT:
+                item.level = RiskItem::Level::LOW;
+                item.reason = "no reference to the input was found in the elaborated hierarchy";
+                break;
+
+            case Issue::Type::UNREAD_OUTPUT:
+                item.level = RiskItem::Level::LOW;
+                item.reason = "the local signal has no reader in the elaborated hierarchy";
                 break;
 
             case Issue::Type::DANGLING_OUTPUT:
@@ -190,7 +221,7 @@ AnalysisResult AnalysisEngine::analyze(const ReportData& data) const {
 
     result.moduleHealth = computeModuleHealth(data);
     result.coupling = computeCoupling(data);
-    result.risks = classifyRisks(data.active);
+    result.risks = classifyRisks(data);
 
     // Overall score: average of module scores, or 1.0 if no modules.
     if (result.moduleHealth.empty()) {

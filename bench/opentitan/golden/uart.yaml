@@ -6,3 +6,76 @@ clock_domains:
 domain_pair_probes: []
 known_clean:
   - description: "Single clock domain design"
+
+# UART consumes all eight TX FIFO bits in the parity calculation. These
+# signals can affect the parity pin without being copied to it unchanged.
+known_connections:
+  - source: uart.uart_core.u_uart_txfifo.rdata_o[7:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    source_bits: {low: 0, high: 0}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_core.sv:172-198
+  - source: uart.uart_core.u_uart_txfifo.rdata_o[7:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    source_bits: {low: 1, high: 1}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_core.sv:172-198
+  - source: uart.uart_core.u_uart_txfifo.rdata_o[7:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    source_bits: {low: 2, high: 2}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_core.sv:172-198
+  - source: uart.uart_core.u_uart_txfifo.rdata_o[7:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    source_bits: {low: 3, high: 3}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_core.sv:172-198
+  - source: uart.uart_core.u_uart_txfifo.rdata_o[7:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    source_bits: {low: 4, high: 4}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_core.sv:172-198
+  - source: uart.uart_core.u_uart_txfifo.rdata_o[7:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    source_bits: {low: 5, high: 5}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_core.sv:172-198
+  - source: uart.uart_core.u_uart_txfifo.rdata_o[7:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    source_bits: {low: 6, high: 6}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_core.sv:172-198
+  - source: uart.uart_core.u_uart_txfifo.rdata_o[7:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    source_bits: {low: 7, high: 7}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_core.sv:172-198
+  # Both hierarchy levels represent the same parity mode. The ctrl
+  # register starts at bit 68. Its 16 nco and 2 rxblvl bits precede q.
+  - source: uart.u_reg.reg2hw[126:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 86, high: 86}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_reg_pkg.sv:132-141,307 and uart_core.sv:197
+  - source: uart.u_reg.u_ctrl_parity_odd.q
+    dest: uart.uart_core.uart_tx.wr_parity
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 0}
+    dest_bits: {low: 0, high: 0}
+    evidence: uart_reg_top.sv:967-981 and uart_core.sv:197
+
+forbidden_connections:
+  - source: uart.uart_core.uart_rx.rx_data[7:0]
+    dest: uart.uart_core.uart_tx.wr_parity
+    description: The TX parity expression reads the TX FIFO and parity mode only (uart_core.sv:187-198).

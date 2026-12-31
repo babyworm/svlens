@@ -1,0 +1,9 @@
+capture,lo_q,hi_q
+single_req,1,0
+no_conflict,0,1
+both_set,1,0
+any_set,0,1
+zeros,1,0
+pair,0,1
+blocked,0,0
+total,1,1

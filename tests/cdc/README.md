@@ -27,6 +27,113 @@ more whose assertion checks fewer stages than the chain has
 assertion id with the expected suffix (`_3ff`, `_4ff`, ...) and that every
 flop-chain id's `_<N>ff` equals the crossing's `sync_stages`.
 
+## Paired detection and false-positive checks
+
+Run the CDC pairs and connectivity suites from a configured build.
+
+```bash
+ctest --test-dir build -R '^(cdc_pair_|conn_((port|width|driver)_pairs|origins|partial_inputs|unread|unread_inputs|sgdc_(paths|diff))$)' --output-on-failure
+```
+
+Each [paired](paired/) test starts with an authored RTL example and the SGDC
+used in the comparison. It edits one dependency or clock contract at a time
+in a temporary directory and checks the affected rule, grade and receivers.
+The tests use the public CLI and require no commercial tools.
+
+| Suite | Examples | What changes |
+|---|---:|---|
+| [Crossings](paired/crossings.py) | 12 | Reset membership, pulse encoding, hierarchy, parallel chains and two mixed-protection buses |
+| [Receivers](paired/receivers.py) | 3 | Reset fanout, independent domains and shared inputs across instances |
+| [Ports](paired/ports.py) | 9 | First-stage exposure, enable, XOR, bus copying and missing lanes |
+
+The [structural comparison](../../docs/benchmarks/spyglass-structural-2026-12-22.md)
+started with 43 differences on 22 of these designs. The clock-swap cases
+now require the independent reset receivers. `bus_logic` requires a
+receiver-specific coherency caution. The five output aliases must resolve
+to FFs in the reported paths, even when those paths include other receivers.
+
+The other two designs, `handshake__req_comb_before` and
+`gray_fifo__gray_one_ff`, require separate evidence for bit zero and the
+upper lanes. Both keep the bus violation. A pure permutation in `bus_shift`
+clears the branch violation while keeping the bus skew review. `bus_drop`
+checks the missing, repeated and single-copy lanes separately.
+Further mutations exercise disjoint masks, constant inversion, shared
+qualifiers and first-stage taps. Each mixed transfer remains blocking.
+
+The [SGDC path suite](../test_conn_sgdc.py) changes the wiring and the
+required or forbidden endpoints independently. It checks shared files,
+literal paths, nested outputs, aliases, contested drivers and unsupported
+logic. The [diff suite](../test_conn_sgdc_diff.py) changes a destination
+without touching the physical connections and checks the exit code.
+
+The [port suite](../test_conn_port_pairs.py) repairs one of 26 findings at
+a time across 28 ports and keeps eight clean bindings in scope. The
+[width suite](../test_conn_width_pairs.py) checks 23 loss/control pairs,
+seven padding or extension cases and an arithmetic expression. It also
+checks that `all` with an 8 ns SGDC produces the same connectivity report
+as `conn` under both width policies.
+
+The [partial input suite](../test_conn_partial_inputs.py) checks actual
+wire gaps, constants, replication, unknowns, register branches and the
+4,096-bit tracking boundary. The [origin suite](../test_conn_origins.py)
+separates local reads from bits already diagnosed at a receiver. The
+[unread input suite](../test_conn_unread_inputs.py) covers aliases, array
+indices, generates, assertion guards and unresolved wildcard bindings.
+
+The [driver suite](../test_conn_drivers.py) exercises overlapping slices,
+registered outputs, high impedance, parent bindings and port filters.
+The [origin suite](../test_conn_origins.py) follows missing bits upstream.
+The [unread suite](../test_conn_unread.py) checks optional whole-signal
+warnings with readers, open bindings and assertion-only readers.
+
+The [OpenTitan SPI test](../../bench/opentitan/cdc_audit/test_spi_paths.py)
+uses a [prepared checkout](../../bench/opentitan/README.md) and skips with
+code 77 if the pinned inputs are unavailable. It checks 596 absent paths
+and 198 retained cautions, including 144 unresolved paths monitored for
+changes. Replay an undeclared top_earlgrey JSON report with
+`python3 bench/opentitan/cdc_audit/test_spi_paths.py --report PATH`.
+
+## Data-hold
+
+`hold/` has transfers for the [data-hold check](../../docs/schema/cdc_report.md#data-hold).
+[test_cdc_payload_hold.py](../test_cdc_payload_hold.py) (ctest
+`cdc_payload_hold`) reads the expected verdict from the module name:
+
+| Name | Transfer | Expected |
+|---|---|---|
+| `held_*` | the source keeps the payload | INFO `mux_sync`, or `none` if no capture reads the payload, `proven` |
+| `run_*` | the payload can change before a capture | `violated` with a trace |
+| `open_*` | the search cannot decide | CAUTION or VIOLATION, `unproven` |
+| `raw_*` | held, but under a condition: the capture reads an unsettled signal, the design starts from initial values, or a pin that is not known as a reset stays inactive | VIOLATION, `proven` |
+| `sgdc_*` | depends on the SGDC file in the test | one verdict for each file |
+| others | parameters, or several transfers | the test names each one |
+
+The labels were checked in RTL simulation with random inputs, clock ratios from
+1:12 to 12:1 and clocks that drift against each other. Other resets followed
+`rst_n`, apart from `srst` in `run_*`, and a scan or test mode pin kept one value:
+
+- In `held_*`, no payload changed close to its capture. `held_buffers` has two
+  payloads, and only the one that the capture does not select changed. In
+  `held_other_entry` and `held_own_entry` no capture reads the payload.
+- In `run_*`, the payload did change close to a capture. The exceptions need
+  something that such a simulation does not do by itself:
+  - Two flops read different values of one signal: `run_cleared_copies`,
+    `run_copies_differ`, `run_pin_twice`, `run_split_flags`, `run_split_state`,
+    `run_two_samplers` and `run_two_synchronizers`.
+  - A register is cleared at the edge that reads it: `run_closing_word` and
+    `run_mode_clear`.
+  - The capture is in the first edges after reset, which were not counted:
+    `run_early_pin`.
+- Every trace of `run_*` was repeated edge by edge, from several start states.
+
+[data_hold_guard.sv](hold/data_hold_guard.sv) checks whether a decoded
+grant and its mutually exclusive idle condition let a wide input affect
+a launch. With `Bypass=0`, both the mux and the mask reduce to `d`.
+A capture can still see an update to `d`. At 128 BDD nodes the expected
+data-hold verdict is `violated`. With `Bypass=1` the wide input is live,
+so the same budget leaves the check `unproven`. Both variants have a
+counterexample at the default node limit.
+
 ## Golden file keys
 
 Every `golden/<name>.json` holds:
@@ -69,20 +176,20 @@ anyway) on every rule.
 |------|-------------|----------|--------------------|
 | `Ac_cdc01` | missing 2-FF synchronizer | `02_missing_sync` (1 VIOL) | `27_neg_ac_cdc01_proper_sync` (1 INFO) |
 | `Ac_cdc01` | missing synchronizer with a clock-to-clock `set_multicycle_path` (recorded setup/hold, never a downgrade) | `95_multicycle_missing_sync` (1 VIOL, setup 2 / hold 1 recorded) | `96_neg_multicycle_pin_selector` (pin-targeted declaration skipped with warning, no record; still 1 VIOL) |
-| `Ac_cdc01` | async-FIFO storage data path recognized as a structure (`fifo_structure` annotation; storage VIOLATION becomes INFO `async_fifo`) | `98_neg_async_fifo_binary_ptr` (binary pointers: no recognition, 3 VIOL) | `97_async_fifo_storage_downstream` (dec2gray function proven by evaluation: storage 2 INFO async_fifo, pointers 2 INFO, unrelated level 1 VIOL); `99_neg_async_fifo_fake_gray_function` (dec2gray returns its input: proof rejected, gray evidence named, pointers 2 CAUT Ac_cdc04); `100_async_fifo_depth1` (depth-1 storage[0] plus 1-bit toggle pointers both ways: storage 2 INFO async_fifo, pointers 2 INFO, unrelated level 1 VIOL) |
+| `Ac_cdc01` | async-FIFO storage data path recognized as a structure (`fifo_structure` annotation; storage VIOLATION becomes INFO `async_fifo`) | `98_neg_async_fifo_binary_ptr` (binary pointers: no recognition, 3 VIOL); `99_neg_async_fifo_fake_gray_function` (identity function: no FIFO annotation, 3 VIOL and 2 CAUT) | `97_async_fifo_storage_downstream` (dec2gray function proven by evaluation: storage 2 INFO async_fifo, pointers 2 INFO, unrelated level 1 VIOL); `100_async_fifo_depth1` (depth-1 storage[0] plus 1-bit toggle pointers both ways: storage 2 INFO async_fifo, pointers 2 INFO, unrelated level 1 VIOL) |
 | `Ac_cdc01` | req/ack downstream control tracing (held-data/control traces into a recognized `prim_sync_reqack` destination FSM/ack flop become INFO `handshake`; the req/ack pair is the reported crossing) | `105_neg_reqack_no_sync` (same-named module without synchronizers inside: 4 VIOL); `106_neg_reqack_third_domain` (third-domain control into the ack: 2 VIOL, request-domain traces INFO) | `104_reqack_downstream_control` (spi_host-style held command + ack gated by the synchronized request: 0 VIOL, 2 CAUT named boundary, 12 INFO handshake) |
 | `Ac_cdc01` | single-stage destination FF (insufficient) | `14_single_ff_only` (1 VIOL) | `04_three_ff_sync` (1 INFO) |
 | `Ac_cdc01` | missing synchronizer behind logic at a module boundary | `64_xor_boundary_logic` (8 VIOL), `63_xor_uart_capture` (3 VIOL) | `64_xor_boundary_logic` `u_rx_same` (same clock, no crossing) |
 | `Ac_cdc01` | missing synchronizer behind logic (stays a VIOLATION; the recommendation adds Ac_cdc02) | `65_xor_comb_unsynced` (4 VIOL) | `66_xor_port_expr_sync` (synchronized: 2 CAUT Ac_cdc02) |
 | `Ac_cdc01` | missing synchronizer, the source read in a module function's body (directly, through a nested call or an always_comb, or called in a generate block that declares a signal of the same name) | `func_body_read` (6 VIOL; `test_cdc_cli_usage.sh` checks each source and its line) | `neg_func_body_read` (formals, locals, a package variable, a same-domain bit and a calling generate block's same-named signal are no source; 2 INFO two_ff, one with a function as the second stage's input) |
-| `Ac_cdc01` | missing synchronizer, the flop written through a task's output argument (body read, input argument, always_comb, one bit of a net, an inout argument's incoming value) | `task_output_read` (4 VIOL; `test_cdc_cli_usage.sh` checks each source and its line); `task_inout_read` (a block temporary passed through an inout, an inout copied to an output: 2 VIOL; an inout the task overwrites with a constant: no crossing) | `task_output_read` `s1` (a task writing a 2-FF synchronizer's first stage: 1 INFO two_ff); `task_split_outputs` (each output takes only the input copied to it: 1 INFO two_ff, no crossing into the other output); `task_branch_outputs` (if, case, a module signal, a local, a shadowing generate block, expressions of one argument: 8 INFO two_ff and 1 CAUT Ac_cdc02, no crossing into an output the source does not reach; a module-signal guard, a loop-written output, an argument written in one branch, a module variable the task writes, a wider output, a second condition in an always_comb: 6 VIOL) |
-| `Ac_cdc01` | missing synchronizer, a function body's `q[k]` read with constant arguments (genvar, literal, through a nested call, part-select) | `func_index_arg` (58 VIOL: one bit per call; a run-time argument, an index the body changes, recursion read all of q) | `func_index_arg` (no call reads the bits it does not select; a flop named like the index argument is not read) |
+| `Ac_cdc01` | missing synchronizer, the flop written through a task's output argument (body read, input argument, always_comb, one bit of a net, an inout argument's incoming value) | `task_output_read` (4 VIOL; `test_cdc_cli_usage.sh` checks each source and its line); `task_inout_read` (a block temporary passed through an inout, an inout copied to an output: 2 VIOL; an inout the task overwrites with a constant: no crossing) | `task_output_read` `s1` (a task writing a 2-FF synchronizer's first stage: 1 INFO two_ff); `task_split_outputs` (each output takes only the input copied to it: 1 INFO two_ff, no crossing into the other output); `task_branch_outputs` (if, case, a module signal, a local, a shadowing generate block, expressions of one argument: 8 INFO two_ff and 1 CAUT Ac_cdc02, no crossing into an output the source does not reach; a module-signal guard, a loop-written output, an argument written in one branch, [both the module write and its copy-out](../../bench/cdc_structural/tasks/bindings/branch_effects/words/mixed/README.md#original-receiver-check), a wider output and a second condition in an always_comb give 7 VIOL) |
+| `Ac_cdc01` | missing synchronizer, a function body's `q[k]` read with constant arguments (genvar, literal, through a nested call, part-select) | `func_index_arg` (47 VIOL: one bit per call; a run-time argument, an index the body changes, recursion read all of q, and the bits that never arrive are INFO) | `func_index_arg` (no call reads the bits it does not select; a flop named like the index argument is not read) |
 | `Ac_cdc02` | combinational logic before sync FF | `05_comb_before_sync` (1 CAUT), `66_xor_port_expr_sync` (2 CAUT, logic in a port connection), `94_comb_before_sync_rule` (1 CAUT, rule pinned) | `28_neg_ac_cdc02_clean_path` (1 INFO); logic on a related-clock CAUTION with no synchronizer keeps `Ac_cdc01`: `93_related_clock_comb_logic` (1 CAUT, Ac_cdc08 hint kept) |
 | `Ac_cdc02` | a function that computes (`!a` in its body, `!x` of its argument) at a synchronizer input | `func_logic_sync` (2 CAUT) | `func_logic_sync` `s2_copy` (a function returning its argument between the stages) and `s1_local` (returning a local set to its argument): 2 INFO two_ff; `s2_mid` (logic between the stages: 1 VIOL) |
 | `Ac_cdc03` | reconvergence (separately synchronized signals from a common launch domain join downstream) | `102_ac_cdc03_same_launch_domain` (2 CAUT) | `101_neg_ac_cdc03_async_launch_domains` (asynchronous launch domains join in the receiving domain: 2 INFO, no coherence to lose); `29_neg_ac_cdc03_distinct_pairs` (Ac_cdc03 silent; fan-out CAUT fires instead) |
 | `Ac_cdc06` | FF-generated async reset crossing without a destination reset synchronizer (VIOLATION; gates without `--strict`) | `19_missing_reset_sync` (1 VIOL), `inverted_reset_alias` (runner VIOL) | `30_neg_ac_cdc06_synced_reset` (1 INFO), `80_neg_async_assert_reset_sync` (async-assert/sync-deassert chain stages exempt, 0 crossings); conditional/overwritten inversion unit tests stay unresolved |
 | `Ac_cdc11` | source signal crosses to multiple async domains | `20_fanout_mixed_sync` (1 VIOL + 1 CAUT) | `03_two_ff_sync` (1 INFO, single dest) |
-| `Ac_cdc07` | non-power-of-2 FIFO depth suspected (explicit wrap compare against a depth-named signal guards the pointer load) | `81_ac_cdc07_nonpow2_fifo` (1 CAUT) | `82_neg_ac_cdc07_pow2_fifo` (natural overflow, 1 INFO) |
+| `Ac_cdc07` | non-power-of-2 FIFO storage depth or suspected wrap from a depth-related signal | `81_ac_cdc07_nonpow2_fifo` (1 CAUT) | `82_neg_ac_cdc07_pow2_fifo` (natural overflow, 1 INFO) |
 | `Ac_cdc08` | fast-to-slow related-clock transfer stability hint (rides in the recommendation; SDC periods + generated clock) | `83_ac_cdc08_fast_to_slow` (1 CAUT with hint) | `84_neg_ac_cdc08_slow_to_fast` (1 CAUT, no hint) |
 | `Ac_cdc09` | clock signal used as data input | `85_ac_cdc09_clock_as_data` (1 CAUT) | `86_neg_ac_cdc09_data_sampled` (registered data via 2-FF, 1 INFO) |
 | `Ac_cdc10` | registered data used as an undeclared clock | `87_ac_cdc10_data_as_clock` (1 CAUT) | `88_neg_ac_cdc10_declared_generated` (SDC `create_generated_clock`, 0 crossings) |

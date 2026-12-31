@@ -55,6 +55,19 @@ class GateCDC(unittest.TestCase):
         self.assertNotEqual(row["source_domain"], row["dest_domain"])
         self.assertEqual(self.report(GATE + TOP, 0, "--ignore-gated"), [])
 
+    def test_latch_styles(self):
+        # As the PULP, Ibex and VeeR cells write it.
+        for latch in ("always_latch begin if (clk_i == 1'b0) held <= en_i; end", "always @* begin if (!clk_i) held = en_i; end",
+                      "always @(clk_i, en_i) begin if (!clk_i) held = en_i; end"):
+            gate = f"module prim_clock_gating(input clk_i, en_i, output clk_o); reg held; {latch} assign clk_o = clk_i & held; endmodule"
+            with self.subTest(latch=latch):
+                rows = self.report(gate + TOP, 0, "--extended-checks")
+                self.assertEqual([(r["dest"], r["rule"], r["relationship"]) for r in rows if r["category"] != "INFO" or
+                                  r["rule"] == "Ac_cdc01"], [("top.q", "Ac_cdc01", "gated")])
+                high = gate.replace("== 1'b0", "== 1'b1").replace("(!clk_i)", "(clk_i)")
+                rows = self.report(high + TOP, 1)
+                self.assertEqual([(r["dest"], r["relationship"]) for r in rows], [("top.q", "asynchronous")])
+
     def test_gated_fanout_is_not_async_fanout(self):
         rtl = GATE + """
 module sink(input logic clk, d, output logic q);
@@ -84,14 +97,28 @@ endmodule
             (GATE.replace("held & clk_i", "en_i & clk_i"), TOP),
             (GATE.replace("!clk_i", "clk_i"), TOP),
             (GATE.replace("!clk_i", "!en_i"), TOP),
-            (GATE.replace("held & clk_i", "held ? clk_i : en_i"), TOP),
-            (GATE.replace("held & clk_i", "~clk_i"), TOP),
             (GATE, TOP.replace("posedge gated", "negedge gated")),
             (GATE, TOP.replace("u_gate(clk_i", "u_gate(clk_b")),
         ):
             with self.subTest(gate=gate, top=top):
                 rows = self.report(gate + top, 1, "--ignore-gated")
                 self.assertEqual([(r["dest"], r["category"]) for r in rows], [("top.q", "VIOLATION")])
+
+    def test_inverter_in_gate_wrapper_still_requires_half_cycle_review(self):
+        # The wrapper's latch is unused. Both spellings capture on the same falling edge.
+        gate = GATE.replace("held & clk_i", "~clk_i")
+        for event in ("posedge gated", "negedge clk_i"):
+            with self.subTest(event=event):
+                rows = self.report(gate + TOP.replace("posedge gated", event), 1, "--ignore-gated")
+                self.assertEqual([(r["dest"], r["category"], r["relationship"]) for r in rows],
+                                 [("top.q", "CAUTION", "same_source")])
+
+    def test_dynamic_mux_in_gate_has_separate_data_and_clock_findings(self):
+        gate = GATE.replace("held & clk_i", "held ? clk_i : en_i")
+        rows = self.report(gate + TOP, 2, "--ignore-gated")
+        self.assertCountEqual([(r["source"], r["dest"], r["rule"], r["category"]) for r in rows],
+                              [("top.src", "top.q", "Ac_cdc01", "VIOLATION"),
+                               ("top.gated", "top.q", "Ac_cdc05", "VIOLATION")])
 
     def test_divider_clocked_by_another_input(self):
         rtl = """

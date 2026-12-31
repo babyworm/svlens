@@ -37,6 +37,10 @@ public:
     bool compile(const std::vector<std::string>& args,
                  std::string* errorMessage = nullptr);
 
+    /// Check all elaborated roots and run slang's post-elaboration passes.
+    /// Returns 1 on compiler diagnostics, 255 on invalid options or input.
+    int check(const std::vector<std::string>& args, std::string& errorMessage);
+
     [[nodiscard]] bool hasCompilation() const { return compilation_ != nullptr; }
 
     slang::ast::Compilation& compilation();
@@ -57,6 +61,8 @@ public:
     const slang::ast::InstanceSymbol* findTopInstance(std::string_view topName) const;
 
 private:
+    bool loadSources(const std::vector<std::string>& args, std::string* errorMessage);
+    bool failWithHints(std::string_view message, std::string* errorMessage);
     static bool fail(std::string_view message, std::string* errorMessage);
     void emit(std::string text);
     std::string reportCompilationErrors(size_t errorCount);

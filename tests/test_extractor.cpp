@@ -1923,7 +1923,8 @@ TEST_CASE("Extractor: dynamic unpacked-array write reaches each possible consume
 
     bool zero = false;
     bool one = false;
-    bool portDynamic = false;
+    std::set<int64_t> dynamicOffsets;
+    std::set<int64_t> fixedOffsets;
     for (const auto& conn : graph.connections) {
         const auto source = conn.source.fullPath();
         const auto dest = conn.dest.fullPath();
@@ -1940,16 +1941,33 @@ TEST_CASE("Extractor: dynamic unpacked-array write reaches each possible consume
             zero |= dest == "dynamic_array_write_top.u_zero.i_data";
             one |= dest == "dynamic_array_write_top.u_one.i_data";
         }
-        if (source == "dynamic_array_write_top.u_port_source.o_data" &&
-            dest == "dynamic_array_write_top.u_port_dynamic.i_data") {
+        if (source != "dynamic_array_write_top.u_port_source.o_data")
+            continue;
+        if (dest == "dynamic_array_write_top.u_port_dynamic.i_data") {
             CHECK(conn.kind == ConnectionKind::Approximate);
-            CHECK_FALSE(conn.sourceBits);
-            portDynamic = true;
+            if (!conn.sourceBits) {
+                CHECK_FALSE(conn.destBits);
+                continue;
+            }
+            dynamicOffsets.insert(conn.sourceBits->low);
+        } else if (dest == "dynamic_array_write_top.u_port_zero.i_data" ||
+                   dest == "dynamic_array_write_top.u_port_one.i_data") {
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.sourceBits);
+            CHECK(conn.sourceBits->low == (dest == "dynamic_array_write_top.u_port_zero.i_data" ? 8 : 0));
+            fixedOffsets.insert(conn.sourceBits->low);
+        } else {
+            continue;
         }
+        REQUIRE(conn.destBits);
+        CHECK(conn.sourceBits->high == conn.sourceBits->low + 7);
+        CHECK(conn.destBits->low == 0);
+        CHECK(conn.destBits->high == 7);
     }
     CHECK(zero);
     CHECK(one);
-    CHECK(portDynamic);
+    CHECK(dynamicOffsets == std::set<int64_t>{0, 8});
+    CHECK(fixedOffsets == std::set<int64_t>{0, 8});
 }
 
 TEST_CASE("Extractor: concatenations preserve positional bit flow through chains", "[extractor][slice][concat]") {
@@ -2109,7 +2127,17 @@ TEST_CASE("Extractor: constant unpacked-array elements retain positional bit flo
     for (const auto& conn : graph.connections) {
         if (conn.source.fullPath() == "unpacked_array_element_top.u_whole.o_data" &&
             conn.dest.fullPath() == "unpacked_array_element_top.u_whole_sink.i_data") {
-            CHECK(conn.kind == ConnectionKind::Approximate);
+            if (!conn.sourceBits) {
+                CHECK(conn.kind == ConnectionKind::Approximate);
+                CHECK_FALSE(conn.destBits);
+                continue;
+            }
+            CHECK(conn.kind == ConnectionKind::Direct);
+            REQUIRE(conn.destBits);
+            CHECK(conn.sourceBits->low == 0);
+            CHECK(conn.sourceBits->high == 7);
+            CHECK(conn.destBits->low == 0);
+            CHECK(conn.destBits->high == 7);
             foundWholeArrayPort = true;
         }
         if (conn.source.fullPath() == "unpacked_array_element_top.u_other.o_data" &&
@@ -2667,6 +2695,63 @@ TEST_CASE("Extractor: a net narrower than both ports is a truncation, not a full
         CHECK(v.issues[0].detail == fmt::format("Zero-extension: {} bits → {} bits", from, to));
         REQUIRE(v.risks.size() == 1);
         CHECK(v.risks[0].level == RiskItem::Level::LOW);
+    }
+}
+
+TEST_CASE("Extractor: implicit port widths survive a missing peer or a wider link", "[extractor][width][binding]") {
+    auto result = compileFile("sv/width_narrow_net.sv");
+    REQUIRE(result);
+    SECTION("boundary and local connections, with an explicit cast control") {
+        const auto graph = ConnectionExtractor(*result.compilation, "width_boundary_top").extract();
+        ReportData data;
+        data.graph = graph;
+        data.active = WidthChecker().check(graph);
+        REQUIRE(data.active.size() == 5);
+        std::set<std::string> names;
+        for (const auto& issue : data.active) {
+            names.insert(issue.subject());
+            if (issue.port.instancePath == "width_boundary_top.u_signed") {
+                CHECK(issue.severity == Issue::Severity::INFO);
+                CHECK(issue.detail.starts_with("Sign-extension: 4 bits → 8 bits"));
+            } else if (issue.port.portName == "i_data") {
+                CHECK(issue.severity == Issue::Severity::WARN);
+                CHECK(issue.detail.starts_with("Zero-extension: 4 bits → 8 bits"));
+            } else {
+                CHECK(issue.severity == Issue::Severity::ERROR);
+                CHECK(issue.detail.starts_with("Truncation: 8 bits → 4 bits"));
+            }
+            CHECK_FALSE(issue.connection);
+        }
+        CHECK(names == std::set<std::string>{"width_boundary_top.u_in.i_data", "width_boundary_top.u_local_in.i_data",
+                                             "width_boundary_top.u_signed.i_data", "width_boundary_top.u_out.o_data",
+                                             "width_boundary_top.u_local_out.o_data"});
+        const auto risks = AnalysisEngine().analyze(data).risks;
+        CHECK(std::ranges::count_if(risks, [](const auto& r) { return r.level == RiskItem::Level::HIGH; }) == 2);
+    }
+    SECTION("a padded link preserves all driver bits") {
+        const auto graph = ConnectionExtractor(*result.compilation, "width_padded_top").extract();
+        const auto issues = WidthChecker().check(graph);
+        REQUIRE(issues.size() == 1);
+        CHECK(issues[0].severity == Issue::Severity::WARN);
+        REQUIRE(issues[0].connection);
+        CHECK(issues[0].detail.find("12 bits") != std::string::npos);
+        CHECK(issues[0].detail.find("lost") == std::string::npos);
+    }
+    SECTION("measure a concatenation or cast after explicit sizing and before port conversion") {
+        const auto graph = ConnectionExtractor(*result.compilation, "width_expression_top").extract();
+        const auto issues = WidthChecker().check(graph);
+        REQUIRE(issues.size() == 3);
+        for (const auto& issue : issues) {
+            if (issue.port.instancePath == "width_expression_top.u_big") {
+                CHECK(issue.severity == Issue::Severity::ERROR);
+                CHECK(issue.detail.starts_with("Truncation: 10 bits → 8 bits"));
+            } else {
+                CHECK((issue.port.instancePath == "width_expression_top.u_concat" ||
+                       issue.port.instancePath == "width_expression_top.u_small"));
+                CHECK(issue.severity == Issue::Severity::WARN);
+                CHECK(issue.detail.starts_with("Zero-extension: 4 bits → 8 bits"));
+            }
+        }
     }
 }
 

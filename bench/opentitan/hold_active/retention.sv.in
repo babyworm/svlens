@@ -1,0 +1,27 @@
+// Each D bit and pad sleep-enable bit is independent of all other inputs.
+module retention #(
+  @SIZES@
+) (
+  input logic clk_i, rst_ni, sleep_en_i,
+  input logic [NMioPads-1:0] mio_enable, mio_out_retreg_d, mio_oe_retreg_d,
+  input logic [NDioPads-1:0] dio_enable, dio_out_retreg_d, dio_oe_retreg_d,
+  output logic any_changed, all_changed
+);
+  logic sleep_trig, sleep_en_q;
+  logic [NMioPads-1:0] mio_sleep_trig, mio_out_retreg_q, mio_oe_retreg_q;
+  logic [NDioPads-1:0] dio_sleep_trig, dio_out_retreg_q, dio_oe_retreg_q;
+  for (genvar k = 0; k < NMioPads; k++) begin
+    @MIO_GUARD@
+  end
+  for (genvar k = 0; k < NDioPads; k++) begin
+    @DIO_GUARD@
+  end
+
+@SLEEP@
+
+  logic [2*(NMioPads+NDioPads)-1:0] pads, prev_pads;
+  assign pads = {mio_out_retreg_q, mio_oe_retreg_q, dio_out_retreg_q, dio_oe_retreg_q};
+  always_ff @(posedge clk_i) prev_pads <= pads;
+  assign any_changed = |(pads ^ prev_pads);
+  assign all_changed = &(pads ^ prev_pads);
+endmodule

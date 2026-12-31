@@ -1,0 +1,11 @@
+mode,name,offsets
+0,call_port,1 2 3 4 5 6 7 8 10 11 12
+1,concat_port,1 2 3 4 5 6 7 8 10 11 12
+2,call_local,1 2 3 4 5 6 7 8 10 11 12
+3,concat_local,1 2 3 4 5 6 7 8 10 11 12
+4,even,1 4 6 8 10 12
+5,odd,2 3 5 7 11 12
+6,command_only,3 4 5 6 7 8 10 11 12
+7,check_only,1 2 12
+8,wire_port,1 2 3 4 5 6 7 8 10 11 12
+9,zero_pad_port,1 2 3 4 5 6 7 8 10 11 12

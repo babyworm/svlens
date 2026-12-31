@@ -1,0 +1,4 @@
+725fb2eaf4f24e069c3cfa540e25d640860aa7574f08f56f0ccd3839ddbd68ce  hw/ip/pinmux/rtl/pinmux.sv
+4379ef5285cca1229fe0eef00cd77e1b323ec46e4e48a7cba1f113a19f9d1ddb  hw/ip/pinmux/rtl/pinmux_strap_sampling.sv
+40a1503672faac228c167a52ad6c8fa940bcf17f8d209c519b3b395458a54c4c  hw/top_earlgrey/rtl/autogen/top_earlgrey.sv
+9bd3dfe6121a694f8c5c8cd90f4453638c77377d2e7016d051e603fd13afc6bc  hw/top_earlgrey/rtl/autogen/top_earlgrey_pkg.sv

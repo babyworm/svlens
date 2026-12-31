@@ -1,0 +1,6 @@
+read_json bank.json
+read_verilog -sv readbuf.sv
+prep -top history -flatten
+opt -full
+check -assert
+sat -seq 29 -set rst 1 -set-at 1 rst 0 -set csb 0 -set-at 1 csb 1 -set-at 28 csb 1 -set-at 29 csb 1 -prove-skip 28 -prove idx 0 -falsify -show-inputs -show-outputs -dump_vcd selected.vcd

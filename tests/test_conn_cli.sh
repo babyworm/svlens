@@ -234,11 +234,66 @@ json "$T/narrow/connect_report.json" '[(c["source_bits"], c["dest_bits"], c["nar
 json "$T/narrow/connect_report.json" '[(i["severity"], i["detail"]) for i in r["issues"]] == [
     ("ERROR", "Truncation: 8 bits → 4 bits through net '"'"'narrow_net_top.n'"'"', bits [7:4] lost")]'
 json "$T/narrow/connect_report.json" '[k["level"] for k in r["analysis"]["risks"]] == ["HIGH"]'
+json "$T/narrow/connect_report.json" 'r["issues"][0]["port_widths"] == [
+    {"port":"narrow_net_top.u_s.o_data","direction":"output","formal_width":8,"actual_width":4},
+    {"port":"narrow_net_top.u_k.i_data","direction":"input","formal_width":8,"actual_width":4}]'
+printf 'waivers:\n  - pattern: "narrow_net_top.u_s.o_data"\n    type: WIDTH_MISMATCH\n    reason: test\n' >"$T/narrow.yaml"
+run "$NARROW" --top narrow_net_top --format json --waiver "$T/narrow.yaml" -o "$T/narrow_waived"
+json "$T/narrow_waived/connect_report.json" 'not r["issues"] and len(r["waived_issues"][0]["port_widths"]) == 2'
 grep -qF "| ERROR | WIDTH_MISMATCH | narrow_net_top.u_s.o_data | Truncation: 8 bits → 4 bits through net 'narrow_net_top.n', bits [7:4] lost |" \
     "$T/narrow/connect_report.md" || fail "narrow net: markdown row: $(grep WIDTH "$T/narrow/connect_report.md")"
 run "$NARROW" --top narrow_net_equal_top --format json -o "$T/narrow_equal"
 [ "$RC" -eq 0 ] || fail "net as wide as both ports: exit $RC, want 0"
 json "$T/narrow_equal/connect_report.json" '[("narrowing" in c, c["kind"]) for c in r["connections"]] == [(False, "direct")]'
+
+# Strict width changes the gate severity, not the physical risk of losing bits.
+width_args=("$NARROW" --top width_boundary_top --format json --fail-on error)
+run "${width_args[@]}" -o "$T/normal_width"
+[ "$RC" -eq 2 ] || fail "width default: exit $RC, want only two truncations"
+run "${width_args[@]}" --strict-width -o "$T/strict_width"
+[ "$RC" -eq 5 ] || fail "strict width: exit $RC, want 5 including signed extension"
+python3 - "$T" <<'PY'
+import json, pathlib, sys
+normal, strict = (json.loads((pathlib.Path(sys.argv[1])/folder/"connect_report.json").read_text())
+                  for folder in ("normal_width", "strict_width"))
+assert sorted(i["severity"] for i in normal["issues"]) == ["ERROR", "ERROR", "INFO", "WARN", "WARN"]
+assert strict["issues"] == [dict(i, severity="ERROR") for i in normal["issues"]]
+assert normal["analysis"]["risks"] == strict["analysis"]["risks"]
+assert sorted(i["level"] for i in strict["analysis"]["risks"]) == ["HIGH"]*2 + ["LOW"]*3
+assert all(i["port_widths"] == [{"port": i["port"], "direction": "input" if i["port"].endswith(".i_data") else "output",
+                                 "formal_width": 8, "actual_width": 4}] for i in normal["issues"])
+PY
+run "$NARROW" --top width_padded_top --strict-width --fail-on error --format json -o "$T/strict_pad"
+[ "$RC" -eq 1 ] || fail "strict width padded link: exit $RC"
+json "$T/strict_pad/connect_report.json" '[k["level"] for k in r["analysis"]["risks"]] == ["LOW"]'
+run "$SV" --top "$TOP" --strict-width --format json -o "$T/strict_mixed"
+cmp "$T/baseline.json" "$T/strict_mixed/connect_report.json" || fail "strict width changed unrelated issues"
+expect_error "strict width flag" "--strict-width does not take a value" "$NARROW" --top width_boundary_top --strict-width=1
+expect_error "contradictory width options" "--strict-width conflicts with --no-check-width" \
+    "${width_args[@]}" --strict-width --no-check-width
+"$SVLENS" all "$NARROW" --top width_boundary_top --conn-strict-width --conn-fail-on error \
+    --conn-format json -o "$T/all_width" >"$T/out" 2>"$T/err" && fail "strict all passed"
+json "$T/all_width/svlens_summary.json" 'r["conn_exit_code"] == 5'
+cmp "$T/strict_width/connect_report.json" "$T/all_width/conn/connect_report.json" || fail "all width differs"
+
+# Explicit padding to the formal width is complete even with a peer driver.
+run "$NARROW" --top width_cast_peer_top --strict-width --format json -o "$T/cast_peer"
+json "$T/cast_peer/connect_report.json" 'sorted(i["dest"]["instance"] for i in r["issues"]) == ["width_cast_peer_top.u_implicit", "width_cast_peer_top.u_loss"]'
+json "$T/cast_peer/connect_report.json" '[i.get("port_widths") for i in r["issues"] if i["dest"]["instance"].endswith(".u_loss")] == [None]'
+run "$NARROW" --top width_zero_pad_top --format json -o "$T/zero_pad"
+json "$T/zero_pad/connect_report.json" '[i["port"] for i in r["issues"] if i["severity"]=="WARN"] == ["width_zero_pad_top.u_pad.i_data"]'
+json "$T/zero_pad/connect_report.json" 'sorted(i["port"] for i in r["issues"] if i["severity"]=="ERROR") == ["width_zero_pad_top.u_"+n+".i_data" for n in ("nonzero","partial","unknown")]'
+run "$NARROW" --top width_zero_pad_top --strict-width --fail-on error --format json -o "$T/strict_zero_pad"
+[ "$RC" -eq 4 ] || fail "strict width must retain all four port mismatches"
+json "$T/strict_zero_pad/connect_report.json" 'sorted(i["level"] for i in r["analysis"]["risks"]) == ["HIGH"]*3 + ["LOW"]'
+
+# A cast on one side cannot cancel the implicit port resize on the other.
+run "$NARROW" --top width_equal_cast_top --format json -o "$T/equal_cast"
+json "$T/equal_cast/connect_report.json" 'sorted(i["port"] for i in r["issues"] if i["severity"]=="WARN") == ["width_equal_cast_top.u_out.o_data", "width_equal_cast_top.u_pad.i_data"]'
+json "$T/equal_cast/connect_report.json" '[i["dest"]["instance"] for i in r["issues"] if i["severity"]=="ERROR"] == ["width_equal_cast_top.u_loss"]'
+run "$NARROW" --top width_equal_cast_top --strict-width --format json --fail-on error -o "$T/strict_equal_cast"
+[ "$RC" -eq 3 ] || fail "strict width must retain both implicit resizes and the explicit loss"
+json "$T/strict_equal_cast/connect_report.json" 'sorted(i["level"] for i in r["analysis"]["risks"]) == ["HIGH","LOW","LOW"]'
 
 # Removing only a local tie-off leaves the port edges identical.
 LANES=tests/sv/bit_port_coverage.sv

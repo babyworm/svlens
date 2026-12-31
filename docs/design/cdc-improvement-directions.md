@@ -76,7 +76,11 @@
   ambiguous로 표시하고 사이클 수를 고르지 않음. 핀 타깃/`-through`/엣지
   셀렉터는 경고와 함께 skip. generated SDC+MCP(IO_DIV4_PERI→IO_PERI
   setup2/hold1) top_earlgrey에서 676건 주석, V8,632·C2,360 불변.
-- MCP: set_multicycle_path 기록+판정 반영 여부 결정은 기록만·판정 불변으로 확정.
+- 후속 변경 (JSON 1.6)에서 분주 클록의 방향과 에지별 위상 선언을 지원합니다.
+  MCP의 setup과 hold 기준은 따로 기록하고, 누락된 검사와 예외 중첩은
+  `timing_review`에 표시합니다. 위상 선언과 MCP 모두 CDC 등급을 바꾸지 않습니다.
+  [선언 예시](../waiver-baselines.md#divided-clock-phase)와
+  [검토 코드](../schema/cdc_report.md#crossings)를 참조하세요.
 - 프로토콜/타이밍 검증은 범위 밖 선언 유지 (sign-off 대체 아님과 일관).
 
 ## P7. waiver 자동 제안

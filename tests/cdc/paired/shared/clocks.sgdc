@@ -1,0 +1,4 @@
+current_design top
+clock -name top.ca -domain X -period 6 -edge {0 3}
+clock -name top.cb -domain Y -period 10 -edge {0 5}
+reset -name top.flush -value 1

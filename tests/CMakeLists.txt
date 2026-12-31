@@ -13,6 +13,8 @@ add_executable(svlens-tests
     test_cli_parsers.cpp
     test_cdc_clock_database.cpp
     test_cdc_ast_utils.cpp
+    test_cdc_bit_model.cpp
+    test_cdc_schedule.cpp
     test_cdc_clock_tree.cpp
     test_cdc_ff_classifier.cpp
     test_cdc_filelist.cpp
@@ -57,6 +59,7 @@ add_executable(svlens-tests
     test_integration_advanced.cpp
     test_dot_report.cpp
     test_html_report.cpp
+    test_rtl_context.cpp
     test_graph_diff.cpp
     test_expect_checker.cpp
     test_clock_reset.cpp
@@ -84,7 +87,11 @@ include(Catch)
 # drops the executable bit must not turn into CTest "Permission denied"
 # failures (PR #17 lost 100755 on three scripts that way).
 find_program(BASH_EXECUTABLE bash REQUIRED)
-catch_discover_tests(svlens-tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+# Release and sanitizer jobs can run the same report test concurrently.
+# Keep their temporary report names in separate build directories.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
+catch_discover_tests(svlens-tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    PROPERTIES ENVIRONMENT "TMPDIR=${CMAKE_CURRENT_BINARY_DIR}/tmp")
 add_test(NAME integration_shell
     COMMAND ${BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_integration.sh $<TARGET_FILE:svlens>
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
@@ -151,6 +158,23 @@ add_test(NAME report_convert
             -p test_report_convert.py
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
+add_test(NAME cdc_diagnostics
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_diagnostics.py $<TARGET_FILE:svlens>)
+
+add_test(NAME conn_diagnostics
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_diagnostics.py $<TARGET_FILE:svlens>)
+
+add_test(NAME gui_launch
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_gui.py $<TARGET_FILE:svlens>)
+add_test(NAME gui_picker
+    COMMAND python3 -BI ${CMAKE_CURRENT_SOURCE_DIR}/test_gui_launcher.py)
+
+add_test(NAME agent_connections
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_agent_connections.py $<TARGET_FILE:svlens>)
+
+add_test(NAME agent_review_score
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/agent_review/test_score.py)
+
 add_test(NAME python_api
     COMMAND ${CMAKE_COMMAND} -E env "SVLENS_BINARY=$<TARGET_FILE:svlens>"
             python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/python/tests
@@ -174,14 +198,97 @@ add_test(NAME frontend_inputs
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 
 # --- lane: conn ---
+add_test(NAME conn_ff_trace
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_ff_trace.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_lane_dependencies
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_lane_dependencies.py $<TARGET_FILE:svlens>)
 add_test(NAME conn_bit_paths
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_bit_paths.py $<TARGET_FILE:svlens>)
-foreach(check clock_rules clock_constraints reset_rules reconvergence)
+foreach(check clock_rules clock_constraints reset_rules reconvergence payload_hold delivery mailbox_controls hold_bits hold_ram hold_vcd interfaces)
     add_test(NAME cdc_${check}
         COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_${check}.py $<TARGET_FILE:svlens>)
 endforeach()
+add_test(NAME cdc_data_hold_score
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/data_hold/test_score.py)
+add_test(NAME cdc_data_hold_labels
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/data_hold/test_labels.py)
+add_test(NAME cdc_route_evidence
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_routes.py $<TARGET_FILE:svlens>)
+# More than the default 1500 s for unoptimized and sanitizer builds on slow machines.
+set_tests_properties(cdc_route_evidence PROPERTIES TIMEOUT 3000)
+add_test(NAME cdc_index_read_score
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/cdc_structural/routes/index_reads/test_score_reads.py)
+add_test(NAME cdc_earlgrey_pin_score
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/opentitan/test_score_pins.py)
+add_test(NAME cdc_usb_capture_windows
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_usb_clocks)
+add_test(NAME cdc_usb_ast_clocks
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_usb_ast)
+add_test(NAME cdc_flash_completion
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_flash_completion)
+add_test(NAME cdc_flash_write_pins
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/flash_write)
+add_test(NAME cdc_dual_write_pins
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/dual_write)
+add_test(NAME cdc_ram_read_pins
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/ram_read)
+add_test(NAME cdc_masked_ram_pins
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/masked_ram)
+add_test(NAME cdc_icache_write_pins
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/icache_write)
+add_test(NAME cdc_cpu_capture_controls
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/hold_cpu_controls)
+add_test(NAME cdc_arbiter_control_pins
+    COMMAND python3 -B -m unittest discover -s ${CMAKE_SOURCE_DIR}/bench/opentitan/arbiter_control)
+add_test(NAME cdc_task_bounded
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_task_bounded.py $<TARGET_FILE:svlens>)
 add_test(NAME cdc_boundaries
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_boundaries.py $<TARGET_FILE:svlens>)
+
+# Each case runs both the reported structure and its controls.
+function(add_cdc_pairs suite)
+    string(TOLOWER "${suite}" script)
+    foreach(case IN LISTS ARGN)
+        add_test(NAME cdc_pair_${case}
+            COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/cdc/paired/${script}.py
+                    $<TARGET_FILE:svlens> ${suite}.test_${case})
+    endforeach()
+endfunction()
+add_cdc_pairs(Crossings
+    two_ff__async_reset_from_src handshake__ack_clock_swap gray_fifo__gray_clock_swap
+    handshake__req_comb_before gray_fifo__gray_one_ff
+    pulse__no_toggle reset_sync__one_ff_async_reset reset_sync__fanout_direct_async
+    hier_chain__skip_domain_b hier_chain__wrong_clock_submodule parallel release)
+add_cdc_pairs(Receivers leaf_duet_control leaf_duet_probe shared_pad_probe)
+add_cdc_pairs(Ports logic_alias conditional early_tap leaf_tap bus4 bus_asc bus_shift bus_drop bus_logic)
+add_test(NAME conn_sgdc_diff
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_sgdc_diff.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_sgdc_paths
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_sgdc.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_width_pairs
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_width_pairs.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_driver_pairs
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_drivers.py $<TARGET_FILE:svlens>)
+add_test(NAME network_json_export
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_network_export.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_array_ports
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_arrays.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_partial_inputs
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_partial_inputs.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_origins
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_origins.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_unread_inputs
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_unread_inputs.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_unread
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_unread.py $<TARGET_FILE:svlens>)
+add_test(NAME conn_port_pairs
+    COMMAND python3 -B ${CMAKE_CURRENT_SOURCE_DIR}/test_conn_port_pairs.py $<TARGET_FILE:svlens>)
+
+add_test(NAME cdc_pair_opentitan_spi
+    COMMAND python3 -B ${CMAKE_SOURCE_DIR}/bench/opentitan/cdc_audit/test_spi_paths.py $<TARGET_FILE:svlens>
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(cdc_pair_opentitan_spi PROPERTIES SKIP_RETURN_CODE 77 LABELS "opentitan" TIMEOUT 960)
+
 add_test(NAME cdc_structural
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/test_cdc_structural.py $<TARGET_FILE:svlens>)
 add_test(NAME cdc_gates

@@ -1,0 +1,5 @@
+phase,order,high_samples,usb_edges,capture_step,after_usb9,late_capture,changed_capture,vcd
+early,USU,5,9,15,000,0,0,early_5.vcd
+early,USU,6,9,15,001,1,1,early_6.vcd
+late,UUS,5,10,16,000,0,0,late_5.vcd
+late,UUS,6,10,16,001,1,1,late_6.vcd

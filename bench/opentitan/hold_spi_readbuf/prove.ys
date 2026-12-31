@@ -1,0 +1,7 @@
+read_json bank.json
+read_verilog -sv readbuf.sv
+prep -top step_check -flatten
+opt -full
+check -assert
+sat -set-def-inputs -set scan 5 -set csb 1 -set rst 0 -prove release_n 0 -prove updated 0 -verify
+sat -set-def-inputs -set scan 5 -set csb 1 -set rst 1 -set state[14:0] 0 -prove release_n 1 -prove flip 0 -prove updated 0 -verify

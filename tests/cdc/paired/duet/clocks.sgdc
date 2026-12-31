@@ -1,0 +1,5 @@
+current_design top
+clock -name top.ca -domain X -period 6 -edge {0 3}
+clock -name top.cb -domain Y -period 10 -edge {0 5}
+clock -name top.cc -domain Z -period 14 -edge {0 7}
+reset -name top.kill -value 1

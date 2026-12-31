@@ -20,3 +20,6 @@ bench/opentitan/filelists/
 __pycache__/
 *.pyc
 *.egg-info/
+
+# Local DAC manuscript and experiment notes
+/dac/

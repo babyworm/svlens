@@ -1,0 +1,5 @@
+bank,lsb,width,initial
+top_earlgrey.u_dm_top.i_dm_csrs.dmcontrol_q,0,32,00000000000000000000000000000000
+top_earlgrey.u_dm_top.i_dm_csrs.i_fifo.gen_normal_fifo.fifo_wptr,32,2,00
+top_earlgrey.u_dm_top.i_dm_csrs.i_fifo.gen_normal_fifo.fifo_rptr,34,2,00
+top_earlgrey.u_dm_top.i_dm_csrs.i_fifo.gen_normal_fifo.under_rst,36,1,1

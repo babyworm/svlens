@@ -174,6 +174,8 @@ std::string passThroughFilelist(int argc, const char* const* argv, int& i, std::
 
 std::string usageLine(std::string_view mode) {
     const std::string sources = "--top <module> {-f <filelist> | <SV_FILES...>}";
+    if (mode == "check")
+        return "svlens check [OPTIONS] [--top <module>] {-f <filelist> | <SV_FILES...>}";
     if (mode == "all")
         return "svlens all [OPTIONS] [--conn-* ...] [--cdc-* ...] [--metrics-* ...] " + sources;
     return "svlens " + std::string(mode) + " [OPTIONS] " + sources;
@@ -328,6 +330,21 @@ AllModeArgs routeAllModeArgs(const std::vector<std::string>& args, const std::ve
         if (name == "--version") {
             noValue(name);
             out.showVersion = true;
+            continue;
+        }
+        if (name == "--gui") {
+            noValue(name);
+            out.gui = true;
+            continue;
+        }
+        if (name == "--network-json") {
+            noValue(name);
+            out.networkJson = true;
+            continue;
+        }
+        if (name == "--rtl-context") {
+            noValue(name);
+            out.rtlContext = true;
             continue;
         }
         if (name == "-q" || name == "--quiet") {

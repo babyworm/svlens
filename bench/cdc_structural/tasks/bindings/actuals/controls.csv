@@ -1,0 +1,6 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+effects,unused_result,p_i,data,absent,t_i,absent,data
+effects,evaluate_once,p_i,data,absent,p_i ^ t_i,data,data
+effects,evaluate_twice,p_i,data,absent,(~p_i) ^ t_i,data,data
+schedule,store_first,~p_i,data,absent,p_i,data,absent
+schedule,read_first,~p_i,data,absent,t_i,absent,data

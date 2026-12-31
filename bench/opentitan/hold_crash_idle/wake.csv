@@ -1,0 +1,7 @@
+case,pwr_reg_addr,pwr_reg_wdata,cfg,pwr_reg_error,previous,low_power,record_dis_i,hint_we,hint_d,start,record_d
+wake_other,28,1,1,0,1,0,0,0,0,0,0
+wake_clock,16,16,1,0,0,1,1,1,0,1,0
+wake_locked,16,1,0,0,1,1,0,1,0,0,0
+wake_error,16,1,1,1,1,1,0,0,0,0,0
+wake_set,16,1,1,0,1,1,0,1,1,0,0
+wake_arm,16,16,1,0,0,1,0,1,0,1,1

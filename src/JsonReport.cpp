@@ -44,6 +44,42 @@ struct IssueLocation {
     uint32_t column = 0;
 };
 
+IssueLocation locate(slang::SourceLocation location, const ReportData& data) {
+    if (!data.sourceManager || !location.valid())
+        return {};
+    const auto& manager = *data.sourceManager;
+    const std::string file(manager.getFileName(location));
+    return {file.empty() ? "" : commoncli::reportPath(file), static_cast<uint32_t>(manager.getLineNumber(location)),
+            static_cast<uint32_t>(manager.getColumnNumber(location))};
+}
+
+struct OpenPortContext {
+    const char* kind;
+    const char* description;
+    IssueLocation site;
+};
+
+std::optional<OpenPortContext> openPortContext(const Issue& issue, const ReportData& data) {
+    if (issue.type != Issue::Type::DANGLING_OUTPUT)
+        return std::nullopt;
+    const auto it = data.graph.openPorts.find(issue.subject());
+    if (it == data.graph.openPorts.end())
+        return std::nullopt;
+    const auto site = locate(it->second.location, data);
+    if (site.file.empty() || !site.line || !site.column)
+        return std::nullopt;
+    using Kind = ConnectionGraph::OpenPort::Kind;
+    switch (it->second.kind) {
+    case Kind::ExplicitOpen:
+        return OpenPortContext{"explicit_open", "Explicitly open port", site};
+    case Kind::EmptyPositional:
+        return OpenPortContext{"empty_positional", "Empty positional slot", site};
+    case Kind::Omitted:
+        return OpenPortContext{"omitted", "Port omitted from instance", site};
+    }
+    return std::nullopt;
+}
+
 // File/line/column for an issue. A file is paired with a line only when
 // the line belongs to that file: text-anchored findings carry their own
 // file; otherwise the port location supplies the file, and an explicit
@@ -55,19 +91,13 @@ IssueLocation locate(const Issue& issue, const ReportData& data) {
         loc.file = commoncli::reportPath(issue.file);
         return loc;
     }
-    if (!data.sourceManager || !issue.port.location.valid())
+    const auto port = locate(issue.port.location, data);
+    if (issue.lineNumber != 0 && issue.lineNumber != port.line)
         return loc;
-    const auto& manager = *data.sourceManager;
-    const auto portLine = static_cast<uint32_t>(manager.getLineNumber(issue.port.location));
-    if (issue.lineNumber != 0 && issue.lineNumber != portLine)
-        return loc;
-    const std::string filename(manager.getFileName(issue.port.location));
-    if (!filename.empty())
-        loc.file = commoncli::reportPath(filename);
-    if (loc.line == 0)
-        loc.line = portLine;
+    loc.file = port.file;
+    loc.line = port.line;
     if (loc.column == 0)
-        loc.column = static_cast<uint32_t>(manager.getColumnNumber(issue.port.location));
+        loc.column = port.column;
     return loc;
 }
 
@@ -92,7 +122,7 @@ void writeWaiver(std::ostream& out, const WaiverRef& w) {
 }
 
 std::vector<BitRange> undrivenBits(const Issue& issue, const ReportData& data) {
-    if (issue.type != Issue::Type::UNDRIVEN_INPUT)
+    if (issue.type != Issue::Type::UNDRIVEN_INPUT && issue.type != Issue::Type::UNDRIVEN_NET)
         return {};
     const auto it = data.graph.undrivenBits.find(issue.subject());
     if (it != data.graph.undrivenBits.end())
@@ -102,11 +132,36 @@ std::vector<BitRange> undrivenBits(const Issue& issue, const ReportData& data) {
     return {};
 }
 
-void writeUndrivenBits(std::ostream& out, const std::vector<BitRange>& bits) {
-    out << "\"undriven_bits\": [";
+void writeBitRanges(std::ostream& out, const std::vector<BitRange>& bits, const char* name) {
+    out << '\"' << name << "\": [";
     for (size_t i = 0; i < bits.size(); ++i)
         out << (i ? ", " : "") << fmt::format("{{\"low\": {}, \"high\": {}}}", bits[i].low, bits[i].high);
     out << "]";
+}
+
+// A path-level loss can span two distinct implicit conversions at the ports.
+void writePortWidths(std::ostream& out, const Issue& issue, const ConnectionGraph& graph) {
+    if (issue.type != Issue::Type::WIDTH_MISMATCH || graph.implicitWidthChanges.empty())
+        return;
+    bool written = false;
+    auto emit = [&](const PortInfo& port) {
+        const auto actual = graph.implicitWidthChanges.find(port.fullPath());
+        if (actual == graph.implicitWidthChanges.end())
+            return;
+        const auto direction = port.direction == slang::ast::ArgumentDirection::In ? "input" : "output";
+        out << (written ? ", " : "      \"port_widths\": [");
+        out << fmt::format("{{\"port\": \"{}\", \"direction\": \"{}\", \"formal_width\": {}, \"actual_width\": {}}}",
+                           escapeJson(actual->first), direction, port.width, actual->second.width);
+        written = true;
+    };
+    if (issue.connection) {
+        emit(issue.connection->source);
+        emit(issue.connection->dest);
+    } else {
+        emit(issue.port);
+    }
+    if (written)
+        out << "],\n";
 }
 
 void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
@@ -116,11 +171,79 @@ void writeIssue(std::ostream& out, const Issue& issue, const ReportData& data) {
     if (!issue.ruleId.empty())
         out << fmt::format("      \"rule_id\": \"{}\",\n", escapeJson(issue.ruleId));
     out << fmt::format("      \"port\": \"{}\",\n", escapeJson(issue.subject()));
+    if (auto open = openPortContext(issue, data)) {
+        out << fmt::format(
+            "      \"open_port\": {{\"kind\": \"{}\", \"file\": \"{}\", \"line\": {}, \"column\": {}}},\n", open->kind,
+            escapeJson(open->site.file), open->site.line, open->site.column);
+    }
+    auto binding = [&](const char* key, const PortInfo& port) {
+        const auto loc = locate(port.binding, data);
+        if (!loc.file.empty() && loc.line)
+            out << fmt::format("      \"{}\": {{\"file\": \"{}\", \"line\": {}, \"column\": {}}},\n", key,
+                               escapeJson(loc.file), loc.line, loc.column);
+    };
+    if (issue.connection) {
+        binding("source_binding", issue.connection->source);
+        binding("dest_binding", issue.connection->dest);
+    } else if (issue.port.binding.valid()) {
+        if (issue.port.direction == slang::ast::ArgumentDirection::In)
+            binding("dest_binding", issue.port);
+        else if (issue.port.direction == slang::ast::ArgumentDirection::Out)
+            binding("source_binding", issue.port);
+    }
+    if (!issue.sgdcTarget.empty())
+        out << fmt::format("      \"sgdc_to\": \"{}\",\n", escapeJson(issue.sgdcTarget));
+    if (!issue.relatedPaths.empty()) {
+        out << "      \"related_paths\": [";
+        for (size_t i = 0; i < issue.relatedPaths.size(); ++i) {
+            const auto& path = issue.relatedPaths[i];
+            out << (i ? ", " : "")
+                << fmt::format("{{\"source\": \"{}\", \"dest\": \"{}\"}}", escapeJson(path.source),
+                               escapeJson(path.dest));
+        }
+        out << "],\n";
+    }
+    writePortWidths(out, issue, data.graph);
+    if (issue.type == Issue::Type::MULTIPLE_DRIVERS) {
+        const auto it = data.graph.driverConflicts.find(issue.subject());
+        if (it != data.graph.driverConflicts.end()) {
+            out << "      ";
+            writeBitRanges(out, it->second.overlap, "driver_overlap");
+            out << ",\n";
+            bool first = true;
+            for (const auto& site : it->second.sites) {
+                const auto loc = locate(site.location, data);
+                if (loc.file.empty() || !loc.line)
+                    continue;
+                out << (first ? "      \"driver_sites\": [" : ", ");
+                first = false;
+                out << fmt::format("{{\"low\": {}, \"high\": {}, \"file\": \"{}\", \"line\": {}, \"column\": {}",
+                                   site.bits.low, site.bits.high, escapeJson(loc.file), loc.line, loc.column);
+                if (!site.port.empty())
+                    out << fmt::format(", \"port\": \"{}\"", escapeJson(site.port));
+                out << "}";
+            }
+            if (!first)
+                out << "],\n";
+        }
+    }
 
     if (const auto bits = undrivenBits(issue, data); !bits.empty()) {
         out << "      ";
-        writeUndrivenBits(out, bits);
+        writeBitRanges(out, bits, "undriven_bits");
         out << ",\n";
+        const auto origins = data.graph.undrivenOrigins.find(issue.subject());
+        if (origins != data.graph.undrivenOrigins.end()) {
+            out << "      \"undriven_origins\": [";
+            bool first = true;
+            for (const auto& [wire, ranges] : origins->second) {
+                out << (first ? "" : ", ") << "{\"signal\": \"" << escapeJson(wire) << "\", ";
+                writeBitRanges(out, ranges, "bits");
+                out << "}";
+                first = false;
+            }
+            out << "],\n";
+        }
     }
 
     if (issue.connection.has_value()) {
@@ -188,7 +311,7 @@ void writeDiffIssues(std::ostream& out, const char* name, const std::vector<Diff
         out << fmt::format(", \"port\": \"{}\"", escapeJson(d.port));
         if (!d.undrivenBits.empty()) {
             out << ", ";
-            writeUndrivenBits(out, d.undrivenBits);
+            writeBitRanges(out, d.undrivenBits, "undriven_bits");
         }
         if (!d.source.empty())
             out << fmt::format(", \"source\": \"{}\"", escapeJson(d.source));
@@ -233,6 +356,54 @@ void writeDiff(std::ostream& out, const ReportData::Diff& diff) {
 
 } // anonymous namespace
 
+std::string issueContext(const Issue& issue, const ReportData& data) {
+    auto at = [](const IssueLocation& loc) {
+        return loc.file.empty() || !loc.line ? std::string() : fmt::format("{}:{}:{}", loc.file, loc.line, loc.column);
+    };
+    auto endpoint = [&](const PortInfo& port) {
+        const auto location = at(locate(port.binding, data));
+        return port.fullPath() + (location.empty() ? "" : " at " + location);
+    };
+    std::string context;
+    if (issue.connection)
+        context = endpoint(issue.connection->source) + " -> " + endpoint(issue.connection->dest);
+    else if (auto open = openPortContext(issue, data))
+        context = fmt::format("{} at {}", open->description, at(open->site));
+    else if (auto binding = at(locate(issue.port.binding, data)); !binding.empty())
+        context = "Binding at " + binding;
+    for (const auto& path : issue.relatedPaths)
+        context += " / " + path.source + " -> " + path.dest;
+    auto append = [&](const std::string& text) {
+        if (!context.empty())
+            context += " / ";
+        context += text;
+    };
+    if (issue.type == Issue::Type::MULTIPLE_DRIVERS) {
+        const auto conflict = data.graph.driverConflicts.find(issue.subject());
+        if (conflict != data.graph.driverConflicts.end()) {
+            for (const auto& site : conflict->second.sites) {
+                const auto location = at(locate(site.location, data));
+                if (!location.empty())
+                    append(fmt::format("{} drives [{}:{}] at {}", site.port.empty() ? "Assignment" : site.port,
+                                       site.bits.high, site.bits.low, location));
+            }
+        }
+    }
+    if (issue.type == Issue::Type::UNDRIVEN_INPUT) {
+        if (issue.severity == Issue::Severity::WARN && data.graph.directInputGaps.contains(issue.subject()))
+            append("direct partial input (--warn-partial-inputs)");
+        const auto origins = data.graph.undrivenOrigins.find(issue.subject());
+        if (origins != data.graph.undrivenOrigins.end()) {
+            for (const auto& [wire, ranges] : origins->second)
+                for (const auto& bits : ranges)
+                    append(fmt::format("Undriven upstream {}[{}:{}]", wire, bits.high, bits.low));
+        }
+    }
+    if (auto location = at(locate(issue, data)); !location.empty() && issue.file.empty())
+        context += (context.empty() ? "Declaration at " : " / declaration at ") + location;
+    return context;
+}
+
 std::unordered_map<std::string, std::string> connectionStatusMap(const std::vector<Issue>& active) {
     std::unordered_map<std::string, std::string> statusMap;
     for (const auto& issue : active) {
@@ -240,6 +411,8 @@ std::unordered_map<std::string, std::string> connectionStatusMap(const std::vect
             const auto& ic = issue.connection.value();
             statusMap.emplace(ic.source.fullPath() + "|" + ic.dest.fullPath(),
                               Issue::typeToString(issue.type)); // first-hit wins
+            for (const auto& path : issue.relatedPaths)
+                statusMap.emplace(path.source + "|" + path.dest, Issue::typeToString(issue.type));
         }
     }
     return statusMap;
@@ -266,6 +439,9 @@ DiffInput diffInputFromReport(const ReportData& data) {
         if (issue.connection) {
             d.source = issue.connection->source.fullPath();
             d.dest = issue.connection->dest.fullPath();
+        } else if (!issue.sgdcTarget.empty()) {
+            d.source = d.port;
+            d.dest = issue.sgdcTarget;
         }
         d.detail = issue.detail;
         d.undrivenBits = undrivenBits(issue, data);
@@ -396,6 +572,22 @@ void JsonReportGenerator::generate(const ReportData& data, std::ostream& out) co
         if (conn.destBits)
             out << fmt::format("      \"dest_bits\": {{\"low\": {}, \"high\": {}}},\n", conn.destBits->low,
                                conn.destBits->high);
+        if (conn.kind == ConnectionKind::Approximate && !conn.destBits && !data.graph.selectorBits.empty()) {
+            auto selectors = data.graph.selectorBits.find({conn.source.fullPath(), conn.dest.fullPath()});
+            if (selectors != data.graph.selectorBits.end()) {
+                out << "      \"selector_bits\": [";
+                bool first = true;
+                for (const auto& [bit, ranges] : selectors->second) {
+                    out << (first ? "{" : ", {");
+                    if (bit)
+                        out << "\"source_bit\": " << *bit << ", ";
+                    writeBitRanges(out, ranges, "dest_bits");
+                    out << '}';
+                    first = false;
+                }
+                out << "],\n";
+            }
+        }
         if (const auto& narrowing = conn.narrowing)
             out << fmt::format("      \"narrowing\": {{\"net\": \"{}\", \"width\": {}, \"cast\": {}}},\n",
                                escapeJson(narrowing->net), narrowing->width, narrowing->cast);

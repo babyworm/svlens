@@ -1,0 +1,8 @@
+read_verilog -sv retention.sv
+prep -top retention
+async2sync
+opt_clean
+# One active edge with unconstrained initial state. Both samples are out of reset.
+sat -seq 2 -set rst_ni 1 -set sleep_en_i 0 -prove-skip 1 -prove any_changed 0 -verify
+# From reset values, a rising sleep request can update every lane of the extracted bank.
+sat -seq 3 -set-init-zero -set rst_ni 1 -set-at 1 sleep_en_i 0 -set-at 2 sleep_en_i 1 -set-at 3 sleep_en_i 1 -prove-skip 2 -prove all_changed 0 -falsify -show-inputs -show-outputs -show pads -dump_json entry.json

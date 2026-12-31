@@ -1,0 +1,5 @@
+current_design top
+require_path -from top.u0.o -to top.r0.i
+require_path -from top.u0.o -to top.r1.i
+illegal_path -from top.u1.o -to top.r1.i
+illegal_path -from top.u1.o -to top.r0.i

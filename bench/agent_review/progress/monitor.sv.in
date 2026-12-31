@@ -1,0 +1,38 @@
+// Each rising edge models one event. During reset both domains update.
+module monitor(input logic clk, src_event, offer, allow,
+               input logic [4:0] start_phase, input logic [1:0] msg, output wire bad);
+    logic rst_n = 0;
+    always_ff @(posedge clk) rst_n <= 1;
+
+    // PERIODIC is the cyclic order of a 10:13 clock pair, LSB first.
+    localparam [22:0] schedule = 23'bPERIODIC;
+    logic [4:0] phase;
+    always_ff @(posedge clk) begin
+        if (!rst_n) phase <= start_phase < 23 ? start_phase : 0;
+        else phase <= phase == 22 ? 0 : phase + 1'b1;
+    end
+    wire src = FREE_CLOCKS ? src_event : schedule[phase];
+    wire accept, take, ready;
+    wire [1:0] result;
+    DUT dut(.clk(clk), .src(src), .dst(!src), .rst_n(rst_n), .offer(offer),
+            .allow(allow), .msg(msg), .ready(ready), .accept(accept), .take(take), .result(result));
+
+    logic pending;
+    logic [2:0] s, d;
+    // The destination event under test is the sixth or later.
+    assign bad = rst_n && pending && allow && !src && s >= 4 && d >= 5 && !take;
+    always_ff @(posedge clk) begin
+        if (!rst_n || !allow || (!src && take)) begin
+            pending <= 0;
+            s <= 0;
+            d <= 0;
+        end else if (pending) begin
+            if (src && s < 4) s <= s + 1'b1;
+            if (!src && d < 5) d <= d + 1'b1;
+        end else if (src && accept) begin
+            pending <= 1;
+            s <= 0;
+            d <= 0;
+        end
+    end
+endmodule

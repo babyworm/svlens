@@ -3,6 +3,7 @@
 #include "CommonCli.h"
 #include "sv-cdccheck/filelist_parser.h"
 
+#include <slang/ast/ASTVisitor.h>
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
 #include <slang/diagnostics/CompilationDiags.h>
 #include <slang/diagnostics/DeclarationsDiags.h>
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 
@@ -331,6 +333,37 @@ std::vector<std::string> requestedTops(const std::vector<std::string>& args) {
     return tops;
 }
 
+/// The constants that slang 10 gets wrong: it evaluates an assignment pattern with
+/// index keys in reverse when the range is descending.
+struct ReversedConstants : slang::ast::ASTVisitor<ReversedConstants, true, true> {
+    std::set<slang::SourceLocation> found;
+
+    void handle(const slang::ast::StructuredAssignmentPatternExpression& pattern) {
+        if (isConstant(pattern) && !pattern.indexSetters.empty() && pattern.type->hasFixedRange() &&
+            pattern.type->getFixedRange().isLittleEndian())
+            found.insert(pattern.sourceRange.start());
+        visitDefault(pattern);
+    }
+    // slang runs the body too if the call has a constant value.
+    void handle(const slang::ast::CallExpression& call) {
+        visitDefault(call);
+        const auto* callee = std::get_if<const slang::ast::SubroutineSymbol*>(&call.subroutine);
+        if (!callee || !isConstant(call) || !run_.insert(*callee).second)
+            return;
+        const bool outer = std::exchange(in_constant_, true);
+        (*callee)->getBody().visit(*this);
+        in_constant_ = outer;
+    }
+
+private:
+    bool isConstant(const slang::ast::Expression& expr) const {
+        const auto* value = expr.getConstant();
+        return in_constant_ || (value && *value);
+    }
+    std::set<const slang::ast::SubroutineSymbol*> run_;
+    bool in_constant_ = false;
+};
+
 } // namespace
 
 bool CompilationSession::fail(std::string_view message, std::string* errorMessage) {
@@ -405,8 +438,15 @@ std::string CompilationSession::reportCompilationErrors(size_t errorCount) {
     return "compilation failed with " + summary;
 }
 
-bool CompilationSession::compile(const std::vector<std::string>& args,
-                                 std::string* errorMessage) {
+bool CompilationSession::failWithHints(std::string_view message, std::string* errorMessage) {
+    std::string hints;
+    for (const auto& hint : hints_)
+        hints += "hint: " + hint + "\n";
+    emit(std::move(hints));
+    return fail(message, errorMessage);
+}
+
+bool CompilationSession::loadSources(const std::vector<std::string>& args, std::string* errorMessage) {
     driver_ = std::make_unique<slang::driver::Driver>();
     compilation_.reset();
     expandedArgs_.clear();
@@ -422,20 +462,10 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
     if (cwdError)
         return fail("current directory is not accessible: " + cwdError.message(), errorMessage);
 
-    // Hints only matter when the run fails; print them after the detailed
-    // errors and before the caller's one-line summary.
-    auto failWithHints = [&](std::string message) {
-        std::string hints;
-        for (const auto& hint : hints_)
-            hints += "hint: " + hint + "\n";
-        emit(std::move(hints));
-        return fail(message, errorMessage);
-    };
-
     auto expansion = expandFilelists(args);
     hints_ = std::move(expansion.hints);
     if (!expansion.error.empty())
-        return failWithHints(expansion.error);
+        return failWithHints(expansion.error, errorMessage);
     expandedArgs_ = std::move(expansion.args);
 
     mode_ = svlensModeName(expandedArgs_.empty() ? std::string_view("svlens") : expandedArgs_.front());
@@ -487,14 +517,16 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
                              "put --cmd-ignore <option>,<number of values> before -f (for example "
                              "--cmd-ignore -sverilog,0)");
         }
-        return failWithHints(relay(std::move(parsed), "invalid compiler option (slang's error is shown above)"));
+        return failWithHints(relay(std::move(parsed), "invalid compiler option (slang's error is shown above)"),
+                             errorMessage);
     }
     relay(std::move(parsed), {});
 
     auto processed = captureSlang([&] { return driver_->processOptions(); });
     if (!processed.ok)
         return failWithHints(relay(std::move(processed), "could not load the input files or apply the "
-                                                         "compiler options (see the errors above)"));
+                                                         "compiler options (see the errors above)"),
+                             errorMessage);
     relay(std::move(processed), {});
 
     for (const auto& path : driver_->sourceLoader.getFilePaths())
@@ -503,12 +535,30 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
     auto loaded = captureSlang([&] { return driver_->parseAllSources(); });
     if (!loaded.ok)
         return failWithHints(
-            relay(std::move(loaded), "could not load or parse the source files (see the errors above)"));
+            relay(std::move(loaded), "could not load or parse the source files (see the errors above)"), errorMessage);
     relay(std::move(loaded), {});
+
+    return true;
+}
+
+int CompilationSession::check(const std::vector<std::string>& args, std::string& errorMessage) {
+    errorMessage.clear();
+    if (!loadSources(args, &errorMessage))
+        return commoncli::kToolErrorExit;
+    auto result = captureSlang([&] { return driver_->runFullCompilation(/*quiet=*/true); });
+    emit(withModePrefixes(result.err, mode_));
+    if (!result.out.empty())
+        std::fputs(result.out.c_str(), stdout);
+    return result.ok ? 0 : 1;
+}
+
+bool CompilationSession::compile(const std::vector<std::string>& args, std::string* errorMessage) {
+    if (!loadSources(args, errorMessage))
+        return false;
 
     compilation_ = driver_->createCompilation();
     if (!compilation_)
-        return failWithHints("slang could not create a compilation from the inputs");
+        return failWithHints("slang could not create a compilation from the inputs", errorMessage);
 
     compilation_->getRoot();
     size_t errors = 0;
@@ -519,7 +569,21 @@ bool CompilationSession::compile(const std::vector<std::string>& args,
     if (errors) {
         auto message = reportCompilationErrors(errors);
         compilation_.reset();
-        return failWithHints(std::move(message));
+        return failWithHints(message, errorMessage);
+    }
+
+    // It has already chosen generate blocks and folded conditions and indices with them.
+    ReversedConstants reversed;
+    for (const auto* unit : compilation_->getRoot().compilationUnits)
+        unit->visit(reversed);
+    for (const auto* top : compilation_->getRoot().topInstances)
+        top->visit(reversed);
+    for (const auto& at : reversed.found) {
+        const auto& files = driver_->sourceManager;
+        emit(mode_ + ": warning: " + std::string(files.getFileName(at)) + ":" +
+             std::to_string(files.getLineNumber(at)) +
+             ": slang reads this constant in reverse (index keys, descending range); results can be wrong where the "
+             "design uses it, so list its elements in order without keys");
     }
 
     if (errorMessage)

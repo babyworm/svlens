@@ -1,0 +1,10 @@
+mode,name,low_nibble,high_nibble
+0,copy,a0,a1
+1,swap,a1,a0
+2,choose,a0|b1,a1|b0
+3,tied,b0,b1
+4,skipped,a0,x
+5,overwritten,b1,b1
+6,equal_arms,a0,a1
+7,equal_low,a0,a1|a0
+8,empty,x,x

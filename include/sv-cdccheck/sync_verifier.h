@@ -1,9 +1,16 @@
 #pragma once
 
 #include "sv-cdccheck/types.h"
+#include <string_view>
 #include <unordered_set>
 
+namespace slang::ast {
+class Compilation;
+}
+
 namespace sv_cdccheck {
+
+struct SgdcSyncCell;
 
 /// Pass 5: Synchronizer verification — pattern matching on crossing paths
 ///
@@ -18,7 +25,23 @@ public:
                  const std::vector<FFEdge>& edges,
                  const ClockDatabase* clock_db = nullptr);
 
-    void analyze();
+    /// With the compilation, the encoding of a pointer can also be proven on a model of its logic.
+    void analyze(slang::ast::Compilation* compilation = nullptr);
+    void reviewSgdc(std::vector<CrossingReport>& boundaries) const;
+
+    /// After analyze(), search whether the source holds each payload that is
+    /// captured under a condition, and grade those rows by the result.
+    /// Optional direct-copy diagnostics are returned by row index so the
+    /// caller can attach them after grading, declarations and waivers.
+    std::vector<std::pair<size_t, HoldCheck>> reviewPayloadHold(slang::ast::Compilation& compilation,
+                                                                bool collectWaveforms = false, size_t extraSteps = 0,
+                                                                std::string_view directDestination = {},
+                                                                std::string_view focusDestination = {});
+
+    bool matchedAuxiliarySignal(const std::string& pattern) const { return auxiliary_patterns_.contains(pattern); }
+
+    /// After analyze(), attach review hints without granting FIFO recognition.
+    void reviewFifoProtocols(slang::ast::Compilation& compilation);
 
     /// Set minimum required synchronizer stages (default: 2).
     /// Every recognized flop-chain synchronizer (two_ff/three_ff/n_ff, and the
@@ -29,6 +52,11 @@ public:
     /// is stated in its recommendation. Sync cells and mux-sync data paths
     /// have no counted chain and are not checked.
     void setRequiredStages(int n) { required_stages_ = n; }
+
+    void setHoldDepth(size_t rounds) { hold_depth_ = rounds; }
+    void setHoldMaxSteps(size_t steps) { hold_max_steps_ = steps; }
+    void setHoldBddNodes(size_t nodes) { hold_bdd_nodes_ = nodes; }
+    void setHoldPeriodic(bool enabled) { hold_periodic_ = enabled; }
 
     /// Check actual synchronizer fan-in and bit paths instead of domain pairs.
     void setExtendedChecks(bool enabled) { extended_checks_ = enabled; }
@@ -45,7 +73,16 @@ public:
     /// (--sync-cell, cdc-config sync_cells, built-in defaults). A crossing
     /// whose destination FF lies inside one of them, and that no structural
     /// pattern already explains, is treated as synchronized (SyncType::SyncCell).
-    void setSyncCellInstances(std::vector<std::string> paths) { sync_cell_instances_ = std::move(paths); }
+    void setSyncCellInstances(std::vector<std::string> paths) {
+        sync_cell_instances_.clear();
+        for (auto& path : paths)
+            addSyncCellInstance(std::move(path));
+    }
+
+    // SGDC rules are owned by the caller through analyze().
+    void addSyncCellInstance(std::string path, const SgdcSyncCell* rule = nullptr) {
+        sync_cell_instances_.push_back({std::move(path), rule});
+    }
 
 private:
     std::vector<CrossingReport>& crossings_;
@@ -61,15 +98,28 @@ private:
     /// the stage's width (an enable, logic, a resize); after a shift-register
     /// synchronizer that width is one element. Any other self-shift register
     /// (a deserializer or enabled shift) counts 2 and ends the chain.
-    int countSyncStages(const FFNode* first, const FFEdge* incoming) const;
+    int countSyncStages(const FFNode* first, const FFEdge* incoming, const FFEdge* inverter) const;
+    const FFEdge* invertingStage(const FFEdge* incoming) const;
 
     /// True when the crossing has a counted chain shorter than required_stages_.
     bool missesRequiredStages(const CrossingReport& crossing) const;
 
+    std::string uncopiedLanes(const FFEdge& edge) const;
+    std::string partialCopyEvidence(const FFEdge& edge, CrossingReport& row) const;
+    void reviewSgdcPorts(std::vector<CrossingReport>& boundaries) const;
     bool sameCaptureDomain(const ClockDomain* a, const ClockDomain* b) const;
     bool isSyncCopy(const FFEdge& edge, const ClockDomain* launch) const;
 
-    /// Follow only bits that the incoming edge actually delivers to the first FF.
+    /// Whether `edge` feeds an FF of the same domain with no logic in between, as in a sync
+    /// chain. Follow only bits that the incoming edge actually delivers to the first FF.
+    bool isNextStage(const FFEdge& edge, const FFEdge* incoming = nullptr) const;
+    std::optional<int> directCaptureBit(const FFEdge& incoming) const;
+    bool selectorAbsent(const FFEdge& control) const;
+    // A different lane of a packed receiver can contain a mux.
+    std::optional<BitRoute> directStageBit(const FFEdge& edge, const FFEdge* incoming) const;
+
+    /// The first next stage of `ff`. A status register that samples `ff` is one as well, so a
+    /// check that needs a certain next stage has to look at every edge.
     const FFNode* findNextFF(const FFNode* ff, const FFEdge* incoming = nullptr) const;
 
     /// True when `ff` qualifies as a single-source sync stage:
@@ -78,6 +128,14 @@ private:
     /// rather than meaningful. Used by both findNextFF and the
     /// pulse-sync chain forward extension.
     static bool isSingleSourceFF(const FFNode* ff);
+
+    /// Whether several signals make up the data of a flop, unless each of its bits takes one of them.
+    bool isMixture(const FFNode& ff) const;
+
+    /// Whether a bit that `edge` drives also takes another value: of another flop,
+    /// of another bit as in `q <= s[i]`, or of the register itself.
+    bool sharesDestBits(const FFEdge& edge) const;
+    bool sharesDestBits(const FFNode& dest, const FFNode& source, const BitRoute& route) const;
 
     /// Find the FFEdge that connects source to dest (for comb logic check)
     const FFEdge* findEdge(const std::string& source_signal,
@@ -88,7 +146,7 @@ private:
     void detectReconvergence();
 
     /// Report the first observed same-bit join of independent sync chains.
-    void detectBitReconvergence();
+    std::vector<CrossingReport> detectBitReconvergence();
     void detectLegacyBusCrossings();
 
     /// Post-processing: flag combinational logic before first sync FF
@@ -102,7 +160,7 @@ private:
     void detectGrayCodePattern();
 
     /// Post-processing: recognize an async-FIFO structure -- one storage
-    /// memory plus equal-width gray pointers synchronized in both
+    /// memory plus equal-width, proven Gray pointers synchronized in both
     /// directions inside one instance scope -- and annotate its pointer
     /// and storage crossings with CrossingReport::fifo_structure. The
     /// annotation alone changes no category. Runs while
@@ -110,16 +168,9 @@ private:
     /// needs it.
     void detectAsyncFifoStructures();
 
-    /// Post-processing: a storage crossing of a recognized async FIFO
-    /// (fifo_structure role "storage", annotated only when the capture
-    /// domain is the FIFO read domain or a proven same-edge gated
-    /// branch) is the FIFO data path, not an independent
-    /// unsynchronized crossing: VIOLATION Ac_cdc01 with no synchronizer
-    /// becomes INFO async_fifo. Everything else keeps its verdict --
-    /// pointer crossings (a gray name does not prove the encoding),
-    /// CAUTIONs, related-clock crossings -- and the empty/full
-    /// protocol and reset sequencing stay unverified. Runs late so
-    /// every other phase still sees the original verdict.
+    /// Downgrade only plain Ac_cdc01 violations on an annotated FIFO
+    /// storage path with both Gray encodings proven. The empty/full
+    /// protocol and reset sequencing remain unverified.
     void propagateAsyncFifoStorage();
 
     /// Post-processing: a plain unsynchronized VIOLATION traced into the
@@ -187,8 +238,16 @@ private:
     /// enable from its own source domain is INFO mux_sync
     void detectSyncedEnableCapture();
 
-    /// Post-processing: detect fan-out before sync completion
-    void detectFanoutBeforeSync();
+    /// Record the hold verdict on a mux_sync row and grade the row by it: only
+    /// a proof keeps it INFO, everything else is an Ac_cdc15 finding.
+    void applyHoldCheck(CrossingReport& row, HoldCheck check);
+    void reviewEnableOverlap(CrossingReport& row, const FFEdge& data, const FFEdge& qualifier) const;
+    // Data path -> overlapping enable input for the later SGDC review.
+    std::unordered_map<const FFEdge*, const FFEdge*> overlapping_enables_;
+
+    /// Post-processing: detect fan-out before sync completion. Returns the
+    /// crossings, by index, with a second flop that may read one bit twice.
+    std::vector<std::pair<size_t, const FFNode*>> detectFanoutBeforeSync();
 
     /// Post-processing: detect non-power-of-2 FIFO depth and flag caution
     /// Looks for DEPTH/SIZE/ENTRIES parameters in module scope and checks
@@ -220,7 +279,18 @@ private:
     void enforceRequiredStages();
 
     /// Registered sync-cell instance containing `signal`, or nullptr.
-    const std::string* enclosingSyncCell(const std::string& signal) const;
+    struct SyncCellInstance {
+        std::string path;
+        const SgdcSyncCell* rule;
+    };
+    const SyncCellInstance* enclosingSyncCell(const CrossingReport& crossing) const;
+
+    /// True when `ff` holds the gray code of a counter: by the form of the RTL,
+    /// or by a proof on the logic when it is written in another way.
+    bool isGrayCounter(const FFNode& ff) { return hasGrayForm(ff) || countBehind(ff); }
+
+    /// A closed single-bit cycle suffices for bus coherence, not FIFO pointer arithmetic.
+    size_t grayRingSize(const FFNode& ff);
 
     /// True when `ff` holds the gray code of a unit-step counter flop of its
     /// own domain (FFNode::gray_counter, FFNode::unit_counter) and updates in
@@ -228,16 +298,38 @@ private:
     /// gray code of a next-value net, from the net the counter loads
     /// (FFNode::gray_next, FFNode::counter_next), and shares the counter's
     /// reset signal and polarity with a matching encoded reset value.
-    bool isGrayCounter(const FFNode& ff) const;
+    bool hasGrayForm(const FFNode& ff) const;
+
+    /// Makes the next three functions work, or ends that without a compilation.
+    void modelPointers(slang::ast::Compilation* compilation);
+
+    /// The register that counts for a gray-coded flop, which can be the flop itself (countOf()). Null without a proof.
+    const slang::ast::ValueSymbol* countBehind(const FFNode& ff);
+
+    /// Whether the storage of a FIFO can be written while its write pointer waits for the read side. Empty when this is
+    /// not known.
+    std::optional<bool> writesWhenFull(const FFNode& write_pointer, const FFNode& storage, const FFNode& read_pointer);
+
+    /// Whether the second stage of a synchronizer reads a bit of the first one, of those that matter, more than once.
+    /// Empty when this is not known.
+    std::optional<bool> readsTwice(const FFNode& first, const FFNode& second, const std::function<bool(int)>& matters);
+    // The bits of `source` that `dest` copies or inverts, for a loop, whose routes do not tell them apart. A bit of
+    // `dest` that loads another function of them has a route from the whole source that is not positional.
+    std::vector<BitRoute> copiedBits(const FFNode& source, const FFNode& dest);
 
     int info_counter_ = 0;
     int caution_counter_ = 0;
     int violation_counter_ = 0;
     std::vector<std::string> detector_ids_; // crossing ids as analyze() received them, by index
     int required_stages_ = 2;
+    size_t hold_depth_ = 4096;
+    size_t hold_max_steps_ = DefaultHoldMaxSteps;
+    size_t hold_bdd_nodes_ = 1 << 20;
+    bool hold_periodic_ = false;
     bool extended_checks_ = false;
     std::unordered_map<const FFNode*, std::vector<const OutputRoute*>> outputs_;
-    std::vector<std::string> sync_cell_instances_;
+    std::vector<SyncCellInstance> sync_cell_instances_;
+    std::unordered_set<std::string> auxiliary_patterns_;
 
     /// Precomputed indexes built at the start of analyze()
     std::unordered_map<std::string, const FFNode*> ff_by_path_;
@@ -246,9 +338,17 @@ private:
     /// when no flop or several flops have it.
     std::unordered_map<std::string, const FFNode*> ff_by_declared_path_;
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> edges_from_;
+    /// Without edges that only control the destination.
+    std::unordered_map<const FFNode*, std::vector<const FFEdge*>> data_to_;
     /// The first edge from a flop to each destination path (findEdge).
     std::unordered_map<const FFNode*, std::unordered_map<std::string, const FFEdge*>> edge_to_;
+    /// The answers of isMixture(), as a wide word has a crossing for each bit.
+    mutable std::unordered_map<const FFNode*, bool> mixtures_;
     std::unordered_map<std::string, std::vector<std::pair<std::string, bool>>> reset_predecessors_;
+
+    struct PointerLogic;
+    std::shared_ptr<PointerLogic> pointer_logic_; // the model of the design, while analyze() can ask about it
+    std::unordered_map<const FFNode*, const slang::ast::ValueSymbol*> counts_; // by the flop that holds the code
 };
 
 } // namespace sv_cdccheck

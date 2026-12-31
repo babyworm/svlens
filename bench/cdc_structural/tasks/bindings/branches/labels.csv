@@ -1,0 +1,13 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+function_branches,branch_inner,(t_i === 1'b1) ? ~p_i : p_i,data,control,,,
+function_branches,branch_actual,(t_i === 1'b1) ? ~p_i : p_i,data,control,,,
+function_branches,branch_nested,(t_i === 1'b1) ? ~p_i : p_i,data,control,,,
+function_branches,branch_sibling,(t_i === 1'b1) ? ~p_i : p_i,data,control,t_i,absent,data
+function_branches,branch_swap,(t_i === 1'b1) ? p_i : ~p_i,data,control,,,
+function_branches,branch_negated,(t_i === 1'b0) ? ~p_i : p_i,data,control,,,
+function_branches,branch_clear,(t_i === 1'b1) ? p_i : 1'b0,data,control,,,
+complementary_branches,pair_forward,(t_i === 1'b1) ? p_i : (t_i === 1'b0) ? ~p_i : 1'bx,data,control,,,
+complementary_branches,pair_reverse,(t_i === 1'b1) ? p_i : (t_i === 1'b0) ? ~p_i : 1'bx,data,control,,,
+complementary_branches,pair_swap,(t_i === 1'b1) ? ~p_i : (t_i === 1'b0) ? p_i : 1'bx,data,control,,,
+complementary_branches,pair_clear,(t_i === 1'b1) ? p_i : (t_i === 1'b0) ? 1'b0 : 1'bx,data,control,,,
+complementary_branches,pair_init,(t_i === 1'b1) ? p_i : (t_i === 1'b0) ? ~p_i : 1'bx,data,control,,,

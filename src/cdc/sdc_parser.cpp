@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cctype>
+#include <map>
 #include <regex>
 #include <string_view>
 #include <utility>
@@ -57,11 +58,11 @@ std::optional<double> parsePositiveNumber(const std::string& text, bool allowZer
     }
 }
 
-std::optional<int> parsePositiveInt(const std::string& text) {
+std::optional<int> parsePositiveInt(const std::string& text, bool allowZero = false) {
     try {
         size_t parsed = 0;
         const int value = std::stoi(text, &parsed);
-        if (parsed != text.size() || value <= 0)
+        if (parsed != text.size() || value < 0 || (!allowZero && value == 0))
             return std::nullopt;
         return value;
     } catch (const std::exception&) {
@@ -88,6 +89,7 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
     // Commands the CDC flow does not use are reported once per name, at the
     // first line where they appear, so a typo or a dropped constraint is visible.
     std::vector<std::pair<std::string, std::pair<size_t, size_t>>> unsupported;
+    bool invalidMode = false;
     for (const auto& [line, command] : splitCommands(content.str())) {
         auto tokens = tokenize(command);
         if (tokens.empty()) continue;
@@ -103,6 +105,17 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
             def.line = line;
             if (!def.name.empty())
                 result.generated_clocks.push_back(std::move(def));
+        } else if (tokens[0] == "set_case_analysis") {
+            const auto kind = tokens.size() == 3 ? selectorKind(tokens[2]) : "";
+            const auto target = kind.empty() ? "" : extractTarget(tokens[2]);
+            if (!kind.empty() && literalClockName(target) && (tokens[1] == "0" || tokens[1] == "1"))
+                result.case_analysis.push_back({target, kind, tokens[1] == "1", line});
+            else {
+                invalidMode = true;
+                problems.emplace_back(
+                    "set_case_analysis requires 0 or 1 and one literal get_ports, get_pins or get_nets "
+                    "target. Clock mode assumptions ignored.");
+            }
         } else if (tokens[0] == "set_clock_groups") {
             if (auto group = parseClockGroups(tokens))
                 result.clock_groups.push_back(*group);
@@ -131,6 +144,8 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
         for (auto& problem : problems)
             result.warnings.push_back({line, std::move(problem)});
     }
+    if (invalidMode)
+        result.case_analysis.clear();
     for (const auto& [name, where] : unsupported) {
         std::string message = "unsupported SDC command '" + name + "' ignored";
         if (where.second > 1)
@@ -142,7 +157,7 @@ SdcConstraints SdcParser::parse(const std::filesystem::path& sdc_path) {
     return result;
 }
 
-SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std::string& top) {
+SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std::string& top, SgdcMode mode) {
     SdcConstraints result;
     result.sgdc = true;
     std::ifstream file(path, std::ios::binary);
@@ -159,12 +174,17 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
 
     // Only an explicit domain can group distinct physical clocks. Never
     // turn a partially parsed clock declaration into a CDC exemption.
-    std::unordered_set<std::string> targets, tags, names;
+    std::unordered_set<std::string> targets, tags, names, quasiStatics, caseTargets;
+    std::map<std::pair<std::string, std::string>, bool> pathRules;
     std::vector<size_t> groupLines;
+    std::vector<SdcClockDef> syncClocks;
+    std::unordered_set<std::string> resetOutputs, portNames;
     auto unquote = [](const std::string& word) {
         return word.size() >= 2 && word.front() == '"' && word.back() == '"' ? word.substr(1, word.size() - 2) : word;
     };
     static const std::regex literal(R"([a-zA-Z_][a-zA-Z_0-9$]*(\[[0-9]+\])*(\.[a-zA-Z_][a-zA-Z_0-9$]*(\[[0-9]+\])*)*)");
+    static const std::regex globPattern(
+        R"([a-zA-Z_*?][a-zA-Z_0-9$*?]*(\[[0-9*?]+\])*(\.[a-zA-Z_*?][a-zA-Z_0-9$*?]*(\[[0-9*?]+\])*)*)");
     for (const auto& [line, cmd] : splitCommands(text.str())) {
         const auto words = tokenize(cmd);
         if (words.empty())
@@ -175,6 +195,32 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
                 fail("current_design must match --top " + top);
                 break;
             }
+            continue;
+        }
+        if (words[0] == "input" || words[0] == "output") {
+            SgdcPortClockDef port{{}, {}, words[0] == "input", line};
+            if (words.size() == 5) {
+                for (size_t i = 1; i < 5; i += 2) {
+                    auto value = unquote(words[i + 1]);
+                    if (value.starts_with(top + "."))
+                        value.erase(0, top.size() + 1);
+                    if (!std::regex_match(value, literal) || value.find_first_of(".[") != std::string::npos)
+                        break;
+                    if (words[i] == "-name" && port.name.empty())
+                        port.name = value;
+                    else if (words[i] == "-clock" && port.clock.empty())
+                        port.clock = value;
+                }
+            }
+            if (port.name.empty() || port.clock.empty()) {
+                fail("expected " + words[0] + " -name <top port> -clock <top clock input>");
+                break;
+            }
+            if (!portNames.insert(port.name).second) {
+                fail("duplicate port clock for " + port.name);
+                break;
+            }
+            result.port_clocks.push_back(std::move(port));
             continue;
         }
         if (words[0] == "sg_clock_group") {
@@ -211,7 +257,265 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             result.clock_groups.push_back(std::move(group));
             continue;
         }
-        if (words[0] != "clock") {
+        if (words[0] == "sync_cell") {
+            SgdcSyncCell rule;
+            rule.line = line;
+            std::vector<std::string> modules;
+            static const std::regex identifier(R"([a-zA-Z_][a-zA-Z_0-9$]*)");
+            std::string family;
+            for (size_t i = 1; i < words.size();) {
+                const auto& option = words[i++];
+                if (option == "-name" && modules.empty()) {
+                    while (i < words.size() && !words[i].starts_with('-')) {
+                        auto name = unquote(words[i++]);
+                        if (!std::regex_match(name, identifier)) {
+                            fail("expected literal module names for sync_cell");
+                            break;
+                        }
+                        modules.push_back(std::move(name));
+                    }
+                    if (modules.empty() || !result.error.empty())
+                        break;
+                    continue;
+                }
+                const bool from = option.starts_with("-from_");
+                auto& filter = from ? rule.from : rule.to;
+                if ((!from && !option.starts_with("-to_")) || !filter.empty() || i == words.size()) {
+                    fail("invalid or repeated sync_cell option " + option);
+                    break;
+                }
+                const auto kind = option.substr(from ? 6 : 4);
+                if (!family.empty() && family != kind) {
+                    fail("cannot mix sync_cell filter types");
+                    break;
+                }
+                family = kind;
+                auto value = unquote(words[i++]);
+                if (kind == "clk") {
+                    std::replace(value.begin(), value.end(), '/', '.');
+                    if (value.starts_with(top + "."))
+                        value.erase(0, top.size() + 1);
+                    if (std::regex_match(value, literal))
+                        filter.clock = value;
+                } else if (kind == "domain" && std::regex_match(value, literal)) {
+                    filter.domain = value;
+                } else if (kind == "period") {
+                    filter.period = parsePositiveNumber(value);
+                }
+                if (filter.empty()) {
+                    fail("invalid sync_cell filter " + option);
+                    break;
+                }
+            }
+            if (!result.error.empty())
+                break;
+            if (modules.empty() || (!rule.from.empty() && rule.to.empty())) {
+                fail("sync_cell needs -name and a destination for each source filter");
+                break;
+            }
+            for (const auto& name : modules) {
+                rule.module = name;
+                result.sync_cells.push_back(rule);
+            }
+            continue;
+        }
+        if (words[0] == "reset_synchronizer") {
+            SgdcResetSynchronizer sync{};
+            sync.line = line;
+            std::optional<bool> level;
+            for (size_t i = 1; i + 1 < words.size(); i += 2) {
+                const auto& option = words[i];
+                auto value = unquote(words[i + 1]);
+                if (option == "-value" && !level && (value == "0" || value == "1")) {
+                    level = value == "1";
+                    continue;
+                }
+                std::replace(value.begin(), value.end(), '/', '.');
+                if (value.starts_with(top + "."))
+                    value.erase(0, top.size() + 1);
+                if (!std::regex_match(value, literal))
+                    break;
+                if (option == "-name" && sync.path.empty())
+                    sync.path = top + "." + value;
+                else if (option == "-reset" && sync.reset.empty())
+                    sync.reset = top + "." + value;
+                else if (option == "-clock" && sync.clock.empty())
+                    sync.clock = value;
+                else
+                    break;
+            }
+            if (words.size() != 9 || sync.path.empty() || sync.reset.empty() || sync.clock.empty() || !level) {
+                fail("expected reset_synchronizer -name <output> -reset <source> -clock <clock> -value 0|1");
+                break;
+            }
+            if (!resetOutputs.insert(sync.path).second) {
+                fail("duplicate reset_synchronizer -name " + sync.path);
+                break;
+            }
+            sync.high = *level;
+            result.reset_synchronizers.push_back(std::move(sync));
+            continue;
+        }
+        if (words[0] == "reset") {
+            std::string name;
+            std::optional<bool> high;
+            std::optional<bool> synchronous;
+            bool ok = true;
+            for (size_t i = 1; i < words.size();) {
+                if ((words[i] == "-async" || words[i] == "-sync") && !synchronous) {
+                    synchronous = words[i] == "-sync";
+                    ++i;
+                    continue;
+                }
+                if (i + 1 >= words.size()) {
+                    ok = false;
+                    break;
+                }
+                auto value = unquote(words[i + 1]);
+                if (words[i] == "-name" && name.empty()) {
+                    std::replace(value.begin(), value.end(), '/', '.');
+                    if (value.starts_with(top + "."))
+                        value.erase(0, top.size() + 1);
+                    if (!std::regex_match(value, literal)) {
+                        ok = false;
+                        break;
+                    }
+                    name = std::move(value);
+                } else if (words[i] == "-value" && !high && (value == "0" || value == "1")) {
+                    high = value == "1";
+                } else {
+                    ok = false;
+                    break;
+                }
+                i += 2;
+            }
+            if (!ok || name.empty() || !high) {
+                fail("expected reset -name <literal signal> -value 0|1 [-async|-sync]");
+                break;
+            }
+            if (!targets.insert(name).second) {
+                fail("duplicate clock or reset -name " + name);
+                break;
+            }
+            result.resets.push_back({top + "." + name, *high, line, synchronous.value_or(false)});
+            continue;
+        }
+        if (words[0] == "set_case_analysis") {
+            std::string name;
+            std::optional<bool> high;
+            for (size_t i = 1; i + 1 < words.size(); i += 2) {
+                auto value = unquote(words[i + 1]);
+                if (words[i] == "-name" && name.empty()) {
+                    std::replace(value.begin(), value.end(), '/', '.');
+                    if (value.starts_with(top + "."))
+                        value.erase(0, top.size() + 1);
+                    if (!std::regex_match(value, literal))
+                        break;
+                    name = std::move(value);
+                } else if (words[i] == "-value" && !high && (value == "0" || value == "1")) {
+                    high = value == "1";
+                } else {
+                    break;
+                }
+            }
+            if (words.size() != 5 || name.empty() || !high) {
+                fail("expected set_case_analysis -name <literal signal> -value 0|1");
+                break;
+            }
+            if (!caseTargets.insert(name).second) {
+                fail("duplicate set_case_analysis -name " + name);
+                break;
+            }
+            result.sgdc_case_analysis.push_back({top + "." + name, *high, line});
+            continue;
+        }
+        if (words[0] == "quasi_static") {
+            if (words.size() < 3 || words[1] != "-name") {
+                fail("expected quasi_static -name <signal or {signals}>");
+                break;
+            }
+            const auto value = unquote(words[2]);
+            if (value.empty() || value.starts_with('[')) {
+                fail("expected quasi_static -name <signal or {signals}>");
+                break;
+            }
+            std::vector<std::string> items;
+            if (value.front() == '{' || value.back() == '}') {
+                if (words.size() != 3 || value.size() < 2 || value.front() != '{' || value.back() != '}') {
+                    fail("invalid quasi_static -name list");
+                    break;
+                }
+                const auto inner = value.substr(1, value.size() - 2);
+                if (inner.find_first_of("{}") != std::string::npos) {
+                    fail("invalid quasi_static -name list");
+                    break;
+                }
+                items = tokenize(inner);
+            } else {
+                items.assign(words.begin() + 2, words.end());
+            }
+            if (items.empty()) {
+                fail("quasi_static -name requires at least one signal");
+                break;
+            }
+            for (auto& raw : items) {
+                auto signal = unquote(raw);
+                std::replace(signal.begin(), signal.end(), '/', '.');
+                // Keep a part select as one declaration. Expanding a large
+                // range can overwhelm the report with unused bit declarations.
+                static const std::regex range(R"(\[([0-9]{1,10}):([0-9]{1,10})\]$)");
+                std::smatch m;
+                const bool sliced = signal.find(':') != std::string::npos && std::regex_search(signal, m, range);
+                const auto base = sliced ? m.prefix().str() : signal;
+                if (!std::regex_match(base, globPattern) ||
+                    (sliced && (std::stoull(m[1]) > INT32_MAX || std::stoull(m[2]) > INT32_MAX))) {
+                    fail("invalid quasi_static -name " + raw);
+                    break;
+                }
+                if (!signal.starts_with(top + ".") && !signal.starts_with('*') && !signal.starts_with('?'))
+                    signal = top + "." + signal;
+                if (!quasiStatics.insert(signal).second) {
+                    fail("duplicate quasi_static -name " + signal);
+                    break;
+                }
+                result.quasi_statics.push_back({std::move(signal), line});
+            }
+            if (!result.error.empty())
+                break;
+            continue;
+        }
+        if (mode == SgdcMode::Connectivity && (words[0] == "require_path" || words[0] == "illegal_path")) {
+            SgdcPath rule{{}, {}, line, words[0] == "require_path"};
+            if (words.size() == 5) {
+                for (size_t i = 1; i < 5; i += 2) {
+                    auto name = unquote(words[i + 1]);
+                    if (!name.starts_with(top + ".") || !std::regex_match(name, literal) ||
+                        name.find_first_of("[$") != std::string::npos)
+                        break;
+                    if (words[i] == "-from" && rule.from.empty())
+                        rule.from = name;
+                    else if (words[i] == "-to" && rule.to.empty())
+                        rule.to = name;
+                }
+            }
+            if (rule.from.empty() || rule.to.empty()) {
+                fail("expected " + words[0] + " -from <literal instance port> -to <literal instance port>");
+                break;
+            }
+            const auto [it, added] = pathRules.emplace(std::pair{rule.from, rule.to}, rule.required);
+            if (!added) {
+                fail(it->second == rule.required ? "duplicate path constraint" : "conflicting path constraints");
+                break;
+            }
+            result.paths.push_back(std::move(rule));
+            continue;
+        }
+        const bool syncClock = words[0] == "sync_clock";
+        if (!syncClock && words[0] != "clock") {
+            if (mode == SgdcMode::Connectivity) {
+                fail("unsupported SGDC command '" + words[0] + "'");
+                break;
+            }
             result.warnings.push_back({line, "unsupported SGDC command '" + words[0] + "' ignored"});
             continue;
         }
@@ -232,10 +536,12 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
                     def.name.erase(0, top.size() + 1);
                 if (!std::regex_match(def.name, literal))
                     fail("expected a literal clock signal");
-            } else if (option == "-tag" && tag.empty() && std::regex_match(value, literal)) {
-                tag = value;
             } else if (option == "-domain" && def.sgdc_domain.empty() && std::regex_match(value, literal)) {
                 def.sgdc_domain = value;
+            } else if (syncClock) {
+                fail("expected sync_clock -name <signal> -domain <domain>");
+            } else if (option == "-tag" && tag.empty() && std::regex_match(value, literal)) {
+                tag = value;
             } else if (option == "-edge" && !def.sgdc_edges && value.starts_with('{') && value.ends_with('}')) {
                 std::istringstream pair(value.substr(1, value.size() - 2));
                 std::string rise, fall, extra;
@@ -258,7 +564,11 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
         }
         if (!result.error.empty())
             break;
-        if (def.name.empty() || !targets.insert(def.name).second) {
+        if (syncClock && (def.name.empty() || def.sgdc_domain.empty())) {
+            fail("expected sync_clock -name <signal> -domain <domain>");
+            break;
+        }
+        if (!syncClock && (def.name.empty() || !targets.insert(def.name).second)) {
             fail("missing or duplicate clock -name " + def.name);
             break;
         }
@@ -268,6 +578,10 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
         }
         def.target = def.name;
         def.target_kind = def.name.find('.') == std::string::npos ? "ports" : "pins";
+        if (syncClock) {
+            syncClocks.push_back(std::move(def));
+            continue;
+        }
         if (!tag.empty()) {
             tags.insert(tag);
             def.name = tag;
@@ -277,6 +591,15 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             break;
         }
         result.clocks.push_back(std::move(def));
+    }
+    // SpyGlass cdc_verify accepts sync_clock but propagates only clock.
+    // Treat mismatches as diagnostics, never as a new exemption.
+    for (const auto& def : syncClocks) {
+        const auto clk = std::ranges::find(result.clocks, def.target, &SdcClockDef::target);
+        if (clk == result.clocks.end() || clk->sgdc_domain != def.sgdc_domain)
+            result.warnings.push_back({def.line, "sync_clock on '" + def.target +
+                                                     "' does not set the CDC domain. Use clock -name " + def.target +
+                                                     " -domain " + def.sgdc_domain + "."});
     }
     // Declarations may follow their groups. An invalid pair must never
     // silently fall back to a common -domain and hide a crossing.
@@ -291,7 +614,9 @@ SdcConstraints SdcParser::parseSgdc(const std::filesystem::path& path, const std
             }
         }
     }
-    if (result.error.empty() && result.clocks.empty())
+    if (result.error.empty() && mode == SgdcMode::Connectivity && result.paths.empty())
+        result.error = "no require_path or illegal_path constraints";
+    if (result.error.empty() && mode == SgdcMode::Cdc && result.clocks.empty())
         result.error = "no SGDC clock declarations";
     return result;
 }
@@ -476,7 +801,8 @@ SdcGeneratedClockDef SdcParser::parseGeneratedClock(const std::vector<std::strin
             }
         } else if (tokens[i] == "-invert") {
             def.invert = true;
-        } else if (tokens[i] == "-edges" || tokens[i] == "-edge_shift" || tokens[i] == "-master_clock") {
+        } else if (key == "-edges" || key == "-edge_shift" || key == "-master_clock" || key == "-phase" ||
+                   key == "-phase_shift" || key == "-offset" || key == "-waveform") {
             invalid = true;
             problems.push_back("unsupported create_generated_clock " + tokens[i] + ", master and period unresolved");
             ++i;
@@ -686,7 +1012,6 @@ std::optional<SdcMulticyclePath> SdcParser::parseSetMulticyclePath(const std::ve
     bool haveFrom = false;
     bool haveTo = false;
     bool haveKind = false;
-    bool haveReference = false;
     auto clockName = [&](const std::string& selector) -> std::optional<std::string> {
         if (!isSelector(selector, "[get_clocks"))
             return std::nullopt;
@@ -718,14 +1043,15 @@ std::optional<SdcMulticyclePath> SdcParser::parseSetMulticyclePath(const std::ve
             mp.hold = tokens[i] == "-hold";
             haveKind = true;
         } else if (tokens[i] == "-start" || tokens[i] == "-end") {
-            if (haveReference)
+            if (mp.start || mp.end)
                 return std::nullopt;
             mp.start = tokens[i] == "-start";
-            haveReference = true;
+            mp.end = tokens[i] == "-end";
         } else if (!tokens[i].empty() && tokens[i].front() != '-') {
             if (haveCycles)
                 return std::nullopt;
-            auto cycles = parsePositiveInt(tokens[i]);
+            // -hold can follow its cycle count. Validate zero after all options.
+            auto cycles = parsePositiveInt(tokens[i], /*allowZero=*/true);
             if (!cycles)
                 return std::nullopt;
             mp.cycles = *cycles;
@@ -734,7 +1060,7 @@ std::optional<SdcMulticyclePath> SdcParser::parseSetMulticyclePath(const std::ve
             return std::nullopt;
         }
     }
-    if (!haveCycles || !haveFrom || !haveTo)
+    if (!haveCycles || !haveFrom || !haveTo || (mp.cycles == 0 && !mp.hold))
         return std::nullopt;
     return mp;
 }

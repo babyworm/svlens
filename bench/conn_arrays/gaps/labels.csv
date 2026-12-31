@@ -1,0 +1,9 @@
+mode,name,rx,other
+0,split,1 2 3 4 5 6 7 8,0
+1,grouped,1 2 3 4 5 6 7 8,0
+2,guard,1 2 3 4 8,0
+3,nested,1 2 3 4 5 8,0
+4,bit,2 8,0
+5,unguarded,1 2 3 4,0
+6,both,1 2 8,0 8
+7,tied,,0

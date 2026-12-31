@@ -1,0 +1,13 @@
+form,order,mode,stage2_d,stages
+blocking,write_first,direct,current_d,1
+blocking,read_first,direct,previous_stage1,2
+copyout,write_first,direct,current_d,1
+copyout,read_first,direct,previous_stage1,2
+nba,write_first,direct,previous_stage1,2
+nba,read_first,direct,previous_stage1,2
+blocking,write_first,guarded,current_d,1
+blocking,read_first,guarded,previous_stage1,2
+copyout,write_first,guarded,current_d,1
+copyout,read_first,guarded,previous_stage1,2
+nba,write_first,guarded,previous_stage1,2
+nba,read_first,guarded,previous_stage1,2

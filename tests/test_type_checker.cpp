@@ -52,3 +52,22 @@ TEST_CASE("TypeChecker: approximate aggregate edges are skipped") {
     TypeChecker checker;
     CHECK(checker.check(graph).empty());
 }
+
+TEST_CASE("TypeChecker: the sign bit replicas belong to one numeric input") {
+    ConnectionGraph graph;
+    Connection conn{makePort("tx", "q", ArgumentDirection::Out, 4, true),
+                    makePort("rx", "d", ArgumentDirection::In, 6)};
+    conn.extendedFrom = 4;
+    conn.signExtended = true;
+    conn.sourceBits = conn.destBits = BitRange{0, 3};
+    graph.connections.push_back(conn);
+    conn.sourceBits = BitRange{3, 3};
+    for (int i : {4, 5}) {
+        conn.destBits = BitRange{i, i};
+        graph.connections.push_back(conn);
+    }
+    auto issues = TypeChecker().check(graph);
+    REQUIRE(issues.size() == 1);
+    REQUIRE(issues[0].connection);
+    CHECK(issues[0].connection->destBits->low == 0);
+}

@@ -1,0 +1,8 @@
+# Optional svlens steady-active experiment. See top-earlgrey-active.md.
+# The main gate is already open, with a system reset at the PLIC boundary.
+current_design top_earlgrey
+clock -name clk_main_i -domain MAIN
+set_case_analysis -name u_clkmgr_aon.u_main_cg.en_o -value 1
+reset -name rstmgr_aon_resets.rst_sys_n[1] -value 0 -async
+# No sleep entry during this interval. Run without this assumption for transitions.
+set_case_analysis -name pwrmgr_aon_low_power -value 0

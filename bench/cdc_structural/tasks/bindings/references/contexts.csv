@@ -1,0 +1,8 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+scope,inner_call,t_i,absent,data,p_i,data,absent
+scope,outer_call,p_i,data,absent,p_i,data,absent
+scope,block_read,p_i,data,absent,t_i,absent,data
+scope,block_swap,t_i,absent,data,p_i,data,absent
+scope,function_before,p_i,data,absent,t_i,absent,data
+scope,function_after,t_i,absent,data,t_i,absent,data
+scope,function_xor,p_i ^ t_i,data,data,p_i ^ t_i,data,data

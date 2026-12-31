@@ -1,6 +1,7 @@
 #include "CdcRunner.h"
 
 #include "CommonCli.h"
+#include "Gui.h"
 #include "CdcRunnerUtils.h"
 
 #include <iostream>
@@ -13,8 +14,7 @@ namespace {
 // may appear only once: a second --sdc or --waiver used to replace the first
 // silently, which made the gate depend on argument order.
 const std::unordered_set<std::string>& cdcValueOptions() {
-    static const std::unordered_set<std::string> kOptions = {"-o",
-                                                             "--output",
+    static const std::unordered_set<std::string> kOptions = {"--output",
                                                              "--top",
                                                              "--format",
                                                              "--sdc",
@@ -27,6 +27,14 @@ const std::unordered_set<std::string>& cdcValueOptions() {
                                                              "--sync-cell",
                                                              "--glitch-free-mux-cell",
                                                              "--cdc-config",
+                                                             "--data-delivery",
+                                                             "--data-hold-vcd",
+                                                             "--data-hold-direct",
+                                                             "--data-hold-focus",
+                                                             "--data-hold-extra-steps",
+                                                             "--data-hold-max-steps",
+                                                             "--data-hold-depth",
+                                                             "--data-hold-bdd-nodes",
                                                              "--emit-sva"};
     return kOptions;
 }
@@ -72,16 +80,18 @@ void cdccli::printCdcUsage() {
         "  --format <fmt>          md|json|html|sdc|waiver|all (default: all)\n"
         "  --dump-graph <file>     Export DOT graph to file (unsynchronized crossings in red)\n"
         "  --sdc <file>            SDC file with clock definitions\n"
-        "  --sgdc <file>           SGDC clocks and tag groups (alternative to --sdc)\n"
+        "  --sgdc <file>           SGDC clocks, tag groups and resets (alternative to --sdc)\n"
         "  --clock-yaml <file>     Clock specification YAML file\n"
         "  --waiver <file>         Waiver YAML file: entries need an id, a crossing\n"
         "                          ('src -> dst') and/or pattern glob, and a non-empty reason\n"
-        "  --declare <file>        Declaration YAML file (SGDC-style intent): entries need\n"
-        "                          an id, a kind (quasi-static, async-input, or\n"
-        "                          protocol-assumed), a signal/crossing/pattern, and a\n"
-        "                          non-empty reason. A matching asynchronous VIOLATION\n"
-        "                          or CAUTION is downgraded to INFO on the designer's\n"
-        "                          declaration, not on structural evidence\n"
+        "  --declare <file>        YAML declarations with unique id, kind and reason.\n"
+        "                          quasi-static, async-input or protocol-assumed plus\n"
+        "                          signal/crossing/pattern lowers matching asynchronous\n"
+        "                          VIOLATION or CAUTION to INFO on declared intent.\n"
+        "                          divided-clock matches divided CAUTIONs by exact\n"
+        "                          source_domain, dest_domain, source_edge and dest_edge.\n"
+        "                          Signed offset_ps records capture minus launch\n"
+        "                          in picoseconds without changing severity.\n"
         "  --sync-stages <n>       Required synchronizer stages, at least 2 (default: 2).\n"
         "                          A recognized flop chain (two_ff/three_ff/n_ff, gray code,\n"
         "                          FIFO pointer, handshake, pulse) with fewer counted stages\n"
@@ -89,11 +99,14 @@ void cdccli::printCdcUsage() {
         "                          (e.g. Ac_cdc02) if it has one. Sync cells and mux-sync data\n"
         "                          paths are not counted\n"
         "  --strict                Treat CAUTION as VIOLATION in exit code\n"
+        "  --group-by-source       Print counts per source instead of individual findings\n"
+        "                          on stdout. Reports and exit codes still count crossings\n"
         "  --extended-checks       Check reset domains, gate controls, bit-level joins and input ports.\n"
+        "  --deep-tasks            Raise task expansion limits (more time and memory)\n"
         "  --ignore-gated          Leave low-severity gated-clock crossings out of the report\n"
         "  --auto-clocks           No-op flag (auto-detection is always on); kept\n"
         "                          for backward compatibility with older invocations\n"
-        "  --no-check-clock-mux    Disable Ac_cdc05 clock-mux glitch detection\n"
+        "  --no-check-clock-mux    Disable the Ac_cdc05 check of clock muxes, gates and other clock logic\n"
         "  --sync-cell <name>      Trust instances of module <name> as synchronizers (repeatable);\n"
         "                          a crossing captured inside one is INFO (sync_type sync_cell)\n"
         "                          unless a flop chain is recognized inside it: that chain is\n"
@@ -103,10 +116,28 @@ void cdccli::printCdcUsage() {
         "                          (repeatable); other clock muxes, including 'sel ? a : b'\n"
         "                          inside submodules, are Ac_cdc05 VIOLATIONs\n"
         "  --cdc-config <file>     YAML config with sync_cells / glitch_free_mux_cells lists\n"
+        "  --data-hold-extra-steps <n>\n"
+        "                          Share an extra pass across budget-limited data-hold checks\n"
+        "  --data-hold-focus <dest>\n"
+        "                          Share extra steps only at this exact destination FF path\n"
+        "  --data-hold-max-steps <n>\n"
+        "                          Cap steps per data-hold or delivery attempt (default 16777216)\n"
+        "  --data-hold-depth <n>   Limit data-hold reachability rounds (default 4096)\n"
+        "  --data-hold-bdd-nodes <n>\n"
+        "                          Limit nodes per large data-hold decision diagram (default 1048576)\n"
+        "  --data-hold-periodic    Recheck violations at declared periods (diagnostic only)\n"
+        "                          Assume noncoincident, continuously running clocks\n"
+        "  --data-hold-direct <dest>\n"
+        "                          Diagnose unchecked Ac_cdc04 direct copies to this exact FF path\n"
+        "  --data-hold-vcd <dir>   Dump data-hold violations as VCD (logical steps only)\n"
+        "  --data-delivery <file>  Check accepted and received values using YAML transfer contracts\n"
         "  --emit-sva <path>       Emit CDC SVA to <path>\n"
         "                          (covers for eligible unsynchronized violations;\n"
         "                          stage-transfer asserts for verified flop chains)\n"
         "  --verbose               Detailed progress output\n"
+        "  --gui                   Also open findings in the desktop browser\n"
+        "  --network-json          Write cdc_network.json alongside the selected report\n"
+        "  --rtl-context           Write HTML with RTL excerpts. Review before sharing.\n"
         "  -q, --quiet             Print only one line per VIOLATION (and per CAUTION with\n"
         "                          --strict) plus a one-line summary\n\n"
         "  Inputs to --sdc, --sgdc, --clock-yaml, --waiver, --declare, or --cdc-config\n"
@@ -174,8 +205,11 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             continue;
         }
 
-        if (cdcValueOptions().contains(arg)) {
-            const std::string name = arg == "-o" ? "--output" : arg;
+        // Use one name for duplicate checks and keep the user's spelling for errors.
+        std::string name = arg == "-o" ? "--output" : arg;
+        if (name.starts_with("--hold-"))
+            name.insert(2, "data-");
+        if (cdcValueOptions().contains(name)) {
             std::string value;
             // The next argument is the value unless it is an option itself
             // ("--sync-stages --help" must still show the help).
@@ -227,6 +261,23 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
                 opts.userGlitchFreeMuxCells.push_back(value);
             } else if (name == "--cdc-config") {
                 opts.cdcConfigFile = value;
+            } else if (name == "--data-hold-extra-steps" || name == "--data-hold-depth" ||
+                       name == "--data-hold-max-steps" || name == "--data-hold-bdd-nodes") {
+                int& limit = name == "--data-hold-depth"       ? opts.holdDepth
+                             : name == "--data-hold-max-steps" ? opts.holdMaxSteps
+                             : name == "--data-hold-bdd-nodes" ? opts.holdBddNodes
+                                                               : opts.holdExtraSteps;
+                auto error = commoncli::parseIntValue(arg, value, 1, limit);
+                if (!error.empty() && valueError.empty())
+                    valueError = std::move(error);
+            } else if (name == "--data-hold-vcd") {
+                opts.holdVcdDir = value;
+            } else if (name == "--data-hold-direct") {
+                opts.holdDirect = value;
+            } else if (name == "--data-hold-focus") {
+                opts.holdFocus = value;
+            } else if (name == "--data-delivery") {
+                opts.deliveryFile = value;
             } else if (name == "--emit-sva") {
                 opts.svaOutputFile = value;
             }
@@ -235,8 +286,14 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
 
         if (arg == "--strict")
             flag(opts.strict, true);
+        else if (arg == "--group-by-source")
+            flag(opts.groupBySource, true);
         else if (arg == "--extended-checks")
             flag(opts.extendedChecks, true);
+        else if (arg == "--deep-tasks")
+            flag(opts.deepTasks, true);
+        else if (arg == "--data-hold-periodic")
+            flag(opts.holdPeriodic, true);
         else if (arg == "--ignore-gated")
             flag(opts.ignoreGated, true);
         else if (arg == "--auto-clocks")
@@ -245,6 +302,12 @@ cdccli::CdcCliOptions cdccli::parseCdcArgs(int argc, const char* const* argv,
             flag(opts.checkClockMux, false);
         else if (arg == "--check-clock-mux")
             flag(opts.checkClockMux, true);
+        else if (arg == "--gui")
+            flag(opts.gui, true);
+        else if (arg == "--network-json")
+            flag(opts.networkJson, true);
+        else if (arg == "--rtl-context")
+            flag(opts.rtlContext, true);
         else if (arg == "-q" || arg == "--quiet")
             flag(opts.quiet, true);
         else if (arg == "--verbose")
@@ -281,7 +344,8 @@ bool cdccli::validateCdcOptions(const CdcCliOptions& opts) {
 
 bool cdccli::checkCdcInputFiles(const CdcCliOptions& opts) {
     // In the order they are loaded, before any is read.
-    const std::pair<const char*, const std::string*> inputFiles[] = {{"--cdc-config", &opts.cdcConfigFile},
+    const std::pair<const char*, const std::string*> inputFiles[] = {{"--data-delivery", &opts.deliveryFile},
+                                                                     {"--cdc-config", &opts.cdcConfigFile},
                                                                      {opts.sgdc ? "--sgdc" : "--sdc", &opts.sdcFile},
                                                                      {"--clock-yaml", &opts.clockYamlFile},
                                                                      {"--waiver", &opts.waiverFile},
@@ -343,5 +407,8 @@ int runCdcMain(int argc, char** argv) {
         return commoncli::kToolErrorExit;
     }
 
-    return cdccli::runCdcWithInputs(session.compilation(), opts, inputs);
+    const int status = cdccli::runCdcWithInputs(session.compilation(), opts, inputs);
+    if (opts.gui && status != commoncli::kToolErrorExit)
+        svlens::openGuiReport(opts.outputDir, "cdc_report.html");
+    return status;
 }

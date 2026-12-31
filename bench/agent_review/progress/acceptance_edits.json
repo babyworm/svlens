@@ -1,0 +1,428 @@
+{
+  "source_offer": "offer",
+  "return_ready": "ready",
+  "periods_ns": {
+    "src": 10,
+    "dst": 13
+  },
+  "cases": [
+    {
+      "before": "birch_source_mask016",
+      "after": "birch_source_mask020",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "dependent"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask016",
+      "after": "birch_source_mask020",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "dependent"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask020",
+      "after": "birch_source_mask016",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "dependent",
+          "after": "unreachable"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask020",
+      "after": "birch_source_mask016",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "dependent",
+          "after": "unreachable"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask016",
+      "after": "birch_source_second",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "unreachable"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "unreachable"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask016",
+      "after": "birch_source_second",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "unreachable"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "unreachable"
+        }
+      }
+    },
+    {
+      "before": "birch_source_second",
+      "after": "birch",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "unreachable"
+        },
+        "accept_without_offer": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "unreachable"
+        }
+      }
+    },
+    {
+      "before": "birch_source_second",
+      "after": "birch",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "unreachable"
+        },
+        "accept_without_offer": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "unreachable"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask020",
+      "after": "birch_source_mask084",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "dependent",
+          "after": "first"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask020",
+      "after": "birch_source_mask084",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "dependent",
+          "after": "first"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask084",
+      "after": "birch_source_mask020",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "first",
+          "after": "dependent"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask084",
+      "after": "birch_source_mask020",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "first",
+          "after": "dependent"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask020",
+      "after": "birch_source_mask021",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "dependent",
+          "after": "dependent"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask020",
+      "after": "birch_source_mask021",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "dependent",
+          "after": "dependent"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask084",
+      "after": "birch_modes_shortcut",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "first",
+          "after": "first"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask084",
+      "after": "birch_modes_shortcut",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "first",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "first",
+          "after": "first"
+        }
+      }
+    },
+    {
+      "before": "birch",
+      "after": "birch_source_mask196",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_offer": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "first"
+        }
+      }
+    },
+    {
+      "before": "birch",
+      "after": "birch_source_mask196",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_offer": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "first"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask196",
+      "after": "birch_source_mask016",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "unreachable",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "unreachable",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "first",
+          "after": "unreachable"
+        }
+      }
+    },
+    {
+      "before": "birch_source_mask196",
+      "after": "birch_source_mask016",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "unreachable",
+          "after": "first"
+        },
+        "accept_without_offer": {
+          "before": "unreachable",
+          "after": "first"
+        },
+        "accept_without_ready": {
+          "before": "first",
+          "after": "unreachable"
+        }
+      }
+    },
+    {
+      "before": "birch",
+      "after": "birch_source_mask192",
+      "clock_model": "free",
+      "modes": {
+        "missed_accept": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_offer": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "unreachable"
+        }
+      }
+    },
+    {
+      "before": "birch",
+      "after": "birch_source_mask192",
+      "clock_model": "periodic",
+      "modes": {
+        "missed_accept": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_offer": {
+          "before": "unreachable",
+          "after": "unreachable"
+        },
+        "accept_without_ready": {
+          "before": "unreachable",
+          "after": "unreachable"
+        }
+      }
+    }
+  ]
+}

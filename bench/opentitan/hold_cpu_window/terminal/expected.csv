@@ -1,0 +1,15 @@
+query,result,step,low,dump,capture,sys_src_after,cpu_up_after,slot2_after
+terminal,pdr_pass,,,,,,,
+reset_base,unsat,,,,,,,
+induction,unsat,,,,,,,
+request,unsat,,,,,,,
+source,unsat,,,,,,,
+leaf,unsat,,,,,,,
+scan,sat,1,0,1,1,1,1,
+stale,sat,3,0,1,1,1,1,
+quiet,sat,32,0,0,0,1,1,0
+locked,sat,46,0,1,0,0,0,0
+ndm,sat,35,0,1,1,0,0,256
+late,sat,46,0,1,1,0,0,256
+stall,sat,46,0,1,1,0,0,252
+power,sat,51,1,1,1,1,1,252

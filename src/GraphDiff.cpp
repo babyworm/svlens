@@ -446,13 +446,18 @@ DiffInput loadDiffInputFromJson(const std::string& jsonPath) {
                 issue.ruleId = scalarOr(node, "rule_id", jsonPath, "issues");
                 issue.port = scalarOr(node, "port", jsonPath, "issues");
                 issue.detail = scalarOr(node, "detail", jsonPath, "issues");
-                if (issue.type == "UNDRIVEN_INPUT")
+                if (issue.type == "UNDRIVEN_INPUT" || issue.type == "UNDRIVEN_NET")
                     issue.undrivenBits = readUndrivenBits(node, issue, jsonPath);
                 issue.file = scalarOr(node, "file", jsonPath, "issues");
                 const auto line = scalarOr(node, "line", jsonPath, "issues");
                 issue.line = line.empty() ? 0 : static_cast<uint32_t>(std::stoul(line));
                 issue.source = endpoint(node, "source", jsonPath, "issues");
                 issue.dest = endpoint(node, "dest", jsonPath, "issues");
+                if (issue.dest.empty() && (issue.type == "EXPECT_MISSING" || issue.type == "EXPECT_FORBIDDEN")) {
+                    issue.dest = scalarOr(node, "sgdc_to", jsonPath, "issues");
+                    if (!issue.dest.empty())
+                        issue.source = issue.port;
+                }
                 if (issue.type.empty())
                     badBaseline(jsonPath, "an 'issues' entry without a 'type'");
                 input.issues.push_back(std::move(issue));

@@ -67,6 +67,12 @@ bool loadConnInputs(const ConnCliOptions& opts, ConnInputs& inputs) {
         // Waiver types may name --user-rules checker ids, so load those first.
         if (!opts.waiverFile.empty())
             inputs.waivers = WaiverFilter(opts.waiverFile, userRuleIds);
+        if (!opts.sgdcFile.empty()) {
+            using sv_cdccheck::SdcParser;
+            inputs.sgdc = SdcParser::parseSgdc(opts.sgdcFile, opts.topModule, SdcParser::SgdcMode::Connectivity);
+            if (!inputs.sgdc->error.empty())
+                throw std::runtime_error(fmt::format("--sgdc '{}': {}", opts.sgdcFile, inputs.sgdc->error));
+        }
         if (!opts.expectFile.empty())
             inputs.expect = loadExpectSpec(opts.expectFile);
         if (opts.checkConvention)
@@ -85,7 +91,13 @@ bool buildConnectionGraph(slang::ast::Compilation& compilation,
                           const ConnCliOptions& opts,
                           ConnectionGraph& graph) {
     ConnectionExtractor extractor(compilation, opts.topModule, opts.depth, !opts.userRulesFile.empty());
-    extractor.setRecordPortDependencies(!opts.traceSignal.empty());
+    // Keep explicit SGDC checks on their normal extraction settings.
+    const bool explore = opts.needsNetwork() && opts.sgdcFile.empty();
+    extractor.setRecordPortDependencies(!opts.traceSignal.empty() || explore, !opts.sgdcFile.empty() || explore);
+    extractor.setRecordUnreadOutputs(opts.checkUnread);
+    extractor.setRecordUnreadInputs(opts.checkUnreadInputs);
+    extractor.setCheckPartialInputs(opts.warnPartialInputs);
+    extractor.setRecordLocalReads(opts.checkUndrivenNets);
     graph = extractor.extract();
 
     if (graph.allPorts.empty())
@@ -101,8 +113,12 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionG
         runner.addChecker(std::make_unique<TypeChecker>());
     if (opts.checkDangling)
         runner.addChecker(std::make_unique<DanglingChecker>());
-    if (opts.checkUndriven)
-        runner.addChecker(std::make_unique<UndrivenChecker>());
+    if (opts.checkUndriven || opts.checkUndrivenNets)
+        runner.addChecker(std::make_unique<UndrivenChecker>(opts.checkUndriven, opts.checkUndrivenNets));
+    if (opts.checkUnreadInputs)
+        runner.addChecker(std::make_unique<UnreadInputChecker>());
+    if (opts.checkUnread)
+        runner.addChecker(std::make_unique<UnreadOutputChecker>());
     if (opts.checkProtocol)
         runner.addChecker(std::make_unique<ProtocolChecker>());
     if (opts.checkSynth)
@@ -111,6 +127,8 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionG
         runner.addChecker(std::make_unique<ConventionChecker>(*inputs.convention));
     if (inputs.userRules)
         runner.addChecker(std::make_unique<UserChecker>(*inputs.userRules));
+    if (inputs.sgdc)
+        runner.addChecker(std::make_unique<ExpectChecker>(inputs.sgdc->paths, opts.sgdcFile));
     if (inputs.expect) {
         runner.addChecker(std::make_unique<ExpectChecker>(*inputs.expect));
         // A forbidden rule passes when nothing matches, so a typo in it
@@ -125,7 +143,37 @@ std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionG
         }
     }
 
-    return runner.runAll(graph);
+    auto issues = runner.runAll(graph);
+    if (opts.checkDrivers) {
+        for (const auto& [path, conflict] : graph.driverConflicts) {
+            Issue issue;
+            issue.type = Issue::Type::MULTIPLE_DRIVERS;
+            issue.severity = Issue::Severity::ERROR;
+            issue.port = conflict.net;
+            issue.detail = path + " has overlapping continuous drivers on bit offsets";
+            for (const auto& bits : conflict.overlap)
+                issue.detail += fmt::format(" [{}:{}]", bits.high, bits.low);
+            issues.push_back(std::move(issue));
+        }
+    }
+    if (opts.warnPartialInputs) {
+        for (auto& issue : issues) {
+            if (issue.type != Issue::Type::UNDRIVEN_INPUT)
+                continue;
+            const auto path = issue.port.fullPath();
+            if (!graph.directInputGaps.contains(path))
+                continue;
+            const auto& gaps = graph.undrivenBits.at(path);
+            if (gaps.size() > 1 || (!gaps.empty() && gaps.front().width() < issue.port.width))
+                issue.severity = Issue::Severity::WARN;
+        }
+    }
+    if (opts.strictWidth) {
+        for (auto& issue : issues)
+            if (issue.type == Issue::Type::WIDTH_MISMATCH)
+                issue.severity = Issue::Severity::ERROR;
+    }
+    return issues;
 }
 
 std::vector<Issue> runConnCheckers(const ConnCliOptions& opts, const ConnectionGraph& graph) {
@@ -146,14 +194,14 @@ bool ensureOutputDirectory(const std::string& outputDir) {
 }
 
 template <typename Generator>
-bool writeReportFile(const std::string& outputDir, const std::string& filename, const ReportData& data) {
+bool writeReportFile(const std::string& outputDir, const std::string& filename, const ReportData& data,
+                     Generator gen = {}) {
     const auto path = fs::path(outputDir) / filename;
     std::ofstream ofs(path);
     if (!ofs) {
         printConnError(fmt::format("cannot write report '{}'", path.string()));
         return false;
     }
-    Generator gen;
     gen.generate(data, ofs);
     ofs.close();
     if (!ofs) {
@@ -176,7 +224,7 @@ bool generateConnReports(const ConnCliOptions& opts, const ReportData& data) {
         TableReportGenerator tableGen;
         tableGen.generate(data, std::cout);
     }
-    if (opts.format == "table")
+    if (!opts.writesFiles())
         return true;
     if (!ensureOutputDirectory(opts.outputDir))
         return false;
@@ -191,8 +239,11 @@ bool generateConnReports(const ConnCliOptions& opts, const ReportData& data) {
         ok &= writeReportFile<CsvReportGenerator>(opts.outputDir, "connection_matrix.csv", data);
     if (opts.format == "dot" || all)
         ok &= writeReportFile<DotReportGenerator>(opts.outputDir, "connectivity.dot", data);
-    if (opts.format == "html" || all)
-        ok &= writeReportFile<HtmlReportGenerator>(opts.outputDir, "connect_report.html", data);
+    if (opts.networkJson)
+        ok &= writeReportFile<NetworkReportGenerator>(opts.outputDir, "connect_network.json", data);
+    if (opts.writesHtml())
+        ok &= writeReportFile(opts.outputDir, "connect_report.html", data,
+                              HtmlReportGenerator{opts.gui, opts.rtlContext});
     return ok;
 }
 

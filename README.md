@@ -7,13 +7,26 @@
 [![Latest Release](https://img.shields.io/github/v/release/babyworm/svlens)](https://github.com/babyworm/svlens/releases)
 [![GitHub stars](https://img.shields.io/github/stars/babyworm/svlens?style=social)](https://github.com/babyworm/svlens/stargazers)
 
-Unified structural analysis toolkit for SystemVerilog RTL designs. It analyzes and checks
+svlens is an open-source SystemVerilog checker for engineers and coding agents.
+Run it on each RTL edit to catch wiring mistakes and clock domain crossing
+(CDC) risks before synthesis. Follow the affected signals, check the clock
+and reset assumptions, then repeat the checks on the revised RTL.
 
-- simple connectivity
-- simple structural CDC issues
-- code quality (based on complexity estimation)
+[Coding agents](docs/report-integration.md#coding-agent-review) can query
+compact JSON for a group, a finding or a previously reported path.
+Engineers can inspect the same evidence in HTML and Markdown.
+Open the [offline network explorer](docs/cli-help.md#offline-network-explorer)
+to follow drivers and loads, see which clock drives each register and
+step through a reported counterexample.
+Verify the intended behavior independently and keep final sign-off checks.
+Try the [six RTL review tasks](bench/agent_review/README.md) to score
+repairs against simulation and check for unnecessary edits to correct RTL.
+Compare builds on fixed [connectivity](bench/conn_score/README.md) and
+[CDC](bench/cdc_structural/score/README.md) cases. Each scorecard counts
+missed issues and false alerts, then checks the evidence for reported hits.
 
-svlens is built on [slang](https://github.com/MikePopoloski/slang) v10+. Thus, C++20 is required to build the project.
+svlens also reports code complexity. It builds on
+[slang](https://github.com/MikePopoloski/slang) v10+ and requires C++20.
 
 ---
 
@@ -30,6 +43,23 @@ asserts enabled (what CI and the benchmarks use). For analysing real designs,
 build an optimized binary with `make release` (in `./build-release`) or add
 `-DCMAKE_BUILD_TYPE=Release`; `make install-release PREFIX=$HOME/.local`
 installs it. See [`docs/install.md`](docs/install.md).
+
+Run `./build/svlens --gui` to choose RTL or a filelist, enter the top
+module and start an analysis. The optional file picker needs Python 3.8+
+with Tk. To open results directly from a command, add `--gui` to `conn`,
+`cdc` or `all`. Click an error or warning to open its graph in a separate
+window while keeping the filtered list in place.
+
+```sh
+./build/svlens conn bench/agent_review/rtl/atlas.sv --top atlas --gui
+```
+
+This example reports a width mismatch and exits with code 1.
+
+To compare the two bindings under the graph, check **Include RTL excerpts
+in HTML** or add [`--rtl-context`](docs/cli-help.md#rtl-excerpts) and open
+the **RTL** tab. This option embeds source code in the report. Review it
+before sharing.
 
 Every mode accepts source files directly or via filelist.
 For real projects, **always use `-f` or `-F`**:
@@ -110,9 +140,9 @@ svlens help all
   options: [`docs/cli-help.md`](docs/cli-help.md)
 - JSON report schemas: [`docs/schema/`](docs/schema/)
 - large-SoC waiver / baseline rollout and CI gates: [`docs/waiver-baselines.md`](docs/waiver-baselines.md)
-- SARIF / PR-summary conversion: [`docs/report-integration.md`](docs/report-integration.md)
+- Coding agent JSON, SARIF and PR summaries in [`docs/report-integration.md`](docs/report-integration.md)
 - release / packaging flow: [`docs/release.md`](docs/release.md)
-- current release notes: [`docs/releases/v0.5.3.md`](docs/releases/v0.5.3.md)
+- current release notes: [`docs/releases/v0.5.5.md`](docs/releases/v0.5.5.md)
 - contributing guide: [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - feature roadmap: [`docs/design/feature-roadmap.md`](docs/design/feature-roadmap.md)
 
@@ -187,12 +217,18 @@ Filelist syntax, in short (the full rules are in
 ## Primary CLI
 
 ```text
+svlens check [OPTIONS] [--top <module>] {-f <filelist> | <SV_FILES...>}
 svlens conn [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}
 svlens cdc [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}
 svlens metrics [OPTIONS] --top <module> {-f <filelist> | <SV_FILES...>}
 svlens all [OPTIONS] [--conn-* ...] [--cdc-* ...] [--metrics-* ...] --top <module> {-f <filelist> | <SV_FILES...>}
-svlens help [conn|cdc|metrics|all]
+svlens help [check|conn|cdc|metrics|all]
 ```
+
+Use `svlens check` to compile sources and run slang's post-elaboration
+checks, including conflicting drivers. Omit `--top` to infer all roots,
+including designs with hierarchical references between top modules.
+No structural report is written. The analysis modes still require a top.
 
 Every svlens long option that takes a value accepts `--name value` and
 `--name=value`.
@@ -202,6 +238,7 @@ Every svlens long option that takes a value accepts `--name value` and
 | Code | Meaning |
 |------|---------|
 | `0` | No counted finding (metrics: analysis completed without a gated regression) |
+| `1` | check: compiler rejection |
 | `1`-`254` | conn: counted issues (`--fail-on`, `--fail-on-diff`); cdc: VIOLATIONs, plus CAUTIONs with `--strict`; each capped at 254. metrics: `2` = regression with `--fail-on-regression`. all: the largest of the three |
 | `255` | svlens could not do the job: bad option or value, unusable input file, compile failure, output directory or report that could not be written |
 
@@ -281,7 +318,7 @@ default output directory is `./connect_reports/`.
 | `md` | markdown report | `connect_report.md` |
 | `csv` | connection matrix | `connection_matrix.csv` |
 | `dot` | graphviz block diagram | `connectivity.dot` |
-| `html` | interactive dashboard | `connect_report.html` |
+| `html` | offline port and dependency explorer with the full report | `connect_report.html` |
 
 ---
 
@@ -300,7 +337,7 @@ svlens cdc -f rtl/filelist.f --top soc_top --clock-yaml clock_domains.yaml
 # Apply waivers and require 3-stage synchronizers
 svlens cdc -f rtl/filelist.f --top soc_top --waiver waivers/cdc_waivers.yaml --sync-stages 3
 
-# Declare quasi-static / async-input / protocol intent structure cannot prove
+# Supply reviewed signal intent and divided-clock reference offsets in one file
 svlens cdc -f rtl/filelist.f --top soc_top --declare waivers/cdc_declarations.yaml
 
 # Strict CI mode (JSON only, quiet: prints the failing crossings and a summary line)
@@ -315,7 +352,26 @@ svlens cdc -f rtl/filelist.f --top soc_top --dump-graph cdc_graph.dot
 
 Use either `--sdc` or `--sgdc` (`--cdc-sdc` or `--cdc-sgdc` in `svlens all`).
 The [SGDC subset](docs/cli-help.md#sgdc-clock-declarations) accepts literal
-clock paths and explicit domains. Equal periods alone leave clocks independent.
+clock paths, explicit domains, tag groups and active reset levels.
+Equal periods alone leave clocks independent.
+
+To review port widths and structural CDC on one elaboration, run
+
+```sh
+svlens all -f rtl/filelist.f --top soc_top --cdc-sgdc syn/clocks.sgdc \
+  --cdc-extended-checks --conn-strict-width --conn-fail-on error
+```
+
+The CDC pass reads SGDC. The connection pass checks RTL bindings.
+`--conn-strict-width` treats every reported implicit width change as an
+error, including extensions. For each reported binding, the optional
+[`port_widths` array](docs/schema/connect_report.md) records the formal
+and actual widths at each affected port. A path can contain two different
+conversions. A lossless explicit resize that matches the input port needs
+no implicit resize. Discarding only proven padding remains low risk even
+when the strict gate promotes the finding.
+See the [connection options](docs/cli-help.md#ci-gating)
+and [SGDC review rules](docs/cdc-extended-checks.md#sgdc-review).
 
 The optional [extended structural checks](docs/cdc-extended-checks.md) add
 reset and clock diagnostics and refine synchronizer grouping. They can change
@@ -335,7 +391,11 @@ async reset with no destination reset synchronizer (`Ac_cdc06`). Findings
 whose safety depends on protocol or intent stay CAUTION and gate only with
 `--strict`: combinational logic before a synchronizer (`Ac_cdc02`),
 reconvergence (`Ac_cdc03`), a wide bus without gray code or handshake
-(`Ac_cdc04`), and raw-source fanout at an output port (`Port_output`).
+(`Ac_cdc04`), a payload that the source is not proven to hold until it is
+captured (`Ac_cdc15`), and raw-source fanout at an output port
+(`Port_output`). `Ac_cdc15` is a VIOLATION when the payload changes at every
+edge of its clock and the known clock periods leave its enable no time to
+arrive.
 When a run passes with CAUTIONs open, the summary says so explicitly
 (`N caution(s) not gating (exit 0; use --strict to gate CAUTIONs)`).
 Recommended CI gate: `--strict -q` once CAUTIONs are waived or fixed;
@@ -364,10 +424,13 @@ Key options (the full list is in `svlens help cdc`; the rules behind them in
   VIOLATION under `--sync-stages 3`.
 - `--glitch-free-mux-cell <module>` clears `Ac_cdc05` for that clock-mux
   module. `Ac_cdc05` flags run-time `sel ? a : b` clock muxes, including inside
-  child modules; selects fixed at elaboration (parameters) are not flagged.
-  `Ac_cdc05` also marks a VIOLATION crossing whose capture flop feeds flops
-  other than its second stage (or drives an output); `--no-check-clock-mux`
-  turns off only the clock-mux check, not that VIOLATION.
+  child modules and generate blocks, and other clock logic that can glitch, such
+  as a gate `clk & en` without a latch; selects fixed at elaboration (parameters)
+  are not flagged. `--no-check-clock-mux` turns the check of both off.
+  `Ac_cdc05` also marks a VIOLATION crossing whose capture flop has any reader but
+  its second stage, such as a flop, logic, a clock gate or an output, and a
+  CAUTION one whose second stage may read a bit of it twice;
+  `--no-check-clock-mux` does not turn these off.
 - `--sdc`, `--sgdc`, `--clock-yaml`, `--waiver`, `--declare` and `--cdc-config`
   must exist, be files and parse, else the run stops with exit 255. An empty
   `--sgdc`, `--waiver`, `--declare` or `--clock-yaml` is an error (write
@@ -377,12 +440,12 @@ Key options (the full list is in `svlens help cdc`; the rules behind them in
 - CDC waiver `crossing` and `pattern` entries are globs: write
   `top.u_dbg.*`, not `top.u_dbg.`. See
   [`docs/waiver-baselines.md`](docs/waiver-baselines.md#cdc-waiver-format).
-- `--declare <yaml>` records SGDC-style intent (quasi-static, async
-  input, protocol assumption) that structure cannot prove: a matching
-  asynchronous VIOLATION/CAUTION becomes INFO on the designer's
-  declaration, and the report says so. Open asynchronous findings name
-  the kind that would apply if the intent holds. See
-  [`docs/waiver-baselines.md`](docs/waiver-baselines.md#cdc-declaration-format---declare).
+- `--declare <yaml>` accepts one [declarations list](docs/waiver-baselines.md#cdc-declaration-format---declare).
+  Signal intent (`quasi-static`, `async-input`, `protocol-assumed`) lowers a
+  matching asynchronous VIOLATION or CAUTION to INFO on the designer's
+  declaration. A [`divided-clock` entry](docs/waiver-baselines.md#divided-clock-phase)
+  records a signed reference offset in picoseconds for an exact directed
+  clock pair and its edges. The divided crossing stays CAUTION for timing review.
 
 ### CDC outputs
 
@@ -393,7 +456,7 @@ is `./cdc_reports/`.
 |--------|-------------|------|
 | `md` | markdown CDC report | `cdc_report.md` |
 | `json` | machine-readable CDC report | `cdc_report.json` |
-| `html` | self-contained crossing explorer | `cdc_report.html` |
+| `html` | offline register and clock domain explorer with the full report | `cdc_report.html` |
 | `sdc` | review-only timing template (comments; no executable constraints) | `cdc_constraints.sdc` |
 | `waiver` | suggested waivers folded by source, largest first (never written over the `--waiver` file) | `cdc_waiver_template.yaml` |
 | (`--dump-graph <file>`) | DOT graph; unsynchronized crossings in red | the given file |
@@ -705,7 +768,7 @@ PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
 - **Python API** (`python/`): CLI-backed `svlens.conn`, `cdc`, `metrics` and
   `all_modes`. Needs Python 3.10+; install from the repository root with
   `python3 -m pip install .`. See [`python/README.md`](python/README.md).
-- **SARIF / PR summaries**: `scripts/report_convert.py` (Python 3.10+). Pass
+- **Agent JSON / SARIF / PR summaries**: `scripts/report_convert.py` (Python 3.10+). Pass
   `--svlens-cwd <dir>` when svlens ran in another directory (relative to the
   converter's current directory; use an absolute path when the converter does
   not run from the repository root), and `--include-info` to emit INFO CDC
@@ -719,7 +782,7 @@ PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
 
 ### Connectivity mode
 
-- `ConnectionExtractor` follows named values, conversions, selects, struct-member access, continuous assignments and net declaration assignments. Fixed concatenations on input and output ports preserve operand positions.
+- `ConnectionExtractor` follows named values, conversions, selects, struct-member access, continuous assignments and net declaration assignments. Fixed concatenations on input and output ports preserve operand positions. Indexed assignment patterns follow the declaration direction of each packed dimension. A conditional input with a fixed one-bit selector keeps possible data arms and affected control bits as approximate dependencies. Constant selections and identical alternatives can remove unnecessary dependencies.
 - Modport members produce per-signal ports and edges, including direct edges when slang exposes the underlying signal; modport width mismatches are checked. Whole-interface ports infer direction for directly used members, including simple generated if/for scopes. Direct constant bit/part selects of one integral member preserve overlapping ordinal ranges, including indexed `+:`/`-:` selects with elaboration-time constant base and width, modport pairings, and two direct slice-rewiring stages between distinct interface instances. Constant member selects inside computed expressions or procedural guards retain their selected input range but remain `approximate`; unsupported expressions retain whole-member may-flow. Small AXI-lite-style modport, nested-forwarding, fixed two-element, and genvar-indexed parameterized-array fixtures pass. Pinned slang v10 rejects nonconstant interface-instance array selections during elaboration; SoC-level accuracy remains unverified.
 - A sole unconditional blocking `always_comb` assignment between resolved integral nets or constant selects now carries `direct` ordinal bit ranges. Conditional, overwritten, compound, and legacy `always @*` assignments remain directed `approximate` dependencies, including modport member inputs and generated-scope references to parent nets. Structurally resolved guarded `if/case` copies also expose positional `approximate` ranges; a coarse may-flow edge remains where later casts or aliases need transitive reachability. Compile-time-known `if`, `case`, `casez`, and `casex` select only the active branch, including whole-interface member use; runtime ranges still do not prove branch reachability. Uninstantiated generate branches are skipped. Direct constant and elaborated generated-bank indexed `+:`/`-:` slices, constant-indexed integral unpacked-array elements, nested constant-indexed packed-array elements and bits (also inside constant-indexed unpacked elements and packed-struct fields), whole packed-array ports, and positional concatenations (up to 4,096 bits) carry ordinal bit ranges across simple assignment chains; arithmetic leaves and branch controls remain approximate. Nonconstant interface-instance array selection is rejected during slang v10 elaboration; fixed and genvar-selected lanes are covered by small fixtures. Nonintegral array elements, arbitrary casts, and full branch-sensitive dataflow remain incomplete.
 - Runtime selects such as `bank[i].lo`, `x[i +: 4]` and `x[i -: 4]` can produce positional `approximate` edges for each candidate data slice. The index adds a separate control edge without bit ranges. This covers fixed-size packed and unpacked arrays, packed structs, port connections and combinational writes. The [report schema](docs/schema/connect_report.md) describes expansion limits and fallback behavior.
@@ -727,32 +790,49 @@ PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
 - Simple implicit width changes and explicit size casts of a directly resolved integral signal retain low-bit correspondence: unsigned extension adds constant high bits, signed extension repeats the source sign bit, and truncation drops high bits. An unsigned concatenation inside a size cast also preserves its retained operand lanes. Width-changing type casts that also change signedness, casts changing two-state/four-state representation, and computed cast operands remain approximate. Width- or state-changing conversions do not create a contradictory range-free `direct` alias. A net narrower than both module ports it joins (or an explicit size cast of it in one connection) passes only its low bits: the connection maps those bits, names the net under `narrowing`, and each driver's loss through the net is reported once as an `ERROR` truncation (`Truncation: 8 bits → 4 bits through net 'top.n', bits [7:4] lost`), however many sinks it feeds.
 - A constant part-select narrower than an ordinary port keeps its position. For example, an 8-bit output driving `n[7:4]` sends output bits `[3:0]` to bits `[7:4]` of a sink reading all of `n`. The lost output bits are a truncation. Reading `n[7:4]` into an 8-bit input instead extends the selected four bits. An explicit size cast to the input width or constant padding such as `{4'b0, n[7:4]}` avoids an implicit-extension warning.
 - A whole copy such as `assign s = a; assign y = s;` preserves the positions of separately driven slices of `a`, including when `s` is a packed struct. Selecting a field after the copy retains its offset within the original vector.
+- `MULTIPLE_DRIVERS` reports overlapping continuous drivers on an ordinary
+  wire. Direct module inputs and known constants can drive all or part of a
+  child output. A single unconditional nonblocking write can also drive
+  a registered output. Opaque aliases cannot establish an active driver. The
+  `driver_overlap` ranges distinguish overlapping writes from disjoint
+  slices. Explicit tri nets, assignments with X/Z literals, dynamic targets
+  and opaque calls stay outside the proof. Use `--no-check-drivers` to
+  disable this check.
 - `UNDRIVEN_INPUT` checks the bits consumed at a module input or a register's D input. For example, if only `s.lo` has a driver, both `wire [7:0] y = s;` feeding a port and `always_ff @(posedge clk) q <= s;` expose missing bits `[7:4]`. The register finding names `q`. A clocked write drives Q and ends the combinational path.
 - Coverage follows sole, position-preserving writes through child outputs, fixed concatenations, packed assignment patterns and constant-indexed packed or unpacked arrays. The limit is 4,096 bits per declaration. A simple combinational `for` loop copying individual bits can run for up to 4,096 statically evaluated iterations. Independent field writes and XOR with a known integer literal can preserve driver coverage even when the connection is marked `approximate`. A runtime write can drive any candidate bit. A runtime read reports a missing bit only when every candidate lacks a driver there. Overlapping writers, external inputs, variable initializers and implicit pulls can stop propagation.
-- `--trace` carries the selected bits through single-driver port copies and shows the width that flows. Unknown mappings retain whole-port dependencies. `--fail-on-diff` detects newly undriven bits on an existing input, including a gap that moves without growing.
+- [`--trace`](docs/cli-help.md#--trace) follows proven bit positions in both directions across copies, permutations, repetitions, constant masks, shifts and nested module pins. Incomplete mappings retain whole-port dependencies. `--fail-on-diff` detects newly undriven bits on an existing input, including a gap that moves without growing.
 - Clock/reset analysis in `conn` mode remains name-based heuristic analysis, not semantic domain analysis.
 
 ### CDC mode
 
 - cdc analyzes only the design hierarchy under `--top`. Other modules in the sources are elaborated, but their flops, clocks and crossings are not reported.
 - A port is taken as a clock by name when its name has `clk`, `clock` or `ck` as a word of its own, set off by `_` (`clk_a`, `a_clk`, `sys_clock`; not `aclk` or `clka`). Any other signal on a flop's event control is still a clock, and crossings from or to it get a "non-standard clock naming convention" note in their recommendation. The name does not change the relationship svlens assumes: two clocks with different sources default to `asynchronous`. Explicit constraints and structurally recognized clock gating can change the classification. A clock YAML `domain_groups` entry matches clocks by source name (the report's `Source` column), including a clock found only on a flop's event control (`aclk`); when two sources share a name, it takes the first.
-- A flop is reported by the path of the scope whose always block writes it, then its variable name. Generate scopes are named as in SystemVerilog hierarchical names: `g_a`, a loop entry `g_ch[0]`, and `genblk<n>` for an unlabeled block, so same-named flops in two loops stay apart. A module-level variable written in a generate block is one flop per writing scope (`q[i]` in loop `g_ch` is `top.g_ch[0].q`, `top.g_ch[1].q`); a read of it is fed by the flops that write the bits it reads, also in the module body or a generate scope that writes other bits of it, in a scope nested inside one, and through a module-level assign; only the bits the reading scope writes come from its own flop. A child instance in a generate scope that writes part of the variable, with the variable or a slice of it on an input port, is still fed by that scope's flop alone, so crossings from the other writers are missed. Waivers written with `genblk<slot>` for a loop entry (before v0.4.0) no longer match.
-- A low-latched gate holds its enable while the clock is high (`always_latch if (!clk) held = en;`, then `assign gclk = clk & held;`). For matching edges traced through direct aliases, ports and these gates to one clock, CDC keeps the domains distinct and reports `gated` / low-severity `INFO`. Use `--ignore-gated` to omit these rows. A shared root label or cell name alone is insufficient. A divider starts a separate branch. Clock skew, enable timing and data stability still need review.
+- A flop is reported by the path of the scope whose always block writes it, then its variable name. Generate scopes are named as in SystemVerilog hierarchical names: `g_a`, a loop entry `g_ch[0]`, and `genblk<n>` for an unlabeled block, so same-named flops in two loops stay apart. A module-level variable written in a generate block is one flop per writing scope (`q[i]` in loop `g_ch` is `top.g_ch[0].q`, `top.g_ch[1].q`); a read of it is fed by the flops that write the bits it reads, also in the module body or a generate scope that writes other bits of it, in a scope nested inside one, through a module-level assign and through an input port of a child instance; only the bits the reading scope writes come from its own flop. The name ends with the field and the constant indices that the block writes (`v[1].valid`); the [schema](docs/schema/cdc_report.md#crossings) has the details. Waivers written with `genblk<slot>` for a loop entry (before v0.4.0) no longer match, nor do some for registers in unpacked arrays or in structs that are reset as a whole (before report version 1.7).
+- A low-latched gate holds its enable while the clock is high (`always_latch if (!clk) held = en;`, then `assign gclk = clk & held;`). `clk == 1'b0` and an `always` block without an edge do as well. For matching edges traced through direct aliases, ports and these gates to one clock, CDC keeps the domains distinct and reports `gated` / low-severity `INFO`. Use `--ignore-gated` to omit these rows. A shared root label or cell name alone is insufficient. A divider starts a separate branch. Clock skew, enable timing and data stability still need review.
 - CDC follows fixed bit and packed-field clock selects, clock aliases, and flops in instance arrays. It tracks `if` and `case` controls as well as runtime indices, including through combinational blocks. A control-only dependency can expose a crossing or extra fanout. Copying the selected data into another flop does not synchronize the selector.
-- A `handshake` requires single-bit request and acknowledgement chains in opposite directions. The acknowledgement must depend on the synchronized request, except for the paired endpoints of the same `prim_sync_reqack` instance. This structural check does not prove the protocol.
-- An async-FIFO structure -- one storage memory (including a depth-1 memory with 1-bit toggle pointers) plus equal-width gray pointers synchronized in both directions inside one instance scope -- is recognized and its crossings are annotated with `fifo_structure` (`storage` / `write_pointer` / `read_pointer` roles) in JSON and Markdown. Gray evidence is `proven` when both pointers' encoding is proven by structure -- the standard `b ^ (b >> 1)`, or a conversion through a function call (`dec2gray(b)`, including prim_fifo_async's reflected code) or a concatenation (`{b[MSB], ^b}`) evaluated on every input of the pointer width (at most 12 bits) and checked to change at most one bit per unit step, with the reset correspondence verified -- and `named` when it rests on gray-pointer names plus the surrounding structure. A binary pointer, a missing direction, combinational logic before the first sync stage, or an ambiguous scope vetoes recognition, and storage data captured in a third domain is not annotated. A storage crossing that would otherwise be an unsynchronized `Ac_cdc01` VIOLATION is reported as INFO `async_fifo` -- it is the FIFO data path, not an independent crossing -- while pointer crossings with only named evidence and CAUTIONs keep their verdicts (a proven gray pointer is an ordinary INFO synchronizer, not a wide-bus CAUTION). The empty/full protocol and reset sequencing are not verified; capture gated by the synchronized empty/full flags is assumed.
-- Synchronizer stages (`sync_stages`, compared against `--sync-stages`): the capture flop and the flop it feeds directly, with no logic in between and no other data read, form the recognized pair (stages 1 and 2; the second flop may be enabled, written in `case` items, or read only part of the capture flop). From the third stage on, a flop counts only when it is fed directly by the previous stage (same width, previous stage driving no other flop) and is a plain copy of it: on every pass through its always block, outside the branch its recognized asynchronous reset runs, every bit is written; the last write to each bit either copies the same bits of the previous stage unchanged or sets a constant; and every bit is copied on some pass. The last write wins: `s3 <= s2; s3[0] <= 1'b0;` is not a stage, and neither is `s3 <= s2; s3.a <= 1'b0;` (a write to a packed struct member writes that member's bits). svlens follows if/else, case items (with their default; without one, the pass on which no item matches writes nothing), constant conditions, for loops with constant start, stop and step, and foreach loops over fixed ranges (up to 1024 iterations). A loop svlens cannot count, break/continue/return/disable, or a user task or function called as a statement makes the flop no stage; system tasks such as `$display` do not. A flop left out of its recognized asynchronous reset branch still counts (it holds only during that reset). A flop left out of a synchronous reset or clear branch holds like an enabled flop and does not count. A synchronous reset or clear to a constant in the stage's own writes is allowed. The full counting rule is in [`docs/cli-help.md`](docs/cli-help.md#--sync-stages).
+- A `handshake` requires single-bit request and acknowledgement chains in opposite directions. The acknowledgement must depend on the synchronized request, except for the paired endpoints of the same `prim_sync_reqack` instance. This structural check does not prove the protocol. A payload that the other domain captures under a condition has a crossing of its own, and its hold is checked there.
+- An async FIFO needs a single storage memory and matching pointer widths, with structurally proven Gray encodings synchronized in both directions. A Gray-looking name never establishes an encoding. The verifier recognizes the standard Gray expression, one-bit toggles, and custom conversions checked over every input up to 12 bits, including wrap and reset correspondence. RTL in any other form needs a [proof](docs/schema/cdc_report.md) on a model of its logic. JSON and Markdown report the FIFO instance and roles (`storage`, `write_pointer`, `read_pointer`). Only a plain asynchronous `Ac_cdc01` storage violation captured in the read domain or a proven same-edge gated branch can become `INFO async_fifo`. The check assumes the empty/full protocol, the addresses of the memory and reset sequencing are correct.
+- Use `svlens cdc --group-by-source` (`--cdc-group-by-source` in `all`) to print one line per source contributing to the exit count. It works with `-q` and includes cautions with `--strict`. Reports and the exit count still use individual crossings. Each `--declare` file requires unique IDs after trimming whitespace. Duplicate IDs stop the run with exit 255.
+- Markdown and the non-quiet `--strict` console group a `Port_input` caution with open `Port_unsync` findings for its input slice and listed receivers. Each finding still counts individually.
+- An isolated scalar inverter between the first two receiving stages can qualify on an asynchronous crossing. Both stages must load unconditionally with `<=`, outside a loop and without a reset. A tap, another gate or an ambiguous driver prevents this exception. Check the inverted polarity and physical delay separately. The inverter never proves equal stage values.
+- Synchronizer stages (`sync_stages`, compared against `--sync-stages`): the capture flop and the flop it feeds directly, with no logic in between and no other data for the same bits, form the recognized pair (stages 1 and 2; the second flop may be enabled, written in `case` items, or read only part of the capture flop). From the third stage on, a flop counts only when it is fed directly by the previous stage (same width, previous stage driving no other flop) and is a plain copy of it: on every pass through its always block, outside the branch its recognized asynchronous reset runs, every bit is written; the last write to each bit either copies the same bits of the previous stage unchanged or sets a constant; and every bit is copied on some pass. The last write wins: `s3 <= s2; s3[0] <= 1'b0;` is not a stage, and neither is `s3 <= s2; s3.a <= 1'b0;` (a write to a packed struct member writes that member's bits). svlens follows if/else, case items (with their default; without one, the pass on which no item matches writes nothing), constant conditions, for loops with constant start, stop and step, and foreach loops over fixed ranges (up to 1024 iterations). A loop svlens cannot count, break/continue/return/disable, or a user task or function called as a statement makes the flop no stage; system tasks such as `$display` do not. A flop left out of its recognized asynchronous reset branch still counts (it holds only during that reset). A flop left out of a synchronous reset or clear branch holds like an enabled flop and does not count. A synchronous reset or clear to a constant in the stage's own writes is allowed. The full counting rule is in [`docs/cli-help.md`](docs/cli-help.md#--sync-stages).
 - Flops written only inside `case` items or `for`/`foreach` loop bodies of an `always_ff` are detected as flops, so their crossings are reported.
 - Combinational logic in front of a crossing with no synchronizer (including a pure `assign` alias) keeps the `Ac_cdc01` VIOLATION (severity `high`); its recommendation adds `[Ac_cdc02, Ac_glitch01] combinational logic also feeds this crossing: register the value in the source domain before synchronizing it`. Only logic in front of a recognized synchronizer is an `Ac_cdc02` CAUTION. A related-clock (divided/same-source) or exclusive-clock CAUTION with logic but no synchronizer likewise keeps its `Ac_cdc01` rule and clock-relationship recommendation (including any `Ac_cdc08` hint), with the logic named as a secondary glitch hazard.
 - Runtime reads and writes include address and data dependencies. Separate clocked writers of the same dynamically addressed memory retain their own clocks. CDC considers all possible rows without solving address expressions. For arrays of vectors or packed structs it can isolate bits and fields across up to 256 rows and falls back to the whole array above that limit.
 - For packed fields or fixed vector slices written by separate clocked blocks, a whole read collects the source clocks of all contributing bits. A partial read uses only overlapping writes. A block that writes part of a vector can have a slice-qualified FF name such as `data[7:4]`.
-- In the capturing module, connectivity resolves names through port connections, flop outputs, assigns, net declaration assignments (`wire w = a ^ b;`) and writes in `always_comb` / `always_latch` blocks. It skips constant-false branches and adjacent whole writes overwritten unconditionally. When that finds no source flop, it walks the elaborated hierarchy: expressions in input port connections; assigns, net declaration assignments and combinational always blocks (`always_comb`, `always_latch`, level-sensitive `always`) in any instance or generate block; logic behind a child output port; and child outputs connected to a slice of a parent bus. Drivers are tracked by declaration and by bit. A reader of some bits of a net, or of a packed struct member, is fed only by the drivers of those bits: selects, concatenations, replications and conversions pass bits through, and any other operator is logic. Same-named nets in different generate blocks are distinct. A function call reads its arguments (`$bits`-like queries excepted). Paths through logic are marked combinational. Unary, binary and `inside` expressions in the capturing block count as logic. CDC follows simple local blocking temporaries assigned in full before use. More general procedural dataflow can be conservative. A call also reads what the called function's body reads from outside it (nested calls included), resolved where the function is declared; bodies of package, class and interface subroutines are not followed. A task's output arguments are writes.
+- In the capturing module, connectivity resolves names through port connections, flop outputs, assigns, net declaration assignments (`wire w = a ^ b;`) and writes in `always_comb` / `always_latch` blocks. It skips constant-false branches and adjacent whole writes overwritten unconditionally. When that finds no source flop, it walks the elaborated hierarchy: expressions in input port connections; assigns, net declaration assignments and combinational always blocks (`always_comb`, `always_latch`, level-sensitive `always`) in any instance or generate block; logic behind a child output port; and child outputs connected to a slice of a parent bus. Drivers are tracked by declaration and by bit. A reader of some bits of a net, or of a packed struct member, is fed only by the drivers of those bits: selects, concatenations, replications and conversions pass bits through, and any other operator is logic. Same-named nets in different generate blocks are distinct. A function call reads its arguments (`$bits`-like queries excepted). Paths through logic are marked combinational. Unary, binary and `inside` expressions in the capturing block count as logic, also as parts of other expressions. A read finds the value that a blocking assignment stored earlier in the same block, also in a variable that the block fills in parts before it reads it. More general procedural dataflow can be conservative. A call also reads what the called function's body reads from outside it (nested calls included), resolved where the function is declared; bodies of package and class subroutines, and those called through a virtual interface, are not followed. A function without arguments that only returns a value stands for that value, also as a clock or reset. A task's output arguments are writes.
+- Signals of an interface are followed like those of a module, through interface ports, modports (also one that stands for an expression, `.valid(data[1])`) and hierarchical paths. So are the ports of a module that stand for an expression (`input .word(data[7:0])`). On the `--top` module, such an output counts as a reader of what it names, but the data-hold check does not read through the port, `Port_input` and `Port_output` can miss it, and its inputs can count as undriven nets. Crossings through a variable of a package or `$unit`, or a signal that a nested module writes in the module around it, are missed. A `--top` with interface ports needs slang's `--allow-toplevel-iface-ports`, and a first synchronizer stage that leaves through such a port is not reported.
+- Gate and switch primitives, `alias` statements, `inout` ports and the `iff` condition of an event are followed as well. Crossings through a `ref` port, or out of a child through an `inout` port that stands for an expression, are missed. A sequential UDP counts as logic, so a synchronizer made of UDPs stays a `VIOLATION`, as does one with a `not` primitive between its stages. A synchronizer behind an `alias`, a `tran` or a streaming concatenation is an `Ac_cdc02` CAUTION, and one whose stages a single streaming concatenation writes is a `VIOLATION`.
+- A latch is not a receiver of its own. An unsynchronized signal that only a latch samples, as its data or its enable, gets no crossing row; for the latch of a clock gate, `--extended-checks` adds a `Clock_enable` row. A flop that reads the latch gets the crossing from the flop behind it.
 - Finite positive SDC periods are recorded as timing context in `domains[*].period_ns` and propagate through uniquely resolved `create_generated_clock` divide/multiply chains, even when a child is declared before its master. Unknown domain periods are `null`. Recognized unconditional or reset-only RTL toggle dividers inherit a scoped master period; enabled toggles need explicit SDC timing. These periods can add an `Ac_cdc08` review hint for fast-to-slow related clocks; they do not establish a safe capture window or change the structural crossing category. Invalid, ambiguous, or cyclic generated masters remain unresolved. A matching SDC `set_false_path` is reported as a timing exception but never waives or downgrades a CDC crossing. `-physically_exclusive` and `-logically_exclusive` clock groups label the declared relationship but leave an unsynchronized crossing at `CAUTION` for mode-transition review (`--strict` gates it). Generated `cdc_constraints.sdc` contains review comments only, because neither a CDC waiver nor a detected synchronizer determines a sign-off timing exception or delay value.
 - `set_clock_groups` accepts static brace lists and static `[get_clocks name]` / `[get_clocks {name ...}]` groups. `[get_clocks -include_generated_clocks name]` expands only generated clocks with a uniquely resolved `master` chain from a literal root name. Missing or ambiguous names and overlapping groups skip the entire relationship with a CLI warning. Other Tcl options, wildcards, and dynamic selectors are not evaluated; a command containing one is skipped as a whole with a warning.
 - A clock-to-clock `set_multicycle_path` (setup/hold pair, optional `-start`) for an exact directional pair is exposed as a declared constraint in CDC JSON/Markdown (`sdc_multicycle_setup_cycles`/`sdc_multicycle_hold_cycles`). It never changes CDC category: relaxing STA capture edges is not synchronization. Two declarations of the same kind or ambiguous clock names are marked ambiguous; malformed, pin-targeted, or path-filtered commands are skipped with a CLI warning.
 - One finite positive clock-to-clock `set_max_delay` for an exact directional pair is exposed as a declared constraint in CDC JSON/Markdown. It never changes CDC category and is not measured path delay. Multiple matching limits or ambiguous clock names are marked ambiguous; malformed, pin-targeted, or path-filtered commands are skipped with a CLI warning. Timing exception precedence and physical delay remain for STA to verify.
 - `Ac_cdc08` remains a review hint: fast-to-slow related-clock periods and conditional wide-bus capture controls are surfaced, but data stability, enable synchrony, phase, and path delay are not proven.
-- Data captured under a synchronized enable is INFO `mux_sync`: every load of the capture flop happens only while a stage at least `--sync-stages` deep (never the first) of a recognized synchronizer, carrying a signal from the data's own domain, is 1 (an `if` true branch, a `q <= c ? a : q` hold, or one side of `&&` / `&` in that condition), or on an edge of it (`s != t`, t the next stage), and every other signal the load conditions read is a settled destination-domain flop (not a crossing's capture flop or a synchronizer stage before `--sync-stages`). The protocol must hold the data stable until the enable arrives; svlens does not check that. An unsynchronized enable, the synchronizer's first stage, an enable from a third domain, an `else` / `case` / `||` / `!` use, or a term that is a net or a port leaves the `VIOLATION`.
+- Data captured under a synchronized enable is INFO `mux_sync`: every load of the capture flop happens only while a stage at least `--sync-stages` deep (never the first) of a recognized synchronizer, carrying a signal from the data's own domain, is 1 (an `if` true branch, a `q <= c ? a : q` hold, or one side of `&&` / `&` in that condition), or on an edge of it (`s != t`, t the next stage), and every other signal the load conditions read is a settled destination-domain flop (not a crossing's capture flop or a synchronizer stage before `--sync-stages`). That only stays INFO when the [data-hold check](docs/schema/cdc_report.md#data-hold) proves that the source keeps the data until it is captured. Otherwise the crossing is an `Ac_cdc15` CAUTION. The stage can be a bit of a shift register, such as `s[1]` of `s <= {s[0], req}`. An unsynchronized enable, the synchronizer's first stage, an enable from a third domain, an `else` / `case` / `||` / `!` use, or a term that is a net, a port or a bit of any other vector does not fit this pattern: the crossing stays a `VIOLATION` unless the same check proves it.
+- [Initial State Reachability](docs/schema/cdc_report.md#initial-state-reachability) runs automatically when data-hold depends on unknown initial values. A `conditional` result lists a power-up state, reset sequence and transfer that reproduce a changed capture. Check these conditions against the product's startup specification. The original finding stays open.
+- [Fanout Sensitivity](docs/schema/cdc_report.md#fanout-sensitivity) checks whether two flops sampling the first synchronizer stage differently on one edge can change a payload capture. A `fanout_check` trace names both flops and the affected edge. The data-hold verdict stays `unproven` because the disagreement is hypothetical.
+- The data-hold check searches the registers of both domains for a capture whose data changed after the previous edge of the capturing clock. It treats the clocks as free-running and the inputs as arbitrary, so a proof holds for every clock ratio. When the data can change, `hold_check` in JSON and the Markdown and HTML reports [list the clock edges](docs/schema/cdc_report.md#reading-a-trace) that lead there; the SVA file has the verdict and its reason. The check also runs on `Ac_cdc01` and `Ac_cdc05` violations and `Ac_cdc04` cautions, unless the capture has no condition. A proof turns those into INFO `mux_sync` unless it comes with a condition, such as an unsettled signal that the capture also reads. A counterexample stays attached to the finding. Large control logic and [unsupported constructs](docs/schema/cdc_report.md#data-hold) leave the result `unproven`. If only the capture reads such a construct, the result can be `proven`, and its reason says so. Path delay, glitches and metastability are not covered.
 - An unsynchronized multi-bit asynchronous crossing remains a `VIOLATION`, but recommends a coherent bus-transfer scheme (such as a bundled-data handshake, async FIFO, or validated Gray-coded protocol) instead of independent per-bit 2FFs. This is guidance, not proof that any existing control/data protocol is safe.
 - An unsynchronized single-bit crossing also remains a `VIOLATION`; its recommendation first asks to verify the clock relationship and whether the signal is a stable level or an event. A 2FF chain is a candidate for a level held across destination samples, while a pulse/toggle transfer protocol may be needed for an event. The analyzer does not prove those assumptions or prescribe a synchronizer for a mode-dependent clock path.
 - `Ac_cdc09` matches clock-as-data fan-in against nets within the owning module scope and reports the resolved hierarchical source path, including a direct clock-to-renamed-data-port connection. Unsupported/conditional port aliases may be missed rather than matched by a coincidental name in another instance.
@@ -761,10 +841,14 @@ PR-summary converter as `<prefix>/share/svlens/report_convert.py`.
 - CDC JSON distinguishes local clock domains from top-clock root provenance. The latter can follow recognized one-input gates/dividers; a unique equal root makes the pair a divided/related-clock CAUTION (phase and setup/hold still need STA review, `--strict` gates it), never a waiver or a safe-capture claim. Ambiguous roots (for example a module named `prim_clock_div` whose output toggles on another clock) and explicit asynchronous declarations keep the asynchronous VIOLATION.
 - Generated-block FFs prefer the nearest scoped clock net before any global same-name fallback. Unresolved external/mux clocks remain distinct rather than being merged by a leaf name.
 - A declared generated clock can follow an SDC `get_pins` child output to its connected parent signal; it does not override unrelated same-named ports.
-- `--format html` writes a self-contained CDC crossing explorer with module/category filters and a signal trace panel.
+- [`--format html`](docs/cli-help.md#offline-network-explorer) highlights the selected crossing, labels both clocks and lets you follow data and control dependencies in either direction.
+- On unresolved FIFO storage paths, [`fifo_review`](docs/schema/cdc_report.md) can identify pointer, address, flow-control and reset concerns. The [external FIFO benchmark](bench/oss_fifo/README.md) checks these hints separately from the gate result.
+- `Ac_cdc13` flags a FIFO memory write missing an enable condition required by the write pointer, or one that can happen while the write pointer waits for the read side (for memories of up to 8,192 bits). If it cannot decide about the latter, the INFO row says so. `Ac_cdc14` flags a sampled input level followed by an XOR edge detector across an asynchronous boundary. `Ac_cdc15` flags a payload that is not proven to stay unchanged until it is captured. All three are CAUTIONs and gate with `--strict`. `Ac_cdc15` is a VIOLATION when the payload changes at every clock edge and the declared periods leave its enable no time to arrive. See [CDC evidence and limits](docs/schema/cdc_report.md).
 - `Ac_cdc12` is a quasi-static hint based on names or empty FF fan-in. `Ac_cdc10` requires a unique hierarchical FF driver reached from an undeclared clock origin through direct assignments or directed ports; a same-named FF in another instance is not treated as its driver. Instance-scoped inferred clocks stay separate when siblings reuse a signal name. Top-level data-as-clock inputs remain naming hints because a non-clock name alone does not establish their source or timing intent. Full RDC analysis is absent.
-- `Ac_cdc06` traces an asynchronous reset backward through direct assignments, directed module ports (including reset-named packed-struct fields and a fixed-selected bit feeding a scalar reset), exact hierarchical references, and simple one-bit `~`/`!` inversions, including a sole unconditional `always_comb` assignment or scalar mux input. A selected bit can name its unique aggregate FF driver or the separate FF driving that indexed output bit; other bits are not conflated, while duplicate FF paths and dynamic selectors remain unresolved. Clocked packed-struct member assignments produce an FF node at the member path with its declared width, and member reads can feed CDC FF edges. Inversion and selected-bit edges are reset-only and never merge clock domains; wide inversions, conditional or multiply assigned procedural resets, and conflicting driver/polarity paths remain unresolved. `reset_usage` exposes a unique driver and polarity when proven, or structural `conditional_muxes` routes through recognized two-input reset muxes. Immediately connected mux signals are distinguished from computed-expression dependencies; structurally traced input FFs are labeled as branch candidates with input-relative inversion parity, not output drivers. Conflicting candidate parity is marked ambiguous. Width- or state-changing casts are not direct paths. A runtime/unknown mux selector blocks a unique FF driver claim. An elaboration-time 0/1 selector follows only its chosen input, which must independently resolve to a unique FF; another alias cannot supply that proof. The HMAC scan-mode path remains driver-unresolved, and no deassertion timing or RDC safety is proven.
+- `Ac_cdc06` traces an asynchronous reset backward through direct assignments, directed module ports (including reset-named packed-struct fields and a fixed-selected bit feeding a scalar reset), exact hierarchical references, and simple one-bit `~`/`!` inversions, including a sole unconditional `always_comb` assignment or scalar mux input. A selected bit can name its unique aggregate FF driver or the separate FF driving that indexed output bit; other bits are not conflated, while duplicate FF paths and dynamic selectors remain unresolved. Clocked packed-struct member assignments produce an FF node at the member path with its declared width, and member reads can feed CDC FF edges. Inversion and selected-bit edges are reset-only and never merge clock domains; wide inversions, conditional or multiply assigned procedural resets, conflicting driver/polarity paths, and resets behind other logic, a gate or switch primitive, an `alias` or an `inout` port remain unresolved. `reset_usage` exposes a unique driver and polarity when proven, or structural `conditional_muxes` routes through recognized two-input reset muxes. Immediately connected mux signals are distinguished from computed-expression dependencies; structurally traced input FFs are labeled as branch candidates with input-relative inversion parity, not output drivers. Conflicting candidate parity is marked ambiguous. Width- or state-changing casts are not direct paths. A runtime/unknown mux selector blocks a unique FF driver claim. An elaboration-time 0/1 selector follows only its chosen input, which must independently resolve to a unique FF; another alias cannot supply that proof. The HMAC scan-mode path remains driver-unresolved, and no deassertion timing or RDC safety is proven.
 - A connected, two-clock `prim_sync_reqack_data` port signature produces bidirectional CAUTION records for integration review; the primitive's internal synchronization is not verified by this recognition.
+- [Data-hold limits](docs/cli-help.md#data-hold-search-limits) control how far the checker searches. `--data-hold-depth` defaults to 4096 clock-edge rounds. `--data-hold-bdd-nodes` defaults to 1048576 nodes per large decision diagram. This leaves total process memory uncapped. `--data-hold-max-steps` caps each attempt at 16777216 steps by default. `--data-hold-extra-steps` supplies a shared retry budget. Add `--data-hold-focus <dest>` to spend that budget only on checks at one receiving FF.
+- `--data-hold-vcd <dir>` writes a [waveform for each data-hold violation](docs/schema/cdc_report.md#data-hold-waveforms). For example, run `svlens cdc --top top design.sv --data-hold-vcd waves` and open `waves/hold-index.md` for RTL locations and links. Follow `late_change` to `hold_violation` in a VCD viewer. Each logical step takes 10 display ticks. The spacing carries no physical timing information. Use `--cdc-data-hold-vcd` with `svlens all`.
 - `--emit-sva` emits covers for eligible unsynchronized violations, and stage-transfer assertions for flop chains (`two_ff`, `three_ff`, `n_ff`) that check each counted stage up to the first one that is not a pure capture (an enable, logic on the data, a later write overriding part of the copy: a bit, a slice or a packed struct member), whose copy condition svlens cannot state (a case item, a multi-bit or compound test, a signal the block writes with a blocking assignment, or another event of the sensitivity list such as an asynchronous control not recognized as a reset, e.g. `por_n`), or that changes width or fans out (at least two stages). Stages under a 1-bit synchronous reset or clear are checked on the clock edges where it is inactive, using an antecedent sampled at the edge: `!srst |=> (s2 == $past(s1) && s3 == $past(s2))`. The recognized asynchronous reset stays `disable iff`. The id suffix `_<N>ff` is always the chain's `sync_stages`, and a `// Checks stages 1-K of this N-stage chain` comment says when fewer stages are checked. It also emits a Gray-pointer transition assertion for verified `prim_fifo_async` crossings, and a pointer-hold assertion when that primitive's relevant one-bit ready/valid ports are connected. It also emits an ACK-requires-REQ contract for verified `prim_sync_reqack` request paths and a direction-specific data-hold contract for fully connected `prim_sync_reqack_data` instances with checked parameters and `DataReg=0`. JSON links all generated IDs. Generic handshake liveness, FIFO full/empty correctness, and data-transfer safety assertions are not generated; these properties do not prove metastability or CDC safety.
 - Generated SVA uses AST declaration paths for FF/reset references and scoped clock paths. Compile its assertion module alongside the design top; review simulator binding and assumptions before treating any property result as proof.
 
@@ -810,7 +894,7 @@ docs/                   User docs; docs/schema/ holds the JSON schema contracts
 - [`docs/schema/cdc_report.md`](docs/schema/cdc_report.md)
 - [`docs/schema/metrics_report.md`](docs/schema/metrics_report.md)
 - [`docs/schema/svlens_summary.md`](docs/schema/svlens_summary.md)
-- [`docs/report-integration.md`](docs/report-integration.md) for SARIF and PR-summary conversion
+- [`docs/report-integration.md`](docs/report-integration.md) for coding agent JSON, SARIF and PR summaries
 - [`docs/user-rules.md`](docs/user-rules.md) for user-defined name checkers
 
 ---

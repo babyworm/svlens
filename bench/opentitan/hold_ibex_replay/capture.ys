@@ -1,0 +1,24 @@
+read_verilog -sv dut.sv
+hierarchy -check -top ibex_cut
+proc
+flatten
+# Avoid turning FF aliases into extra independent inputs.
+rename -hide w:* w:instr_q w:sender_q %u %d
+opt_clean -purge
+select -assert-count 5 t:$adff
+expose -evert-dff -sep _
+check -assert
+
+# Share every state bit and primary input except the sender FF.
+copy ibex_cut alt
+cd ibex_cut
+connect -nomap -set sender_q 0
+cd alt
+connect -nomap -set sender_q 1
+cd ..
+miter -equiv -make_outcmp -flatten ibex_cut alt cmp
+prep -top cmp
+check -assert
+sat -set-def-inputs -set cmp_mie_q_d 0
+sat -set-def-inputs -set cmp_mscratch_q_d 0
+sat -set-def-inputs -set cmp_dscratch0_q_d 0

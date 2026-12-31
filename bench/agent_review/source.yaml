@@ -1,0 +1,16 @@
+transfers:
+  - name: message
+    source_clock: src
+    dest_clock: dst
+    reset: rst_n
+    reset_active: 0
+    accept: accept
+    sent: msg
+    take: take
+    received: result
+    clock_model: free
+    progress_allow: allow
+    progress_source_edges: 4
+    progress_dest_edges: 6
+    return_ready: ready
+    source_offer: offer

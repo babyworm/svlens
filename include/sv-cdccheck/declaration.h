@@ -1,12 +1,13 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace sv_cdccheck {
 
-/// A single designer declaration from the YAML declaration file (--declare).
+/// A signal declaration from the YAML declaration file (--declare).
 ///
 /// A declaration is SGDC-style intent that structure alone cannot prove:
 /// the named source is quasi-static, an asynchronous input whose receiver
@@ -21,7 +22,22 @@ struct DeclarationEntry {
     std::string pattern;  // glob matched against either endpoint
     std::string reason;   // required, non-empty
     std::string owner;
-    std::string date; // e.g., "2026-01-15"
+    std::string date;        // e.g., "2026-01-15"
+    std::string source_file; // optional SGDC source path for unused warnings
+    size_t source_line = 0;  // optional 1-based SGDC line
+};
+
+/// A directed divided-clock edge offset. This is never a signal selector.
+struct ClockPhase {
+    std::string id;
+    std::string source_domain;
+    std::string dest_domain;
+    std::string source_edge;
+    std::string dest_edge;
+    std::string reason;
+    std::string owner;
+    std::string date;
+    int64_t offset_ps = 0;
 };
 
 /// Manages declarations loaded from YAML files.
@@ -29,13 +45,15 @@ struct DeclarationEntry {
 /// File format (parsed with yaml-cpp, so comments and quoting follow YAML):
 ///   declarations:
 ///     - id: DECL-001                        # required
-///       kind: quasi-static                  # required, one of the three kinds
+///       kind: quasi-static                  # required, a signal declaration
 ///       signal: "top.u_otp_ctrl.*.dout_gate_q"  # and/or pattern / crossing
 ///       reason: "written once at init"      # required, non-empty
 ///       owner: "alice"                      # optional
 ///       date: "2026-01-15"                  # optional
 ///
-/// At least one of signal / pattern / crossing is required; when several
+/// A divided-clock entry requires source_domain, dest_domain, source_edge,
+/// dest_edge and offset_ps in place of signal selectors.
+/// Signal declarations require signal / pattern / crossing. When several
 /// are given, any one matching is enough (as with waiver crossing/pattern).
 /// Patterns use the same globs as waivers: '*' matches any run of
 /// characters (dots included), '?' matches one character, and a pattern
@@ -60,10 +78,15 @@ public:
     /// shadowed by it.
     std::vector<size_t> findDeclarationIndices(const std::string& source_signal, const std::string& dest_signal) const;
 
+    /// Append an extra signal declaration (for example from SGDC quasi_static).
+    void addDeclaration(DeclarationEntry entry) { declarations_.push_back(std::move(entry)); }
+
     const std::vector<DeclarationEntry>& getDeclarations() const { return declarations_; }
+    const std::vector<ClockPhase>& getClockPhases() const { return clock_phases_; }
 
 private:
     std::vector<DeclarationEntry> declarations_;
+    std::vector<ClockPhase> clock_phases_;
     std::string error_;
 
     bool parseYaml(const std::string& content);

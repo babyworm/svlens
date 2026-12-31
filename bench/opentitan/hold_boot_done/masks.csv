@@ -1,0 +1,12 @@
+state,change_flag,reference,changing_codes,minimum_pattern
+top_earlgrey.u_rom_ctrl.u_checker_fsm.u_compare.state_q,matches_changed,11001,10010,----1
+top_earlgrey.u_rom_ctrl.u_checker_fsm.u_compare.state_q,matches_changed,11001,10010,---0-
+top_earlgrey.u_rom_ctrl.u_checker_fsm.u_compare.state_q,matches_changed,11001,10010,-1---
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q,gate_changed,100110101000,000011011001 100011110010,-------0----
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q,gate_changed,100110101000,000011011001 100011110010,-----0------
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q,gate_changed,100110101000,000011011001 100011110010,---1--------
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q,data_changed,100110101000,001110110001 101000011100,-------0----
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q,data_changed,100110101000,001110110001 101000011100,--0---------
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q,buffer_reg_en,100110101000,001110110001 101000011100,-------0----
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q,buffer_reg_en,100110101000,001110110001 101000011100,--0---------
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.state_raw_q,otp_update,100110101000,000011011001 001110110001 100011110010 101000011100,-------0----

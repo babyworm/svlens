@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CdcRunner.h"
+#include "cdc/delivery_config.h"
 #include "sv-cdccheck/clock_yaml_parser.h"
 #include "sv-cdccheck/declaration.h"
 #include "sv-cdccheck/sdc_parser.h"
@@ -16,6 +17,7 @@ namespace cdccli {
 
 /// Every user-supplied input file, loaded and validated before analysis.
 struct CdcInputs {
+    std::vector<sv_cdccheck::DeliveryContract> deliveries;
     std::optional<sv_cdccheck::SdcConstraints> sdc;
     std::optional<sv_cdccheck::ClockYamlParser> clockYaml;
     sv_cdccheck::WaiverManager waivers;
@@ -32,7 +34,8 @@ struct CdcInputs {
 
 /// Load --sdc, --clock-yaml, --waiver, --declare and --cdc-config. A file that cannot be
 /// read or parsed is an error (one line naming the option and file).
-[[nodiscard]] bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs);
+[[nodiscard]] bool loadCdcInputs(const CdcCliOptions& opts, CdcInputs& inputs,
+                                 const sv_cdccheck::SdcConstraints* sharedSgdc = nullptr);
 
 /// Create the output directory and the parent directories of --dump-graph and
 /// --emit-sva. Prints an error and returns false when that is impossible.

@@ -1,0 +1,11 @@
+transfers:
+  - name: staged_word
+    source_clock: clk_a
+    dest_clock: clk_b
+    reset: rst_n
+    reset_active: 0
+    accept: accept
+    sent: d
+    take: take
+    received: data_b
+    clock_model: periodic

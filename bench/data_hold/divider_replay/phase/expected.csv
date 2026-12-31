@@ -1,0 +1,13 @@
+divider,gates,domain,change_ns,capture_ns,sample
+destination,0,shared,23,13,0
+destination,0,independent,20,34,3
+source,0,shared,33,13,0
+source,0,independent,30,46,3
+destination,1,shared,23,13,0
+destination,1,independent,20,34,3
+source,1,shared,33,13,0
+source,1,independent,30,46,3
+destination,2,shared,23,13,0
+destination,2,independent,20,34,3
+source,2,shared,33,13,0
+source,2,independent,30,46,3

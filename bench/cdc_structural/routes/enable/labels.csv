@@ -1,0 +1,11 @@
+id,statement,role
+implicit,if (en) q <= first;,copy
+explicit,if (en) q <= first; else q <= q;,copy
+ternary,q <= en ? first : q;,copy
+override,q <= q; if (en) q <= first;,copy
+reversed,if (!en) q <= q; else q <= first;,copy
+case_hold,case (en) 1'b1: q <= first; default: q <= q; endcase,copy
+competing,if (en) q <= first; else q <= side;,mixed
+self_gate,if (first ^ en) q <= first; else q <= q;,control
+tap_enable,if (first) q <= side; else q <= q;,control
+external,q <= enable_i ? first : q;,external

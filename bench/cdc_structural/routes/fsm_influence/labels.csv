@@ -1,0 +1,13 @@
+name,state_q,lead_q,trail_q,enable_q,override_q,stall_q
+start,live,inert,inert,live,live,live
+high,live,live,inert,live,live,live
+idle,live,inert,live,live,live,live
+either,live,live,live,live,live,live
+level,live,live,inert,live,live,live
+priority,live,inert,inert,inert,live,live
+retarget,live,inert,live,live,live,live
+default_lead,live,inert,live,live,live,live
+omit_lead,live,absent,inert,live,live,live
+omit_trail,live,inert,absent,live,live,live
+guarded,live,inert,inert,live,live,live
+released,live,live,inert,live,live,live

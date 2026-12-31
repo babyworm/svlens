@@ -34,7 +34,11 @@ struct Issue {
         CONVENTION,
         EXPECT_MISSING,
         EXPECT_FORBIDDEN,
-        SYNTH_RISK
+        SYNTH_RISK,
+        MULTIPLE_DRIVERS,
+        UNREAD_OUTPUT,
+        UNDRIVEN_NET,
+        UNREAD_INPUT
     };
 
     enum class Severity {
@@ -60,6 +64,16 @@ struct Issue {
     std::string file;
     std::optional<WaiverRef> waiver; // set only on waived issues
 
+    // A constraint can name a destination even when there is no connection.
+    std::string sgdcTarget;
+
+    // One physical narrowing can affect several directed connections.
+    struct RelatedPath {
+        std::string source;
+        std::string dest;
+    };
+    std::vector<RelatedPath> relatedPaths;
+
     // Stable locator used in reports, waiver matching, and --diff keys:
     // the port path for port-anchored findings, otherwise `file:line`.
     std::string subject() const {
@@ -72,16 +86,32 @@ struct Issue {
 
     static const char* typeToString(Type t) {
         switch (t) {
-            case Type::WIDTH_MISMATCH:  return "WIDTH_MISMATCH";
-            case Type::TYPE_MISMATCH:   return "TYPE_MISMATCH";
-            case Type::DANGLING_OUTPUT: return "DANGLING_OUTPUT";
-            case Type::UNDRIVEN_INPUT:  return "UNDRIVEN_INPUT";
-            case Type::PROTOCOL_INCOMPLETE: return "PROTOCOL_INCOMPLETE";
-            case Type::CONVENTION:       return "CONVENTION";
-            case Type::EXPECT_MISSING:   return "EXPECT_MISSING";
-            case Type::EXPECT_FORBIDDEN: return "EXPECT_FORBIDDEN";
-            case Type::SYNTH_RISK:
-                return "SYNTH_RISK";
+        case Type::MULTIPLE_DRIVERS:
+            return "MULTIPLE_DRIVERS";
+        case Type::WIDTH_MISMATCH:
+            return "WIDTH_MISMATCH";
+        case Type::TYPE_MISMATCH:
+            return "TYPE_MISMATCH";
+        case Type::DANGLING_OUTPUT:
+            return "DANGLING_OUTPUT";
+        case Type::UNDRIVEN_NET:
+            return "UNDRIVEN_NET";
+        case Type::UNDRIVEN_INPUT:
+            return "UNDRIVEN_INPUT";
+        case Type::PROTOCOL_INCOMPLETE:
+            return "PROTOCOL_INCOMPLETE";
+        case Type::CONVENTION:
+            return "CONVENTION";
+        case Type::EXPECT_MISSING:
+            return "EXPECT_MISSING";
+        case Type::EXPECT_FORBIDDEN:
+            return "EXPECT_FORBIDDEN";
+        case Type::SYNTH_RISK:
+            return "SYNTH_RISK";
+        case Type::UNREAD_INPUT:
+            return "UNREAD_INPUT";
+        case Type::UNREAD_OUTPUT:
+            return "UNREAD_OUTPUT";
         }
         return "UNKNOWN";
     }
@@ -89,9 +119,10 @@ struct Issue {
     // Every built-in type name, in enum order. Used to validate waiver
     // `type:` values so a typo cannot silently disable a waiver.
     static const std::vector<std::string>& allTypeNames() {
-        static const std::vector<std::string> names = {"WIDTH_MISMATCH", "TYPE_MISMATCH",       "DANGLING_OUTPUT",
-                                                       "UNDRIVEN_INPUT", "PROTOCOL_INCOMPLETE", "CONVENTION",
-                                                       "EXPECT_MISSING", "EXPECT_FORBIDDEN",    "SYNTH_RISK"};
+        static const std::vector<std::string> names = {
+            "WIDTH_MISMATCH", "TYPE_MISMATCH",  "DANGLING_OUTPUT",  "UNDRIVEN_INPUT", "PROTOCOL_INCOMPLETE",
+            "CONVENTION",     "EXPECT_MISSING", "EXPECT_FORBIDDEN", "SYNTH_RISK",     "MULTIPLE_DRIVERS",
+            "UNREAD_OUTPUT",  "UNDRIVEN_NET",   "UNREAD_INPUT"};
         return names;
     }
 

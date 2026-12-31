@@ -1,0 +1,96 @@
+case,stage,pins,p_pins,trigger,condition,static,dynamic,orders,pulses,multiple,zero_controls,high_pulses
+correlated_inline_closed_high,noopt,6,2,p,a0 a1 d,p,,128,8,0,32,0
+correlated_inline_closed_high,proc,6,2,p,a0 a1 d,p,,128,8,0,32,0
+correlated_inline_closed_high,opt,6,2,p,a0 a1 d,p,,128,8,0,32,0
+correlated_inline_closed_high,noabc,6,2,p,a0 a1 d,p,,128,8,0,32,0
+correlated_inline_closed_high,synth,9,3,p,a0 a1 d,p,,640,24,0,96,0
+correlated_inline_closed_low,noopt,6,2,p,a0 a1 d,p,,128,8,0,32,0
+correlated_inline_closed_low,proc,6,2,p,a0 a1 d,p,,128,8,0,32,0
+correlated_inline_closed_low,opt,6,2,p,a0 a1 d,p,,128,8,0,32,0
+correlated_inline_closed_low,noabc,6,2,p,a0 a1 d,p,,128,8,0,32,0
+correlated_inline_closed_low,synth,7,2,,,,,256,0,0,32,0
+correlated_inline_open_high,noopt,6,2,,,p,,128,8,0,32,0
+correlated_inline_open_high,proc,6,2,,,p,,128,8,0,32,0
+correlated_inline_open_high,opt,6,2,,,p,,128,8,0,32,0
+correlated_inline_open_high,noabc,6,2,,,p,,128,8,0,32,0
+correlated_inline_open_high,synth,6,2,,,p,,128,8,0,32,0
+correlated_inline_open_low,noopt,6,2,,,p,,128,8,0,32,0
+correlated_inline_open_low,proc,6,2,,,p,,128,8,0,32,0
+correlated_inline_open_low,opt,6,2,,,p,,128,8,0,32,0
+correlated_inline_open_low,noabc,6,2,,,p,,128,8,0,32,0
+correlated_inline_open_low,synth,7,2,,,a0 p,,256,12,0,32,4
+correlated_inline_then_only,noopt,7,2,,a1,p,,128,4,0,32,0
+correlated_inline_then_only,proc,7,2,,a1,p,,128,4,0,32,0
+correlated_inline_then_only,opt,7,2,,a1,p,,128,4,0,32,0
+correlated_inline_then_only,noabc,7,2,,a1,p,,128,4,0,32,0
+correlated_inline_then_only,synth,7,2,,a1,p,,128,4,0,32,0
+correlated_inline_else_only,noopt,7,2,,a0,p,,128,4,0,32,0
+correlated_inline_else_only,proc,7,2,,a0,p,,128,4,0,32,0
+correlated_inline_else_only,opt,7,2,,a0,p,,128,4,0,32,0
+correlated_inline_else_only,noabc,7,2,,a0,p,,128,4,0,32,0
+correlated_inline_else_only,synth,7,2,,a0,p,,128,4,0,32,0
+correlated_inline_guard,noopt,8,4,p,a0 a1 d,p,,1536,352,0,384,0
+correlated_inline_guard,proc,8,4,p,a0 a1 d,p,,1536,352,0,384,0
+correlated_inline_guard,opt,7,3,p,a0 a1 d,p,,384,48,0,96,0
+correlated_inline_guard,noabc,7,3,p,a0 a1 d,p,,384,48,0,96,0
+correlated_inline_guard,synth,9,3,p,a0 a1 d,p,,640,24,0,96,0
+correlated_inline_runtime,noopt,7,1,,,,,128,0,0,0,0
+correlated_inline_runtime,proc,8,2,,,p,,256,8,0,32,0
+correlated_inline_runtime,opt,8,2,,,p,,256,8,0,32,0
+correlated_inline_runtime,noabc,8,2,,,p,,256,8,0,32,0
+correlated_inline_runtime,synth,8,2,,,p,,256,8,0,32,0
+correlated_task_runtime,noopt,7,1,,,,,128,0,0,0,0
+correlated_task_runtime,proc,8,2,,,p,,256,8,0,32,0
+correlated_task_runtime,opt,8,2,,,p,,256,8,0,32,0
+correlated_task_runtime,noabc,8,2,,,p,,256,8,0,32,0
+correlated_task_runtime,synth,8,2,,,p,,256,8,0,32,0
+correlated_function_runtime,noopt,7,1,,,,,128,0,0,0,0
+correlated_function_runtime,proc,8,2,,,p,,256,8,0,32,0
+correlated_function_runtime,opt,8,2,,,p,,256,8,0,32,0
+correlated_function_runtime,noabc,8,2,,,p,,256,8,0,32,0
+correlated_function_runtime,synth,8,2,,,p,,256,8,0,32,0
+correlated_inline_onehot_0,noopt,4,2,p,d,p,,128,32,0,32,0
+correlated_inline_onehot_0,proc,4,2,p,d,p,,128,32,0,32,0
+correlated_inline_onehot_0,opt,4,2,p,d,p,,128,32,0,32,0
+correlated_inline_onehot_0,noabc,6,4,,,,,1536,0,0,384,0
+correlated_inline_onehot_0,synth,1,0,,,,,0,0,0,0,0
+correlated_task_onehot_0,noopt,4,2,p,d,p,,128,32,0,32,0
+correlated_task_onehot_0,proc,4,2,p,d,p,,128,32,0,32,0
+correlated_task_onehot_0,opt,4,2,p,d,p,,128,32,0,32,0
+correlated_task_onehot_0,noabc,6,4,,,,,1536,0,0,384,0
+correlated_task_onehot_0,synth,1,0,,,,,0,0,0,0,0
+correlated_function_onehot_0,noopt,4,2,p,d,p,,128,32,0,32,0
+correlated_function_onehot_0,proc,4,2,p,d,p,,128,32,0,32,0
+correlated_function_onehot_0,opt,4,2,p,d,p,,128,32,0,32,0
+correlated_function_onehot_0,noabc,6,4,,,,,1536,0,0,384,0
+correlated_function_onehot_0,synth,1,0,,,,,0,0,0,0,0
+correlated_inline_onehot_1,noopt,4,2,,,,,128,0,0,32,0
+correlated_inline_onehot_1,proc,4,2,,,,,128,0,0,32,0
+correlated_inline_onehot_1,opt,4,2,,,,,128,0,0,32,0
+correlated_inline_onehot_1,noabc,5,3,,,p,p,384,32,32,96,32
+correlated_inline_onehot_1,synth,4,2,,,p,,128,16,0,32,16
+correlated_task_onehot_1,noopt,4,2,,,,,128,0,0,32,0
+correlated_task_onehot_1,proc,4,2,,,,,128,0,0,32,0
+correlated_task_onehot_1,opt,4,2,,,,,128,0,0,32,0
+correlated_task_onehot_1,noabc,5,3,,,p,p,384,32,32,96,32
+correlated_task_onehot_1,synth,4,2,,,p,,128,16,0,32,16
+correlated_function_onehot_1,noopt,4,2,,,,,128,0,0,32,0
+correlated_function_onehot_1,proc,4,2,,,,,128,0,0,32,0
+correlated_function_onehot_1,opt,4,2,,,,,128,0,0,32,0
+correlated_function_onehot_1,noabc,5,3,,,p,p,384,32,32,96,32
+correlated_function_onehot_1,synth,4,2,,,p,,128,16,0,32,16
+correlated_inline_onehot_2,noopt,4,2,,,,,128,0,0,32,0
+correlated_inline_onehot_2,proc,4,2,,,,,128,0,0,32,0
+correlated_inline_onehot_2,opt,4,2,,,,,128,0,0,32,0
+correlated_inline_onehot_2,noabc,6,4,,,p,p,1536,160,256,384,160
+correlated_inline_onehot_2,synth,4,2,,,p,,128,16,0,32,16
+correlated_task_onehot_2,noopt,4,2,,,,,128,0,0,32,0
+correlated_task_onehot_2,proc,4,2,,,,,128,0,0,32,0
+correlated_task_onehot_2,opt,4,2,,,,,128,0,0,32,0
+correlated_task_onehot_2,noabc,6,4,,,p,p,1536,160,256,384,160
+correlated_task_onehot_2,synth,4,2,,,p,,128,16,0,32,16
+correlated_function_onehot_2,noopt,4,2,,,,,128,0,0,32,0
+correlated_function_onehot_2,proc,4,2,,,,,128,0,0,32,0
+correlated_function_onehot_2,opt,4,2,,,,,128,0,0,32,0
+correlated_function_onehot_2,noabc,6,4,,,p,p,1536,160,256,384,160
+correlated_function_onehot_2,synth,4,2,,,p,,128,16,0,32,16

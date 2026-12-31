@@ -22,6 +22,7 @@ struct PortInfo {
     uint32_t width = 0;
     bool isSigned = false;
     slang::SourceLocation location;
+    slang::SourceLocation binding{}; // actual expression in the parent, separate from declaration
 
     std::string fullPath() const {
         return instancePath + "." + portName;
@@ -152,7 +153,7 @@ struct SynthRisk {
     bool isError = false; // true -> ERROR severity (process-fatal); false -> WARN
 };
 
-// --trace only: which input/inout ports of one instance each of its output
+// --trace and --sgdc: which input/inout ports of one instance each of its output
 // ports can depend on, as a bit set (one bit per input) so that a wide
 // instance costs outputs x inputs bits, not that many path strings.
 struct PortDependencies {
@@ -161,6 +162,21 @@ struct PortDependencies {
         BitRange inputBits; // ordinal slice copied to the whole output
     };
     std::unordered_map<std::string, Copy> copies;
+    // A complete positional dependency can include inversions, repetitions
+    // and constant holes. It is never evidence of an SGDC identity copy.
+    struct Route {
+        size_t inputBit;
+        BitRange input, output;
+    };
+    std::unordered_map<std::string, std::vector<Route>> routes;
+    // A necessary input interval, even when the other inputs have no
+    // positional mapping. Aligned means only like-numbered bits can interact.
+    struct Window {
+        BitRange bits;
+        bool aligned;
+    };
+    using Windows = std::unordered_map<size_t, Window>;
+    std::unordered_map<std::string, Windows> windows;
     std::unordered_map<std::string, size_t> inputBit;               // input/inout port name -> bit
     std::unordered_map<std::string, std::vector<uint64_t>> outputs; // output port name -> input bits
     // An output that is absent is unknown: it may depend on any input.
@@ -174,7 +190,17 @@ struct ConnectionGraph {
     std::vector<BitFlowGap> bitFlowGaps;
     std::vector<PortInfo> allPorts;
     std::unordered_map<std::string, std::vector<BitRange>> undrivenBits; // ordinal port or register input bits
+    // Receiving port -> local wire -> proven holes in the wire's own ordinal space.
+    std::unordered_map<std::string, std::map<std::string, std::vector<BitRange>>> undrivenOrigins;
+    std::unordered_set<std::string> directInputGaps; // all missing bits originate on the actual wires
     std::unordered_set<std::string> connectedPorts; // ports with non-empty expressions
+    struct OpenPort {
+        enum class Kind { ExplicitOpen, EmptyPositional, Omitted };
+        Kind kind;
+        slang::SourceLocation location;
+    };
+    // Only unbound outputs with source evidence. An omitted pin points to the instance name.
+    std::unordered_map<std::string, OpenPort> openPorts;
     std::unordered_set<std::string> tieOffPorts;    // ports connected only to compile-time constants
     std::unordered_set<std::string> constantZeroTieOffPorts; // ports tied to an explicit constant zero
     std::string topModule;
@@ -185,9 +211,61 @@ struct ConnectionGraph {
     std::vector<DeclarationCapture> instances;
     std::vector<DeclarationCapture> signals;
     std::vector<SynthRisk> synthRisks;
-    // --trace only, keyed by instance path (see PortDependencies).
+    struct DriverConflict {
+        PortInfo net;
+        std::vector<BitRange> overlap;
+        struct Site {
+            BitRange bits;
+            slang::SourceLocation location;
+            std::string port;
+        };
+        std::vector<Site> sites;
+    };
+    std::map<std::string, DriverConflict> driverConflicts;
+    // --sgdc only: whole-port bindings to a single signal in the parent.
+    std::unordered_map<std::string, std::string> pathBindings;
+    // Directed whole-signal assignments. Empty means multiple or opaque writers.
+    std::unordered_map<std::string, std::string> pathAssignments;
+    // A selector bit controls a set of destination ranges, without
+    // positional correspondence. An absent bit means the full input.
+    using SelectorTargets = std::map<std::optional<int64_t>, std::vector<BitRange>>;
+    std::map<std::pair<std::string, std::string>, SelectorTargets> selectorBits;
+    // Keyed by instance path (see PortDependencies).
     std::unordered_map<std::string, PortDependencies> portDependencies;
+    std::map<std::string, PortInfo> undrivenNets;     // local wire reads, indexed in undrivenBits
     std::map<std::string, PortInfo> undrivenCaptures; // D inputs, never combinational edges
+    // A child port can bind directly to a parent port or local wire with no peer edge.
+    struct ActualWidth {
+        uint32_t width;
+        bool isSigned;
+        std::string net;
+        bool dropsOnlyPadding = false;
+    };
+    std::unordered_map<std::string, ActualWidth> implicitWidthChanges;
+    // Width and extension mode before an explicit resize to the port width.
+    std::unordered_map<std::string, ActualWidth> explicitExtensions;
+
+    // Widening uses the expression at the conversion, even if both
+    // endpoints declare a different signedness from the intervening net.
+    std::optional<bool> signExtends(const Connection& conn) const {
+        if (conn.extendedFrom)
+            return conn.signExtended;
+        if (conn.sourceBits || conn.destBits || conn.source.width >= conn.dest.width)
+            return {};
+        const auto input = conn.dest.fullPath();
+        for (const auto* changes : {&implicitWidthChanges, &explicitExtensions}) {
+            const auto found = changes->find(input);
+            if (found != changes->end() && found->second.width == conn.source.width)
+                return found->second.isSigned;
+        }
+        const auto output = implicitWidthChanges.find(conn.source.fullPath());
+        if (output != implicitWidthChanges.end() && output->second.width == conn.dest.width)
+            return conn.source.isSigned;
+        return {};
+    }
+
+    std::unordered_set<std::string> unreadInputs;
+    std::unordered_map<std::string, std::string> unreadOutputs; // child port -> local signal
 };
 
 } // namespace connect

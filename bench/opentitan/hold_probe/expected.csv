@@ -1,0 +1,7 @@
+id,enable,write_edge,otp_per_main,late_phases,mismatch_phases
+key_clear,key_reg_en,6,2,0,0
+key_late,key_reg_en,6,3,3,3
+key_early,key_reg_en,6,6,0,6
+seed_clear,seed_valid_reg_en,11,3,0,0
+seed_late,seed_valid_reg_en,11,4,1,1
+seed_early,seed_valid_reg_en,11,11,0,11

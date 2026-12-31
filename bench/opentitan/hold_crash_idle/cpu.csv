@@ -1,0 +1,6 @@
+case,rst_reg_addr,rst_reg_wdata,unlocked,rst_reg_error,cpu_we,en_d
+cpu_other,20,1,1,0,0,0
+cpu_index,24,16,1,0,1,0
+cpu_locked,24,1,0,0,1,0
+cpu_error,24,1,1,1,0,0
+cpu_set,24,1,1,0,1,1

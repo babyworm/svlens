@@ -1,0 +1,31 @@
+{
+  "top": "top",
+  "drivers": {
+    "block":    {"order": [0, 1], "overlap": [4, 7], "element": "block[0]"},
+    "clean":    {"order": [0, 1], "overlap": null},
+    "flip":     {"order": [4, 5], "overlap": [5, 6], "element": "flip[4]"},
+    "down":     {"order": [7, 6], "overlap": [1, 2], "element": "down[6]"},
+    "mixed":    {"order": [5, 4], "overlap": [3, 3], "element": "mixed[4]"},
+    "parts":    {"order": [4, 5], "overlap": null},
+    "siblings": {"order": [7, 6], "overlap": null},
+    "switched": {"order": [0, 1], "overlap": null}
+  },
+  "inputs": {
+    "arr.d":        {"order": [0, 1], "gaps": [0, 1], "element": "arr.d[1]", "sources": {"tx0.q": [4, 7]}},
+    "good.d":       {"order": [0, 1], "gaps": null, "sources": {"tx1.q": [4, 7], "tx2.q": [0, 3]}},
+    "descending.d": {"order": [5, 4], "gaps": [5, 6], "element": "descending.d[5]", "sources": {"tx3.q": [0, 3]}},
+    "desc_good.d":  {"order": [5, 4], "gaps": null, "sources": {"tx4.q": [4, 7], "tx5.q": [0, 3]}},
+    "missing.d":    {"order": [0, 1], "gaps": [4, 7], "element": "missing.d[0]", "sources": {"fill[1].active.u.q": [0, 3]}},
+    "generated.d":  {"order": [0, 1], "gaps": null, "sources": {"fill[0].v.q": [4, 7], "fill[1].v.q": [0, 3]}},
+    "offset.d":     {"order": [0, 1], "gaps": [2, 3], "element": "offset.d[1]", "sources": {"tx6.q": [4, 7]}},
+    "offset_good.d":{"order": [0, 1], "gaps": null, "sources": {"tx7.q": [4, 7], "tx8.q": [0, 3]}}
+  },
+  "timer": {
+    "top": "timer_probe",
+    "input": "timer.mtimecmp",
+    "order": [0, 1],
+    "element": "timer.mtimecmp[1]",
+    "gaps": [0, 1],
+    "sources": {"source.q": [64, 127]}
+  }
+}

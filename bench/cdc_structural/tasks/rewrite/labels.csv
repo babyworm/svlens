@@ -1,0 +1,9 @@
+id,statements,data
+direct,v = r ^ l;,xor
+update,v = r; v = v ^ l;,xor
+reverse,v = r; v = l ^ v;,xor
+compound,v = r; v ^= l;,xor
+copy_p,v = l; v = r;,p
+copy_t,v = r; v = l;,t
+drop_p,v = r; v = v ^ l; v = l;,t
+drop_t,v = l; v ^= r; v = r;,p

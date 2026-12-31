@@ -92,7 +92,7 @@ reference_crossings:
     dest: top_earlgrey.u_spi_host0.u_spi_core.u_fsm.csid_q
     source_root_domain: clk_io_i
     dest_root_domain: clk_io_i
-    category: VIOLATION
+    category: CAUTION
     evidence: top_earlgrey.sv:1292-1293; spi_host_command_cdc.sv:57,75-82; spi_host.sv:285,438-442; spi_host_fsm.sv:113,144
     description: "IO/4 to IO crosses a divider despite matching root labels. Bundled-data stability is unverified."
 
@@ -158,6 +158,10 @@ clock_period_references:
     period_ns: 4750
 
 guidance_references:
+  - source: top_earlgrey.u_spi_host0.u_cmd_cdc.command_q
+    dest: top_earlgrey.u_spi_host0.u_spi_core.u_fsm.csid_q
+    category: CAUTION
+    contains: ["Verify timing constraints for related-clock crossing"]
   - source: top_earlgrey.u_spi_device.u_passthrough.csb_deassert
     dest: top_earlgrey.u_spi_device.u_passthrough.csb_deassert_outclk
     category: VIOLATION
@@ -203,6 +207,30 @@ reset_unresolved_references:
 # selected lanes are verified against top_earlgrey.sv and edn_pkg.sv:20-24.
 # Lane 2 goes to the top AST output and is not a child-port connection here.
 known_connections:
+  # The 52-bit constant above addr_i leaves the ROM address in bits 11:0.
+  # Both inputs to the address mux are conditional.
+  - source: top_earlgrey.u_rom_ctrl.u_mux.rom_addr_o[11:0]
+    dest: top_earlgrey.u_rom_ctrl.u_rom.u_prince.data_i[63:0]
+    kind: direct
+    exclusive: true
+    source_bits: {low: 0, high: 11}
+    dest_bits: {low: 0, high: 11}
+    evidence: rom_ctrl.sv:158,178; rom_ctrl_scrambled_rom.sv:54,91
+  - source: top_earlgrey.u_rom_ctrl.u_checker_fsm.rom_addr_o[11:0]
+    dest: top_earlgrey.u_rom_ctrl.u_rom.u_prince.data_i[63:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 11}
+    dest_bits: {low: 0, high: 11}
+    evidence: rom_ctrl.sv:155,158,178,237; rom_ctrl_mux.sv:63; rom_ctrl_scrambled_rom.sv:91
+  - source: top_earlgrey.u_rom_ctrl.u_rom_top.tl_win_o[106:0]
+    dest: top_earlgrey.u_rom_ctrl.u_rom.u_prince.data_i[63:0]
+    kind: approximate
+    exclusive: true
+    require_unranged_approximate: true
+    source_bits: {low: 60, high: 71}
+    dest_bits: {low: 0, high: 11}
+    evidence: rom_ctrl.sv:90-100,124,131,150,158,178; tlul_adapter_sram.sv:190; tlul_pkg.sv:71-83; rom_ctrl_mux.sv:63; rom_ctrl_scrambled_rom.sv:91
   # Constant part-selects of packed fields must keep their aggregate lane.
   - source: top_earlgrey.u_kmac.u_msgfifo.fifo_depth_o[3:0]
     dest: top_earlgrey.u_kmac.u_reg.u_status_fifo_depth.d[4:0]
@@ -232,12 +260,15 @@ known_connections:
     source_bits: {low: 2, high: 11}
     dest_bits: {low: 0, high: 9}
     evidence: spi_device.sv:209-212,750; spi_fwmode.sv:54
+  # a_valid gates the address at tlul_adapter_sram.sv:190. Check the
+  # extra control row separately from the ranged address data.
   # TL address adapters preserve possible data influence, not an
   # unconditional direct wire.
   - source: top_earlgrey.u_rom_ctrl.u_rom_top.tl_win_o[106:0]
     dest: top_earlgrey.u_rom_ctrl.u_mux.bus_addr_i[11:0]
     kind: approximate
     exclusive: true
+    require_unranged_approximate: true
     source_bits: {low: 60, high: 71}
     dest_bits: {low: 0, high: 11}
     evidence: rom_ctrl.sv:90-100,113-150; tlul_adapter_sram.sv:190; tlul_pkg.sv:64-83
@@ -245,15 +276,18 @@ known_connections:
     dest: top_earlgrey.u_usbdev.u_memory_2p.a_addr_i[8:0]
     kind: approximate
     exclusive: true
+    require_unranged_approximate: true
     source_bits: {low: 60, high: 68}
     dest_bits: {low: 0, high: 8}
     evidence: usbdev.sv:666-710,735; tlul_adapter_sram.sv:190; tlul_pkg.sv:64-83
+  # csid also selects configopts at spi_host.sv:228-234.
   # These CSID paths are four-state structural may-flow. With NumCS=1 the
   # binary-valued output is constant zero, but an X/Z input can produce X.
   - source: top_earlgrey.u_spi_host0.u_reg.u_csid.q[31:0]
     dest: top_earlgrey.u_spi_host0.u_cmd_cdc.command_i[45:0]
     kind: approximate
     exclusive: true
+    require_unranged_approximate: true
     source_bits: {low: 0, high: 0}
     dest_bits: {low: 45, high: 45}
     evidence: spi_host.sv:184,222,240; guarded_selector_semantics.sv four-state references
@@ -261,6 +295,7 @@ known_connections:
     dest: top_earlgrey.u_spi_host1.u_cmd_cdc.command_i[45:0]
     kind: approximate
     exclusive: true
+    require_unranged_approximate: true
     source_bits: {low: 0, high: 0}
     dest_bits: {low: 45, high: 45}
     evidence: spi_host.sv:184,222,240; guarded_selector_semantics.sv four-state references
@@ -469,9 +504,43 @@ known_connections:
     dest_bits: {low: 0, high: 0}
     evidence: top_earlgrey/ip/rstmgr/rtl/autogen/rstmgr.sv:376-392; top_earlgrey.sv:2099-2112; top_earlgrey/ip/rv_plic/rtl/autogen/rv_plic_reg_top.sv:2708
 
+  # The data mux selects within a bank. Its two alternatives are may-flow.
+  - source: top_earlgrey.u_flash_eflash.gen_flash_cores[0].u_core.gen_prog_data.u_prog.block_data_o[63:0]
+    dest: top_earlgrey.u_flash_eflash.gen_flash_cores[0].u_core.u_scramble.u_cipher.data_i[63:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 63}
+    dest_bits: {low: 0, high: 63}
+    evidence: flash_phy_core.sv:334,374; flash_phy_scramble.sv:97
+  - source: top_earlgrey.u_flash_eflash.gen_flash_cores[1].u_core.u_rd.scrambled_data_o[63:0]
+    dest: top_earlgrey.u_flash_eflash.gen_flash_cores[1].u_core.u_scramble.u_cipher.data_i[63:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 63}
+    dest_bits: {low: 0, high: 63}
+    evidence: flash_phy_core.sv:287,375; flash_phy_scramble.sv:97
+  - source: top_earlgrey.u_flash_ctrl.u_flash_hw_if.data_key_o[127:0]
+    dest: top_earlgrey.u_flash_eflash.gen_flash_cores[0].u_core.u_scramble.u_cipher.key_i[127:0]
+    kind: approximate
+    exclusive: true
+    source_bits: {low: 0, high: 127}
+    dest_bits: {low: 0, high: 127}
+    evidence: flash_ctrl.sv:422,788; flash_phy.sv:219; flash_phy_core.sv:377; flash_phy_scramble.sv:98
+  - source: top_earlgrey.u_flash_eflash.gen_flash_cores[1].u_core.gen_prog_data.u_prog.scramble_req_o
+    dest: top_earlgrey.u_flash_eflash.gen_flash_cores[1].u_core.u_scramble.op_type_i
+    kind: approximate
+    exclusive: true
+    evidence: flash_phy_core.sv:330,372; flash_phy_pkg.sv:100-101
+
 # The evaluator also requires both endpoints to occur individually in report
 # rows, so an absent pair cannot pass merely because a port was never seen.
 forbidden_connections:
+  - source: top_earlgrey.u_flash_eflash.gen_flash_cores[0].u_core.gen_prog_data.u_prog.block_data_o[63:0]
+    dest: top_earlgrey.u_flash_eflash.gen_flash_cores[1].u_core.u_scramble.u_cipher.data_i[63:0]
+    evidence: flash_phy.sv:161; flash_phy_core.sv:334,374; each bank has its own program data
+  - source: top_earlgrey.u_flash_eflash.gen_flash_cores[1].u_core.u_rd.scrambled_data_o[63:0]
+    dest: top_earlgrey.u_flash_eflash.gen_flash_cores[0].u_core.u_scramble.u_cipher.data_i[63:0]
+    evidence: flash_phy.sv:161; flash_phy_core.sv:287,375; each bank has its own read data
   - source: top_earlgrey.u_aes.u_aes_core.u_aes_cipher_core.u_aes_sub_bytes.data_o[127:0]
     dest: top_earlgrey.u_aes.u_aes_core.u_aes_cipher_core.gen_shares_shift_mix[1].u_aes_shift_rows.data_i[127:0]
     evidence: aes_cipher_core.sv:366-379

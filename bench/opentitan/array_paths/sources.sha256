@@ -1,0 +1,7 @@
+7a393f2796dfa4799447eb60d463d5b53d198fe287aa7da7cca5d7fdfd5f90a3  hw/top_earlgrey/rtl/top_pkg.sv
+6e7f0d4003f8e04404baf0b6368848343238722af45bd02a37af9a583819d7f6  hw/top_earlgrey/ip/xbar_main/rtl/autogen/xbar_main.sv
+c7842b4a0fe1bb04e469c0938c76e4bf7a669e1a03ff37a67df8b5c6e3ec1f7f  hw/ip/tlul/rtl/tlul_pkg.sv
+957ff078cb12ef0c7656e572937fe59d5022a9857b548cc57a6607be5fc2633e  hw/ip/tlul/rtl/tlul_socket_1n.sv
+9324b0755281353e33406a15f82fe2732e7650f81470627d6ff91dabb576b066  hw/ip/tlul/rtl/tlul_socket_m1.sv
+1fde26c6d5671116855c5bfbb5aff8c8abc2f4f70852e28af895204e9b9b1b3b  hw/ip/tlul/rtl/tlul_adapter_reg.sv
+069c23dd760ecfbd6fefb2c14e73aee01fd44b63048a8d9ac9a46a700b556ac4  hw/ip/usbdev/rtl/usbdev_reg_top.sv

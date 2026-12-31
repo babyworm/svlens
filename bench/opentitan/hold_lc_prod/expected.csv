@@ -1,0 +1,5 @@
+state,bit144,debug
+LcStProdEnd,1,Off
+LcStProd,0,Off
+LcStDev,0,On
+LcStRma,0,On

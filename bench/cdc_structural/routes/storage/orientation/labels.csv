@@ -1,0 +1,9 @@
+case,selector,columns
+literal_zero,2'd0,0 0 0 0
+literal_three,2'd3,3 3 3 3
+fixed_low,"{1'b0, col}",0 1 0 1
+fixed_high,"{1'b1, col}",2 3 2 3
+narrow,col,0 1 0 1
+free,"{bank, col}",0 1 2 3
+even,"{bank, 1'b0}",0 0 2 2
+odd,"{bank, 1'b1}",1 1 3 3

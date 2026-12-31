@@ -1,0 +1,3 @@
+plic_id,source,dest,quiet_value,intr_test_data
+152,top_earlgrey.u_aon_timer_aon.u_sync_wkup_intr.u_sync_2.q_o,top_earlgrey.u_rv_plic.u_gateway.src_q,0,1
+153,top_earlgrey.u_aon_timer_aon.u_sync_wdog_intr.u_sync_2.q_o,top_earlgrey.u_rv_plic.u_gateway.src_q,0,2

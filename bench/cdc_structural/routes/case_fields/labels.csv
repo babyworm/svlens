@@ -1,0 +1,17 @@
+name,one_when,settled,four_state,proc
+exact_word,1010,0 1 2 3,0 1 2 3,0 1 2 3
+casez_word,[1z][0z][1z][0z],0 1 2 3,0 1 2 3,0 1 2 3
+exact_slice_up,.01.,1 2,1 2,1 2
+high_down,[1z][0z]..,2 3,2 3,2 3
+high_up,[1z][0z]..,2 3,2 3,2 3
+sparse_down,.[1z].[0z],0 2,0 2,0 2
+sparse_up,.[1z].[0z],0 2,0 2,0 2
+slice_down,.[1z].[0z],0 2,0 2,0 2
+slice_up,[1z].[0z].,1 3,1 3,1 3
+multi_key,[1z].[0z].|[0z]..[1z],0 1 3,0 1 3,0 1 3
+early_default,[0x][1z]..,2 3,2 3,2 3
+late_default,.[1z]..,2,2,2
+disjoint_default,0[1z]..|z[1z][1x].,2 3,1 2 3,2 3
+exact_group,101[01],1 2 3,0 1 2 3,0 1 2 3
+mask_cover,[01z].[0z].,1,1 3,1 3
+all_zero,^$,,,

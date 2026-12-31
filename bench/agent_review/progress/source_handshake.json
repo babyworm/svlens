@@ -1,0 +1,190 @@
+{
+  "source_offer": "offer",
+  "return_ready": "ready",
+  "periods_ns": {
+    "src": 10,
+    "dst": 13
+  },
+  "cases": [
+    {
+      "design": "birch",
+      "clock_model": "free",
+      "reachable_states": 120,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "proven",
+      "accept_edges": null
+    },
+    {
+      "design": "birch",
+      "clock_model": "periodic",
+      "reachable_states": 2288,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "proven",
+      "accept_edges": null
+    },
+    {
+      "design": "birch_source_early",
+      "clock_model": "free",
+      "reachable_states": 120,
+      "ready": "early_ready",
+      "ready_edges": 2,
+      "accept": "proven",
+      "accept_edges": null
+    },
+    {
+      "design": "birch_source_early",
+      "clock_model": "periodic",
+      "reachable_states": 2288,
+      "ready": "early_ready",
+      "ready_edges": 2,
+      "accept": "proven",
+      "accept_edges": null
+    },
+    {
+      "design": "birch_source_both",
+      "clock_model": "free",
+      "reachable_states": 120,
+      "ready": "early_ready",
+      "ready_edges": 2,
+      "accept": "missed_accept",
+      "accept_edges": 2
+    },
+    {
+      "design": "birch_source_both",
+      "clock_model": "periodic",
+      "reachable_states": 2288,
+      "ready": "early_ready",
+      "ready_edges": 2,
+      "accept": "missed_accept",
+      "accept_edges": 2
+    },
+    {
+      "design": "birch_source_order",
+      "clock_model": "free",
+      "reachable_states": 224,
+      "ready": "early_ready",
+      "ready_edges": 4,
+      "accept": "proven",
+      "accept_edges": null
+    },
+    {
+      "design": "birch_source_order",
+      "clock_model": "periodic",
+      "reachable_states": 2480,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "proven",
+      "accept_edges": null
+    },
+    {
+      "design": "birch_source_miss",
+      "clock_model": "free",
+      "reachable_states": 43,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "missed_accept",
+      "accept_edges": 1
+    },
+    {
+      "design": "birch_source_miss",
+      "clock_model": "periodic",
+      "reachable_states": 813,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "missed_accept",
+      "accept_edges": 1
+    },
+    {
+      "design": "birch_source_second",
+      "clock_model": "free",
+      "reachable_states": 25,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "missed_accept",
+      "accept_edges": 7
+    },
+    {
+      "design": "birch_source_second",
+      "clock_model": "periodic",
+      "reachable_states": 459,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "missed_accept",
+      "accept_edges": 10
+    },
+    {
+      "design": "birch_source_no_offer",
+      "clock_model": "free",
+      "reachable_states": 120,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "accept_without_offer",
+      "accept_edges": 1
+    },
+    {
+      "design": "birch_source_no_offer",
+      "clock_model": "periodic",
+      "reachable_states": 2288,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "accept_without_offer",
+      "accept_edges": 1
+    },
+    {
+      "design": "birch_source_no_ready",
+      "clock_model": "free",
+      "reachable_states": 120,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "accept_without_ready",
+      "accept_edges": 1
+    },
+    {
+      "design": "birch_source_no_ready",
+      "clock_model": "periodic",
+      "reachable_states": 2288,
+      "ready": "proven",
+      "ready_edges": null,
+      "accept": "accept_without_ready",
+      "accept_edges": 1
+    },
+    {
+      "design": "birch_source_idle",
+      "clock_model": "free",
+      "reachable_states": 1,
+      "ready": "unproven",
+      "ready_edges": null,
+      "accept": "unproven",
+      "accept_edges": null
+    },
+    {
+      "design": "birch_source_idle",
+      "clock_model": "periodic",
+      "reachable_states": 23,
+      "ready": "unproven",
+      "ready_edges": null,
+      "accept": "unproven",
+      "accept_edges": null
+    },
+    {
+      "design": "birch_source_reject",
+      "clock_model": "free",
+      "reachable_states": 1,
+      "ready": "unproven",
+      "ready_edges": null,
+      "accept": "missed_accept",
+      "accept_edges": 1
+    },
+    {
+      "design": "birch_source_reject",
+      "clock_model": "periodic",
+      "reachable_states": 23,
+      "ready": "unproven",
+      "ready_edges": null,
+      "accept": "missed_accept",
+      "accept_edges": 1
+    }
+  ]
+}

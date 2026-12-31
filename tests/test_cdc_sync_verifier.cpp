@@ -2068,7 +2068,7 @@ namespace {
 // pointers cross), "oneway" (read pointer never synchronized back),
 // "proven" (registered (next>>1)^next conversion loaded in step with
 // the counter, fixture-50 style).
-std::string asyncFifoDesign(const std::string& pointerKind) {
+std::string asyncFifoDesign(const std::string& pointerKind, const char* writeEnable = "wvalid_i") {
     const bool binary = pointerKind == "binary";
     const bool oneway = pointerKind == "oneway";
     const bool proven = pointerKind == "proven";
@@ -2127,7 +2127,7 @@ std::string asyncFifoDesign(const std::string& pointerKind) {
         }
         return block;
     };
-    code += pointerBlock("clk_wr_i", "fifo_wptr_q", "fifo_wptr_gray_q", "wvalid_i", "wbin_next ");
+    code += pointerBlock("clk_wr_i", "fifo_wptr_q", "fifo_wptr_gray_q", writeEnable, "wbin_next ");
     code += pointerBlock("clk_rd_i", "fifo_rptr_q", "fifo_rptr_gray_q", "rready_i", "rbin_next ");
     code += "logic [2:0] fifo_wptr_sync1, fifo_wptr_sync2;"
             "always_ff @(posedge clk_rd_i or negedge rst_ni) begin"
@@ -2209,6 +2209,75 @@ TEST_CASE("CDC SyncVerifier: async FIFO storage data path is INFO, pointers keep
         }
 }
 
+TEST_CASE("CDC Ac_cdc13: FIFO storage can write while its pointer stalls", "[cdc][fifo][structure][cdc13]") {
+    auto check = [](const char* advance, const char* store, bool caution, const char* address = "fifo_wptr_q[1:0]") {
+        CAPTURE(advance, store, address);
+        auto design = asyncFifoDesign("function", advance);
+        const std::string original = "if (wvalid_i) storage[fifo_wptr_q[1:0]]";
+        design.replace(design.find(original), original.size(),
+                       std::string("if (") + store + ") storage[" + address + "]");
+        auto compiled = testutils::cdc::compileInlineSV(design, "fifo_top");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        int covered = 0, unrelated = 0;
+        for (const auto& c : pipeline.crossings) {
+            if (c.source_signal != "fifo_top.u_fifo.storage" || c.dest_signal != "fifo_top.q_o") {
+                CHECK(c.rule != "Ac_cdc13");
+                if (c.source_signal == "fifo_top.u_fifo.storage" && c.dest_signal == "fifo_top.q_c_o") {
+                    CHECK(c.category == ViolationCategory::Violation);
+                    ++unrelated;
+                }
+                continue;
+            }
+            ++covered;
+            REQUIRE(c.fifo_structure);
+            CHECK(c.sync_type == SyncType::AsyncFIFO);
+            CHECK(c.category == (caution ? ViolationCategory::Caution : ViolationCategory::Info));
+            CHECK(c.rule == (caution ? "Ac_cdc13" : "Ac_cdc01"));
+        }
+        CHECK(covered == 1);
+        CHECK(unrelated == 1);
+    };
+    check("wvalid_i && !rready_i", "wvalid_i", true);
+    check("!wvalid_i && rready_i", "!wvalid_i", true);
+    check("wvalid_i && !rready_i", "!rready_i && wvalid_i", false);
+    check("wvalid_i && !rready_i", "!wvalid_i", false);
+    check("wvalid_i && !rready_i", "wvalid_i && rready_i", false);
+    check("wvalid_i", "wvalid_i && !rready_i", false);
+    check("wvalid_i || !rready_i", "wvalid_i", false);
+    check("wvalid_i && !rready_i", "wvalid_i", false, "wdata_i[1:0]");
+}
+
+TEST_CASE("CDC Ac_cdc07: use the elaborated depth of a recognized FIFO", "[cdc][fifo][structure][cdc07]") {
+    auto check = [](int depth, const std::string& kind, int expected) {
+        CAPTURE(depth, kind);
+        auto design = asyncFifoDesign(kind);
+        const std::string original = "storage [4]";
+        design.replace(design.find(original), original.size(), "storage [" + std::to_string(depth) + "]");
+        auto compiled = testutils::cdc::compileInlineSV(design, "fifo_top");
+        REQUIRE(compiled);
+        FullPipeline pipeline;
+        pipeline.run(*compiled.compilation);
+        int flagged = 0;
+        for (const auto& c : pipeline.crossings) {
+            if (c.dest_signal == "fifo_top.q_c_o")
+                CHECK(c.category == ViolationCategory::Violation);
+            if (c.rule != "Ac_cdc07")
+                continue;
+            ++flagged;
+            REQUIRE(c.fifo_structure);
+            CHECK(c.fifo_structure->role != "storage");
+            CHECK(c.category == ViolationCategory::Caution);
+            CHECK(c.recommendation.find("3 entries") != std::string::npos);
+        }
+        CHECK(flagged == expected);
+    };
+    check(3, "proven", 2);
+    check(4, "proven", 0);
+    check(3, "fake", 0);
+}
+
 TEST_CASE("CDC SyncVerifier: FIFO data needs an equivalent read clock", "[cdc][fifo][structure]") {
     auto check = [](const std::string& capture, bool covered) {
         INFO(capture);
@@ -2233,24 +2302,32 @@ TEST_CASE("CDC SyncVerifier: FIFO data needs an equivalent read clock", "[cdc][f
           true);
 }
 
-TEST_CASE("CDC SyncVerifier: binary pointers and one-way sync are not an async FIFO", "[cdc][fifo][structure]") {
-    for (const std::string kind : {"binary", "named_binary", "oneway"}) {
+TEST_CASE("CDC SyncVerifier: FIFO storage requires both pointer encodings to be proven", "[cdc][fifo][structure]") {
+    for (const std::string kind : {"binary", "named_binary", "oneway", "fake", "global", "packed", "one_fake"}) {
         INFO(kind);
         auto design = asyncFifoDesign(kind == "named_binary" ? "binary" : kind);
         if (kind == "named_binary") {
             // A misleading name must not override a known binary increment.
             for (size_t pos = 0; (pos = design.find("ptr_q", pos)) != std::string::npos;)
                 design.replace(pos, 5, "ptr_gray_q");
+        } else if (kind == "one_fake") {
+            const std::string write = "dec2gray(fifo_wptr_q + 3'h1)";
+            design.replace(design.find(write), write.size(), "fifo_wptr_q");
         }
         auto compiled = testutils::cdc::compileInlineSV(design, "fifo_top");
         REQUIRE(compiled);
         FullPipeline pipeline;
         pipeline.run(*compiled.compilation);
+        int storage = 0;
         for (const auto& c : pipeline.crossings) {
             CHECK_FALSE(c.fifo_structure.has_value());
-            if (c.source_signal == "fifo_top.u_fifo.storage")
+            if (c.source_signal == "fifo_top.u_fifo.storage") {
+                ++storage;
                 CHECK(c.category == ViolationCategory::Violation);
+                CHECK(c.sync_type == SyncType::None);
+            }
         }
+        CHECK(storage == 2);
     }
 }
 
@@ -2275,29 +2352,25 @@ TEST_CASE("CDC SyncVerifier: structurally proven gray pointers record proven evi
     }
 }
 
-TEST_CASE("CDC SyncVerifier: an unproven dec2gray keeps named evidence", "[cdc][fifo][structure]") {
-    // A function named dec2gray that returns its input is a binary
-    // pointer in gray clothing, and one that reads a module signal is
-    // not a pure conversion: neither proves. The FIFO structure plus
-    // the gray-pointer names still recognize the storage path with
-    // named evidence (fixture 99 pins the pointer Ac_cdc04 CAUTIONs
-    // where the pointer bits reconverge downstream).
-    for (const std::string kind : {"fake", "global", "packed"}) {
-        INFO(kind);
-        auto compiled = testutils::cdc::compileInlineSV(asyncFifoDesign(kind), "fifo_top");
-        REQUIRE(compiled);
-        FullPipeline pipeline;
-        pipeline.run(*compiled.compilation);
-        int annotated = 0;
-        for (const auto& c : pipeline.crossings) {
-            if (!c.fifo_structure)
-                continue;
-            ++annotated;
-            CHECK_FALSE(c.fifo_structure->gray_proven);
-            CHECK(c.category != ViolationCategory::Violation);
-        }
-        CHECK(annotated == 3);
-    }
+TEST_CASE("CDC SyncVerifier: missing bit routes do not make a Gray name evidence", "[cdc][gray]") {
+    auto compiled = testutils::cdc::compileInlineSV(
+        "module unproven(input logic a, b, input logic [3:0] data, output logic [3:0] q);"
+        "logic [3:0] gray_q, s; always_ff @(posedge a) gray_q <= data;"
+        "always_ff @(posedge b) begin s <= gray_q; q <= s; end endmodule",
+        "unproven");
+    REQUIRE(compiled);
+    FullPipeline pipeline;
+    pipeline.run(*compiled.compilation);
+    for (auto& edge : pipeline.edges)
+        edge.bit_routes.clear();
+    CrossingDetector detector(pipeline.edges, pipeline.db);
+    detector.analyze();
+    auto crossings = detector.getCrossings();
+    SyncVerifier verifier(crossings, pipeline.classifier->getFFNodes(), pipeline.edges, &pipeline.db);
+    verifier.analyze();
+    REQUIRE(crossings.size() == 1);
+    CHECK(crossings[0].rule == "Ac_cdc04");
+    CHECK(crossings[0].category == ViolationCategory::Caution);
 }
 
 TEST_CASE("CDC SyncVerifier: depth-2 concatenation conversion proves gray", "[cdc][fifo][structure]") {

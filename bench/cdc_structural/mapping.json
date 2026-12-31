@@ -1,0 +1,5 @@
+{
+  "tap": {"svlens": ["Ac_cdc05"], "opencdc": ["CDC001"]},
+  "between": {"svlens": ["Ac_cdc01"], "opencdc": ["CDC006","CDC001"]},
+  "bus": {"svlens": ["Ac_cdc04"], "opencdc": ["CDC002"]}
+}

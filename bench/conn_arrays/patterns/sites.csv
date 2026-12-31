@@ -1,0 +1,11 @@
+site,source,source_low,dest,dest_low,width
+timer,u_reg.reg2hw,154,gen_harts[0].u_core.active,0,1
+timer,u_reg.reg2hw,142,gen_harts[0].u_core.prescaler,0,12
+timer,u_reg.reg2hw,134,gen_harts[0].u_core.step,0,8
+timer,u_reg.reg2hw,102,gen_harts[0].u_core.mtime,0,32
+timer,u_reg.reg2hw,70,gen_harts[0].u_core.mtime,32,32
+timer,u_reg.reg2hw,38,gen_harts[0].u_core.mtimecmp,0,32
+timer,u_reg.reg2hw,5,gen_harts[0].u_core.mtimecmp,32,32
+ibex,id_stage_i.imd_val_q_ex_o,0,ex_block_i.imd_val_q_i,0,68
+ibex,id_stage_i.imd_val_q_ex_o,0,ex_block_i.alu_i.imd_val_q_i,0,32
+ibex,id_stage_i.imd_val_q_ex_o,34,ex_block_i.alu_i.imd_val_q_i,32,32

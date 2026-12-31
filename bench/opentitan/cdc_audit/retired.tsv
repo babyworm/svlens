@@ -1,0 +1,2 @@
+id	source	dest	verdict	evidence
+VIOLATION-2246	top_earlgrey.u_spi_host0.u_reg.u_command_len.qe	top_earlgrey.u_pinmux_aon.u_usbdev_aon_wake.astate_q	FP	usbdev_aon_wake.sv:88-93,142 ties activity filter enable high. prim_filter.sv:25-30,48 forces registered stored_value_q on wake_req, blocking direct propagation to astate_q.

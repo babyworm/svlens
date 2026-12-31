@@ -24,7 +24,7 @@ private:
     std::vector<CouplingEdge> computeCoupling(const ReportData& data) const;
 
     /// Classify each issue into a risk level.
-    std::vector<RiskItem> classifyRisks(const std::vector<Issue>& issues) const;
+    std::vector<RiskItem> classifyRisks(const ReportData& data) const;
 
     /// Scoring penalties per severity.
     static constexpr double kErrorPenalty = 0.15;

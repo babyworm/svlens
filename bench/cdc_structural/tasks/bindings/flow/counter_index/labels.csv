@@ -1,0 +1,13 @@
+case,source,dest,launch_clock,capture_clock,role,alert
+asc_bit_sel,p,q,src_clk,dst_clk,data,raw
+asc_bit_sel,t,q,src_clk,dst_clk,absent,absent
+asc_bit_sel,u,q,src_clk,dst_clk,absent,absent
+des_bit_sel,p,q,src_clk,dst_clk,absent,absent
+des_bit_sel,t,q,src_clk,dst_clk,absent,absent
+des_bit_sel,u,q,src_clk,dst_clk,data,raw
+asc_bit_sel_lo,p,q,src_clk,dst_clk,data,raw
+asc_bit_sel_lo,t,q,src_clk,dst_clk,absent,absent
+asc_bit_sel_lo,u,q,src_clk,dst_clk,absent,absent
+des_bit_sel_lo,p,q,src_clk,dst_clk,absent,absent
+des_bit_sel_lo,t,q,src_clk,dst_clk,absent,absent
+des_bit_sel_lo,u,q,src_clk,dst_clk,data,raw

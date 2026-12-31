@@ -48,6 +48,107 @@ one_error_line() {
 MS=(--top missing_sync "$F/02_missing_sync.sv")
 TWO=(--top two_ff_sync "$F/03_two_ff_sync.sv")
 
+# Each data-hold option and its old spelling identify one setting.
+run hold_limits 0 "${TWO[@]}" -o "$W/limits" --format json --data-hold-depth=1 --data-hold-bdd-nodes 2147483647 \
+    --data-hold-vcd "$W/waves"
+has hold_limits out "Data-hold waveforms: $W/waves/hold-index.md"
+run hold_bounds 0 "${TWO[@]}" -o "$W/bounds" --format json --hold-depth 2147483647 --hold-bdd-nodes=1
+run periodic 0 "${TWO[@]}" --data-hold-periodic --hold-depth 8 --data-hold-bdd-nodes=512 -o "$W/periodic" --format json
+file_has "$W/periodic/cdc_report.json" "two_ff_sync"
+run periodic_value 255 "${TWO[@]}" --data-hold-periodic=false -o "$W/invalid"
+has periodic_value err "--data-hold-periodic does not take a value"
+run hold_help 0 --help
+has hold_help out "--data-hold-periodic"
+has hold_help out "noncoincident, continuously running clocks"
+has hold_help out "diagnostic only"
+for suffix in depth bdd-nodes extra-steps max-steps focus vcd; do
+    has hold_help out "--data-hold-$suffix"
+    run hold_alias_dup 255 "${TWO[@]}" --hold-"$suffix" 1 --data-hold-"$suffix"=2
+    has hold_alias_dup err "--data-hold-$suffix given more than once"
+    run hold_alias_dup 255 "${TWO[@]}" --data-hold-"$suffix" 1 --hold-"$suffix"=2
+    has hold_alias_dup err "--hold-$suffix given more than once"
+done
+run focus_without_steps 255 "${TWO[@]}" --data-hold-focus two_ff_sync.q -o "$W/invalid"
+has focus_without_steps err "--data-hold-focus requires --data-hold-extra-steps"
+run focus_miss 0 "${TWO[@]}" --data-hold-focus=two_ff_sync.typo --data-hold-extra-steps 10 -o "$W/focus"
+has focus_miss err "--data-hold-focus 'two_ff_sync.typo'"
+has focus_miss err "exact destination FF path"
+for flag in --data-hold-depth --data-hold-bdd-nodes --data-hold-extra-steps --hold-depth --hold-bdd-nodes \
+    --data-hold-max-steps --hold-max-steps; do
+    run hold_missing 255 "${TWO[@]}" -o "$W/o" "$flag"
+    has hold_missing err "$flag requires a value"
+    run hold_dup 255 "${TWO[@]}" -o "$W/o" "$flag" 1 "$flag=2"
+    has hold_dup err "$flag given more than once"
+    for bad in 0 -2 12ms; do
+        run hold_bad 255 "${TWO[@]}" -o "$W/o" "$flag" "$bad"
+        has hold_bad err "$flag requires an integer >= 1, got '$bad'"
+    done
+    run hold_overflow 255 "${TWO[@]}" -o "$W/o" "$flag" 2147483648
+    has hold_overflow err "$flag '2147483648' is out of range"
+done
+"$BIN" all "${TWO[@]}" -o "$W/limits_all" -q --cdc-format json --conn-format json \
+    --cdc-hold-depth 8192 --cdc-hold-bdd-nodes=2097152 --cdc-hold-extra-steps 500000000 --cdc-hold-max-steps 40000000
+file_has "$W/limits_all/cdc/cdc_report.json" "two_ff_sync"
+"$BIN" all "${TWO[@]}" -o "$W/data_limits_all" -q --cdc-format json --conn-format json \
+    --cdc-data-hold-depth 8192 --cdc-data-hold-bdd-nodes=2097152 --cdc-data-hold-extra-steps 500000000 \
+    --cdc-data-hold-vcd "$W/data_waves" --cdc-data-hold-periodic --cdc-data-hold-max-steps=2147483647 \
+    --cdc-data-hold-focus=two_ff_sync.q
+file_has "$W/data_limits_all/cdc/cdc_report.json" "two_ff_sync"
+[ -d "$W/data_waves" ] || fail "missing data-hold waveform directory"
+
+# A malformed transfer must stop the run, never silently skip the check.
+has hold_help out "--data-delivery"
+run delivery_missing 255 "${TWO[@]}" --data-delivery
+has delivery_missing err "--data-delivery requires a value"
+run delivery_empty 255 "${TWO[@]}" --data-delivery=
+has delivery_empty err "--data-delivery requires a non-empty value"
+run delivery_duplicate 255 "${TWO[@]}" --data-delivery one --data-delivery=two
+has delivery_duplicate err "--data-delivery given more than once"
+run delivery_absent 255 "${TWO[@]}" --data-delivery "$W/missing.yaml"
+has delivery_absent err "$W/missing.yaml"
+bad_delivery() {
+    printf '%s\n' "$2" >"$W/delivery.yaml"
+    run delivery_bad 255 "${TWO[@]}" --data-delivery="$W/delivery.yaml" -o "$W/invalid"
+    one_error_line delivery_bad
+    has delivery_bad err "--data-delivery"
+    has delivery_bad err "$1"
+}
+fields="source_clock: clk_a, dest_clock: clk_b, reset: rst_n, reset_active: 0, clock_model: free"
+transfer="name: tx, accept: a, sent: d, take: b, received: q, $fields"
+bad_delivery "invalid YAML" "transfers: ["
+bad_delivery "single YAML document" $'transfers: []\n---\ntransfers: []'
+bad_delivery "non-empty" "transfers: []"
+bad_delivery "top-level" "{transfers: [{$transfer}], extra: 1}"
+bad_delivery "top-level" $'transfers: []\ntransfers: []'
+bad_delivery "missing" "transfers: [{name: tx, $fields}]"
+bad_delivery "unknown" "transfers: [{$transfer, valid: a}]"
+bad_delivery "duplicate key" "transfers: [{$transfer, take: c}]"
+bad_delivery "duplicate name" "transfers: [{$transfer}, {$transfer}]"
+bad_delivery "name" "transfers: [{${transfer/name: tx/name: null}}]"
+bad_delivery "name" "transfers: [{${transfer/name: tx/name: !!null null}}]"
+bad_delivery "sent" "transfers: [{${transfer/sent: d/sent: [d]}}]"
+bad_delivery "reset_active" "transfers: [{${transfer/active: 0/active: 2}}]"
+bad_delivery "progress" "transfers: [{$transfer, progress_allow: go}]"
+bad_delivery "progress" "transfers: [{$transfer, progress_dest_edges: 6, progress_source_edges: 4}]"
+for value in 0 -1 1.5 3ns 4294967296; do
+    bad_delivery "progress_source_edges" "transfers: [{$transfer, progress_allow: go, progress_source_edges: $value, progress_dest_edges: 6}]"
+done
+bad_delivery "duplicate key" "transfers: [{$transfer, progress_allow: go, progress_allow: en}]"
+bad_delivery "return_ready" "transfers: [{$transfer, return_ready: null}]"
+bad_delivery "return_ready" "transfers: [{$transfer, return_ready: [ready]}]"
+bad_delivery "duplicate key" "transfers: [{$transfer, return_ready: ready, return_ready: other}]"
+bad_delivery "return_ready" "transfers: [{$transfer, source_offer: offer}]"
+bad_delivery "source_offer" "transfers: [{$transfer, return_ready: ready, source_offer: null}]"
+bad_delivery "source_offer" "transfers: [{$transfer, return_ready: ready, source_offer: [offer]}]"
+bad_delivery "duplicate key" "transfers: [{$transfer, return_ready: ready, source_offer: a, source_offer: b}]"
+bad_delivery "clock_model" "transfers: [{${transfer/free/auto}}]"
+rc=0
+"$BIN" all "${TWO[@]}" -o "$W/delivery_all" --cdc-data-delivery "$W/delivery.yaml" \
+    >"$W/delivery_all.out" 2>"$W/delivery_all.err" || rc=$?
+[ "$rc" -eq 255 ] || fail "all: expected a delivery configuration error"
+has delivery_all err "--cdc-data-delivery"
+has delivery_all err "clock_model"
+
 # --- root-11 / cdc-17: missing values and typos name the command and option
 run missing_format 255 "${MS[@]}" -o "$W/o" --format
 one_error_line missing_format
@@ -101,6 +202,60 @@ file_has "$W/sh44/cdc_report.json" '"sync_stages": 4'
 run shift3_3 0 --top stage_count_shift3 "$SC" -o "$W/sh33" --format json --sync-stages 3
 run shift3_4 1 --top stage_count_shift3 "$SC" -o "$W/sh34" --format json --sync-stages 4
 file_has "$W/sh34/cdc_report.json" "Synchronizer has 3 stages but 4 are required"
+# The same stages written by a loop, fed through an assign, or written in a generate block.
+for top in stage_count_loop3 stage_count_loop_input3 stage_count_loop_array stage_count_foreach3 \
+    stage_count_generate3 stage_count_scope3 stage_count_asserted3; do
+    run "$top" 0 --top "$top" "$SC" -o "$W/$top" --format json --sync-stages 3 --strict -q
+    file_has "$W/$top/cdc_report.json" '"sync_type": "three_ff", "sync_stages": 3'
+done
+for form in 0 1 5 8; do
+    run "lanes$form" 0 --top stage_count_lanes3 -G FORM=$form "$SC" -o "$W/ln$form" --format json --sync-stages 3 -q
+    file_has "$W/ln$form/cdc_report.json" '"sync_type": "three_ff", "sync_stages": 3'
+done
+# A constant condition leaves one source and no logic.
+for form in 0 1 2; do
+    run "select$form" 0 --top stage_count_constant_select -G FORM=$form "$SC" -o "$W/cs$form" --format json --strict -q
+    file_has "$W/cs$form/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+done
+for form in 0 1; do
+    run "enable$form" 0 --top stage_count_enable -G FORM=$form "$SC" -o "$W/en$form" --format json --strict -q
+    file_has "$W/en$form/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+done
+# The defect is the enable of the other clock, not the data.
+run enable2 1 --top stage_count_enable -G FORM=2 "$SC" -o "$W/en2" --format json -q
+has enable2 out "[Ac_cdc01] stage_count_enable.b_q (clk_a) -> stage_count_enable.g_foreign.s (clk_b)"
+file_has "$W/en2/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+for form in 4 5; do
+    run "enable$form" 1 --top stage_count_enable -G FORM=$form "$SC" -o "$W/en$form" --format json -q
+done
+run enable3 0 --top stage_count_enable -G FORM=3 "$SC" -o "$W/en3" --format json --sync-stages 3 --strict -q
+run wire3 0 --top stage_count_wire3 "$SC" -o "$W/w3" --format json --sync-stages 3 --strict -q
+run loop_edge_2 0 --top stage_count_loop_edge "$SC" -o "$W/le2" --format json --strict -q
+file_has "$W/le2/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+run loop_edge_3 1 --top stage_count_loop_edge "$SC" -o "$W/le3" --format json --sync-stages 3 -q
+run loop_inverse 0 --top stage_count_loop_inverse "$SC" -o "$W/li" --format json --sync-stages 3 -q
+file_has "$W/li/cdc_report.json" '"rule": "Ac_cdc02"'
+for top in stage_count_loop_feedback stage_count_loop_cleared stage_count_loop_tap \
+    stage_count_scope_first stage_count_loop_probe stage_count_modport_first stage_count_shift_probe \
+    stage_count_package; do
+    run "$top" 1 --top "$top" "$SC" -o "$W/$top" --format json -q
+    has "$top" out "VIOLATION"
+done
+run loop_primitive 1 --top stage_count_loop_cleared -G PRIMITIVE=1 "$SC" -o "$W/lp" --format json -q
+has loop_primitive out "VIOLATION"
+for form in 6 7; do
+    run "lanes$form" 1 --top stage_count_lanes3 -G FORM=$form "$SC" -o "$W/ln$form" --format json -q
+    has "lanes$form" out "VIOLATION"
+done
+run lanes2 2 --top stage_count_lanes3 -G FORM=2 "$SC" -o "$W/ln2" --format json -q
+has lanes2 out "VIOLATION"
+run lanes3 0 --top stage_count_lanes3 -G FORM=3 "$SC" -o "$W/ln3" --format json -q
+file_has "$W/ln3/cdc_report.json" '"sync_type": "two_ff", "sync_stages": 2'
+run lanes4 2 --top stage_count_lanes3 -G FORM=4 "$SC" -o "$W/ln4" --format json --sync-stages 4 -q
+for form in 0 1 2 3 4 5 6 7 8; do
+    run "loop_form$form" 1 --top stage_count_loop_form -G FORM=$form "$SC" -o "$W/lf$form" --format json -q
+    has "loop_form$form" out "VIOLATION"
+done
 # Gray-code / async-FIFO pointer chains are held to the same requirement, and a
 # handshake VIOLATION still says why (the shortfall) next to what was found.
 SR="$U/sync_recognition.sv"
@@ -153,12 +308,26 @@ for top in en_capture_if en_capture_ternary en_capture_reqack; do
     file_has "$W/$top/cdc_report.json" '"sync_type": "mux_sync"'
     file_has "$W/$top/cdc_report.json" "MUX synchronizer detected: data captured under synchronized enable $top."
 done
+# The SVA file calls a mux_sync capture verified only if the data is proven to hold.
+run en_capture_sva 0 --top en_capture_if "$SR" -o "$W/en_sva" --format json --emit-sva "$W/en_sva.sva" -q
+file_has "$W/en_sva.sva" "// Data-hold : proven. "
+file_has "$W/en_sva.sva" "Verified mux_sync"
+HR="$F/../hold/payload_hold.sv"
+run en_free_sva 1 --top run_ack_output "$HR" -o "$W/en_free" --format json --strict --emit-sva "$W/en_free.sva" -q
+has en_free_sva out "CAUTION-1 [Ac_cdc15] run_ack_output.data_a"
+file_has "$W/en_free.sva" "// Data-hold : violated. "
+file_lacks "$W/en_free.sva" "Verified mux_sync"
+# A declaration accepts the capture, but does not verify it.
+cat > "$W/hold.yaml" <<'YAML'
+declarations:
+  - {id: hold, kind: protocol-assumed, signal: "*.data_a", reason: "The sender waits for the answer in software"}
+YAML
+run en_free_declared 0 --top run_ack_output "$HR" -o "$W/en_dec" --format json --strict --declare "$W/hold.yaml" --emit-sva "$W/en_dec.sva" -q
+file_has "$W/en_dec/cdc_report.json" '"status": "violated"'
+file_has "$W/en_dec.sva" "Recognized mux_sync pattern, accepted on the declaration above; not verified"
+file_lacks "$W/en_dec.sva" "Verified mux_sync"
 # With --sync-stages 3 the 2-stage enable chain is short, and its 2nd stage
 # no longer qualifies the data either.
-# The SVA file does not call a mux_sync capture verified: the data hold is not checked.
-run en_capture_sva 0 --top en_capture_if "$SR" -o "$W/en_sva" --format json --emit-sva "$W/en_sva.sva" -q
-file_has "$W/en_sva.sva" "Recognized mux_sync capture under a synchronized enable; the data hold until that enable is seen is not checked"
-file_lacks "$W/en_sva.sva" "Verified mux_sync"
 run en_capture_s3 2 --top en_capture_if "$SR" -o "$W/en_s3" --format json --sync-stages 3 -q
 has en_capture_s3 out "en_capture_if.v_a"
 has en_capture_s3 out "VIOLATION-2 [Ac_cdc01] en_capture_if.data_a"
@@ -253,6 +422,9 @@ file_has "$W/net/cdc_report.json" '"sva_assertion_id": "cdc_INFO_1_3ff"'
 file_has "$W/net/a.sva" "cdc_INFO_1_3ff: assert property"
 file_has "$W/net/a.sva" "stage_count_enabled_tail.p1 == \$past(stage_count_enabled_tail.s2))"
 file_lacks "$W/net/a.sva" "no safe generic assertion"
+# An array has no assertion that compares it with a flop: the file still compiles with the design.
+run array_sva 0 --top stage_count_loop_array "$SC" -o "$W/arr" --format json --emit-sva "$W/arr/a.sva" -q
+run array_sva_read 0 --top stage_count_loop_array "$SC" "$W/arr/a.sva" -o "$W/arr2" -q
 # The Ac_cdc12 hint for a quasi-static source repeats the stage count and the
 # assertion; with --sync-stages 5 only the crossing itself is a VIOLATION.
 QS="$U/sync_quasi_static.sv"
@@ -431,12 +603,105 @@ grep -Eq '^  VIOLATION-1 \[Ac_cdc01\] missing_sync\.[a-z_]+ \([a-z_]+\) -> missi
 run normal_clean 0 "${TWO[@]}" -o "$W/n2" --format json
 lacks normal_clean out "=== CDC Findings ==="
 
+# Group only the exit-relevant rows. Reports and exit codes still count crossings.
+BANK=(--top regbank_top "$F/103_register_bank_crossings.sv" --format json)
+run bank 24 "${BANK[@]}" -o "$W/bank"
+run grouped 24 "${BANK[@]}" -o "$W/grouped" --group-by-source
+has grouped out "=== CDC Findings by Source ==="
+lacks grouped out "VIOLATION-"
+[ "$(grep -c '^  SOURCE ' "$W/grouped.out")" -eq 3 ] || fail "expected three sources"
+for i in 0 1 2; do
+    has grouped out "SOURCE regbank_top.u_ip.u_reg.cfg${i}_q VIOLATION=8"
+done
+has grouped out "VIOLATION:  24"
+cmp "$W/bank/cdc_report.json" "$W/grouped/cdc_report.json"
+run grouped_quiet 8 --top cnt_bitwise "$SR" --format json -o "$W/gq" --group-by-source --strict -q
+[ "$(wc -l <"$W/grouped_quiet.out")" -eq 2 ] || fail "expected one grouped line and summary"
+has grouped_quiet out "SOURCE cnt_bitwise.wr_count VIOLATION=0 CAUTION=8"
+has grouped_quiet out "svlens cdc: 0 violation(s), 8 caution(s)"
+run grouped_pass 0 --top cnt_bitwise "$SR" --format json -o "$W/gp" --group-by-source
+lacks grouped_pass out "=== CDC Findings"
+lacks grouped_pass out "SOURCE "
+has grouped_pass out "8 caution(s) not gating"
+run grouped_value 255 "${MS[@]}" -o "$W/gv" --group-by-source=true
+has grouped_value err "--group-by-source does not take a value"
+
+# An open input summary groups only its own unsynchronized receivers.
+# The reset and the data share both destinations. The bus has only one
+# unsafe branch and its own separate coherence warning.
+cat > "$W/inputs.sv" <<'SV'
+module top(input logic clk_a, clk_b, sel, rst_n, input logic [3:0] d, m,
+           output logic [1:0] y, output logic [3:0] left, right);
+logic a,b;
+logic [3:0] da,db;
+always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) a<=0; else a<=sel;
+always_ff @(posedge clk_b or negedge rst_n) if (!rst_n) b<=0; else b<=sel;
+assign y={a,b};
+always_ff @(posedge clk_a) begin da<=d; left<=da; end
+always_ff @(posedge clk_b) begin db<=d; right<=db ^ m; end
+endmodule
+SV
+cat > "$W/inputs.sgdc" <<'SGDC'
+current_design top
+clock -name top.clk_a -domain A -period 10
+clock -name top.clk_b -domain B -period 10
+reset -name top.rst_n -value 0
+SGDC
+INPUTS=(--top top "$W/inputs.sv" --extended-checks --sgdc "$W/inputs.sgdc")
+run inputs 9 "${INPUTS[@]}" --strict -o "$W/input"
+has inputs out "Input top.sel (2 VIOLATION, 1 CAUTION)"
+has inputs out "Input top.d[3:0] (1 VIOLATION, 1 CAUTION)"
+has inputs out "[Port_input] receivers: top.da (clk_a), top.db"
+has inputs out "[Port_input] top.rst_n -> top.a"
+has inputs out "[Bus_coherency] top.d[3:0] -> top.da"
+file_has "$W/input/cdc_report.md" "### Input top.sel (2 VIOLATION, 1 CAUTION)"
+file_has "$W/input/cdc_report.md" "### Input top.d[3:0] (1 VIOLATION, 1 CAUTION)"
+file_has "$W/input/cdc_report.md" "Path: top.db -> top.right"
+file_has "$W/input/cdc_report.md" "Receivers: top.da, top.db"
+file_has "$W/input/cdc_report.md" "The full-width path to top.right includes bitwise ^ logic."
+run inputs_normal 5 "${INPUTS[@]}" -o "$W/normal_input"
+lacks inputs_normal out "[Port_input]"
+run inputs_quiet 9 "${INPUTS[@]}" --strict -q -o "$W/quiet_input"
+[ "$(wc -l <"$W/inputs_quiet.out")" -eq 10 ] || fail "expected nine findings and the summary"
+run inputs_source 9 "${INPUTS[@]}" --strict --group-by-source -o "$W/source_input"
+[ "$(grep -c '^  SOURCE ' "$W/inputs_source.out")" -eq 3 ] || fail "expected three sources"
+has inputs_source out "SOURCE top.sel VIOLATION=2 CAUTION=1"
+# Every gating ID must be reachable once in each human report, including
+# both children of the same input.
+while read -r id _; do
+    [ "$id" != svlens ] || continue
+    [ "$(grep -Fc " $id [" "$W/inputs.out")" -eq 1 ] || fail "expected one console row for $id"
+    [ "$(grep -Fc "### $id:" "$W/input/cdc_report.md")" -eq 1 ] || fail "expected one report row for $id"
+done < "$W/inputs_quiet.out"
+cmp "$W/input/cdc_report.json" "$W/source_input/cdc_report.json"
+cmp "$W/input/cdc_report.json" "$W/quiet_input/cdc_report.json"
+cmp "$W/input/cdc_waiver_template.yaml" "$W/quiet_input/cdc_waiver_template.yaml"
+for dest in a b; do
+    printf 'waivers:\n  - id: REVIEW\n    crossing: "top.sel -> top.%s"\n    reason: reviewed\n' "$dest" > "$W/input.yaml"
+    if [ "$dest" = b ]; then
+        run input_part 8 "${INPUTS[@]}" --strict --waiver "$W/input.yaml" -o "$W/part"
+        has input_part out "Input top.sel (1 VIOLATION, 1 CAUTION)"
+        file_has "$W/part/cdc_report.md" "Waived by: REVIEW"
+    else
+        # The waiver matches both the summary and the first receiver.
+        run input_one 7 "${INPUTS[@]}" --strict --waiver "$W/input.yaml" -o "$W/one"
+        lacks input_one out "Input top.sel ("
+        has input_one out "[Port_unsync] top.sel -> top.b"
+        file_lacks "$W/one/cdc_report.md" "### Input top.sel ("
+    fi
+done
+sed -i 's/right<=db \^ m/right<=db/' "$W/inputs.sv"
+run input_bus 7 "${INPUTS[@]}" --strict -o "$W/bus_input"
+has input_bus out "[Port_input] top.d[3:0] -> top.da"
+file_lacks "$W/bus_input/cdc_report.md" "### Input top.d[3:0] ("
+
 # --- 254 cap: more findings than fit in an exit code saturate below 255 (error)
 run many 254 --top many_violations "$U/many_violations.sv" -o "$W/many" --format json -q
 has many out "svlens cdc: 300 violation(s)"
 
 # --- cdc-16 / int-14 / inp-06: help text
 run help 0 --help
+has help out "--group-by-source"
 # --help wins over every other problem, wherever it is (also after a
 # value option such as --sync-stages, which used to take it as its value).
 run help_after_top 0 --top --help
@@ -451,6 +716,7 @@ has help out "cdc_report.html"
 has help out "255"
 has help out "relative paths resolve from the filelist's directory"
 lacks help out "-v, --verbose"
+has help out "Disable the Ac_cdc05 check of clock muxes, gates and other clock logic"
 
 # --- gap-03 / rs-12: the template never replaces the --waiver file, and an
 # unedited template cannot waive anything
@@ -587,6 +853,11 @@ run declare_none 1 "${MS[@]}" -o "$W/dn" --format json --declare "$W/declare_non
 lacks declare_none err "--declare"
 run declare_dup 255 "${MS[@]}" -o "$W/db" --declare "$W/declare_one.yaml" --declare "$W/declare_none.yaml"
 has declare_dup err "svlens cdc: error: --declare given more than once"
+sed 's/DECL-UNUSED/DECL-1/' "$W/declare.yaml" >"$W/duplicate_id.yaml"
+run duplicate_id 255 "${MS[@]}" -o "$W/dup_id" --declare "$W/duplicate_id.yaml"
+one_error_line duplicate_id
+has duplicate_id err "declaration entry #2 (id DECL-1): duplicate id"
+[ ! -e "$W/dup_id/cdc_report.json" ] || fail "duplicate declaration id produced a report"
 
 # --- cdc-11 / gap-06 / cdc-18: SDC Tcl forms and diagnostics
 {
@@ -711,5 +982,26 @@ printf 'domain_groups:\n  async:\n    - [aclk, no_such_clk]\n' >"$W/eoc2.yaml"
 run eoc_unknown 1 --top event_only_clocks "$U/event_only_clocks.sv" -o "$W/eoc2" --format json --clock-yaml "$W/eoc2.yaml"
 has eoc_unknown err "domain group clock 'no_such_clk' matches no clock in the design"
 lacks eoc_unknown err "'aclk' matches no clock"
+
+# The event contract cannot be inferred from signal names or stage count.
+cat > "$W/level.sv" <<'SV'
+module level(input logic a, b, d, output logic q);
+  logic src, first, settled, delayed;
+  always_ff @(posedge a) src <= d;
+  always_ff @(posedge b) begin
+    first <= src;
+    settled <= first;
+    delayed <= settled;
+  end
+  assign q = settled ^ delayed;
+endmodule
+SV
+LEVEL=(--top level "$W/level.sv" --format json)
+run level 0 "${LEVEL[@]}" -o "$W/level"
+file_has "$W/level/cdc_report.json" '"rule": "Ac_cdc14"'
+file_has "$W/level/cdc_report.json" '"sync_stages": 2'
+run level_strict 1 "${LEVEL[@]}" -o "$W/level_strict" --strict
+run level_short 1 "${LEVEL[@]}" -o "$W/level_short" --sync-stages 3
+file_has "$W/level_short/cdc_report.json" '"category": "VIOLATION"'
 
 echo "PASS: cdc cli usage"

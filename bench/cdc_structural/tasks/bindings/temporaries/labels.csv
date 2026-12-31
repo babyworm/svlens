@@ -1,0 +1,31 @@
+name,scratch,retained
+captured_plain,saved,
+captured_explicit,saved first,
+captured_hidden_read,saved,
+read_only_nested_sites,saved first second,
+read_sandwich,saved first,
+late_caller_write,saved first,
+read_at_entry,saved,
+two_exchanges,saved second,
+ignored_nested_call,saved,
+wrapped_write,saved,
+independent_writes,saved side,
+task_twice_plain,,
+nested_read_first,saved first,
+nested_write_first,saved first,
+exchange_pt,saved first second,
+exchange_tp,saved first second,
+exchange_alias,saved first,
+read_live_wire,saved first,
+reuse_first_read,saved first,
+write_before_receive,saved first,
+reverse_exchanges,saved second,
+ignored_pure_call,saved,
+keep_first_schedule,,
+read_prior,,saved
+prior_via_proxy,,saved
+snapshot_prior,first,saved
+scheduled_prior,,saved
+conditional,,saved
+observer_wire,,saved
+observer_proxy,,saved

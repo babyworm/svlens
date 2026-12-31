@@ -1,5 +1,6 @@
 #pragma once
 #include "Checker.h"
+#include "sv-cdccheck/sdc_parser.h"
 #include <string>
 #include <vector>
 
@@ -27,9 +28,12 @@ class ExpectChecker : public IChecker {
 public:
     explicit ExpectChecker(const std::string& yamlPath);
     explicit ExpectChecker(ExpectSpec spec);
+    ExpectChecker(const std::vector<sv_cdccheck::SgdcPath>& paths, std::string file);
     std::vector<Issue> check(const ConnectionGraph& graph) const override;
 
 private:
+    std::string sgdcFile_;
+    std::vector<sv_cdccheck::SgdcPath> paths_;
     std::vector<ExpectRule> expected_;
     std::vector<ExpectRule> forbidden_;
 };

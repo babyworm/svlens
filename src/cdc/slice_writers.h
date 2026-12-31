@@ -1,11 +1,14 @@
 #pragma once
 
+#include "sv-cdccheck/types.h"
+
 #include "slang/ast/Expression.h"
 #include "slang/ast/TimingControl.h"
 
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace sv_cdccheck {
@@ -14,10 +17,43 @@ namespace sv_cdccheck {
 std::optional<slang::ConstantRange> selectedIndices(const slang::ast::Expression& select,
                                                     const slang::ast::Expression& value);
 
+// What the element or range select `target` selects from.
+const slang::ast::Expression& selectedBase(const slang::ast::Expression& target);
+
+// The indices in `target` that are not constant.
+std::vector<const slang::ast::Expression*> indicesOf(const slang::ast::Expression& target);
+
+// The bits [first, second) of its variable that a write to `target` can set, in any of the rows that an index
+// picks from.
+std::optional<std::pair<int64_t, int64_t>> writtenBits(const slang::ast::Expression& target);
+
+// The bits of its variable that the statement of `block` can set by `name`, the one that collectAssignments()
+// gives `target`. Loops that count between constants run. None for a statement that svlens cannot follow,
+// except for a call: see writtenByCalls().
+std::optional<std::vector<std::pair<int64_t, int64_t>>> bitsWrittenAs(const std::string& name,
+                                                                      const slang::ast::Expression& target,
+                                                                      const slang::ast::Statement& body,
+                                                                      const slang::ast::Symbol& block);
+
+// Keep disjoint fields in different rows separate when packing an FF's local bits.
+std::vector<std::pair<int64_t, int64_t>> writtenParts(const slang::ast::Expression& target);
+
+// What `expr` reads, in the functions that it calls as well.
+std::vector<BitsRead> bitsRead(const slang::ast::Expression& expr);
+
+// The names that it reads there.
+struct NameRead {
+    std::string name;
+    const slang::ast::ValueSymbol* signal;
+    std::optional<std::pair<int64_t, int64_t>> bits; // none for a dynamic index and for several rows
+    bool own;                                        // the name of the signal or of a member of it, without a path
+};
+std::vector<NameRead> namesRead(const slang::ast::Expression& expr);
+
 bool levelSensitive(const slang::ast::TimingControl& timing);
 
 // Two memory ports may write the same array from separate clocked blocks.
-// Discover these collisions only in scopes with dynamic write targets.
+// Each block then needs a name of its own for all that it writes.
 class DynamicWriters {
 public:
     explicit DynamicWriters(const slang::ast::Scope& scope) : scope_(scope) {}

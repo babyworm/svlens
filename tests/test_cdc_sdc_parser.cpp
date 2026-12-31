@@ -47,6 +47,20 @@ TEST_CASE("CDC SdcParser: parses generated clocks and clock groups", "[cdc][sdc]
     CHECK(sdc.clock_groups[0].type == SdcClockGroup::Type::Asynchronous);
 }
 
+TEST_CASE("CDC SdcParser: unsupported generated waveforms cannot become unit copies", "[cdc][sdc][gate]") {
+    for (const std::string option :
+         {"-phase 90", "-phase_shift 2", "-offset 1", "-waveform {1 6}", "-edges {1 3 5}", "-edge_shift {1 1 1}"}) {
+        CAPTURE(option);
+        auto path =
+            writeTempSdc("create_generated_clock -name G -source [get_ports clk] " + option + " [get_pins u/clk_o]\n");
+        auto sdc = SdcParser::parse(path);
+        fs::remove(path);
+        REQUIRE(sdc.generated_clocks.size() == 1);
+        CHECK(sdc.generated_clocks.front().divide_by == 0);
+        CHECK_FALSE(sdc.warnings.empty());
+    }
+}
+
 TEST_CASE("SDC: set_false_path parsing", "[cdc][sdc]") {
     auto tmp = std::filesystem::temp_directory_path() / "test_false_path.sdc";
     {
@@ -189,6 +203,7 @@ TEST_CASE("SDC: multicycle parser keeps setup/hold clock-pair declarations", "[c
     CHECK(constraints.multicycle_paths[0].cycles == 2);
     CHECK_FALSE(constraints.multicycle_paths[0].hold);
     CHECK_FALSE(constraints.multicycle_paths[0].start);
+    CHECK_FALSE(constraints.multicycle_paths[0].end);
     CHECK(constraints.multicycle_paths[0].from == "clkA");
     CHECK(constraints.multicycle_paths[0].to == "clkB");
     CHECK(constraints.multicycle_paths[1].cycles == 1);
@@ -197,8 +212,33 @@ TEST_CASE("SDC: multicycle parser keeps setup/hold clock-pair declarations", "[c
     CHECK(constraints.multicycle_paths[2].cycles == 3);
     CHECK_FALSE(constraints.multicycle_paths[2].hold);
     CHECK(constraints.multicycle_paths[2].start);
+    CHECK_FALSE(constraints.multicycle_paths[2].end);
     CHECK(constraints.skipped_multicycle_paths == 0);
     CHECK(constraints.warnings.empty());
+}
+
+TEST_CASE("SDC: multicycle reference and zero hold are independent of option order", "[cdc][sdc][multicycle]") {
+    const auto path = writeTempSdc("set_multicycle_path 0 -hold -end -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path -start -hold 0 -from [get_clocks b] -to [get_clocks a]\n"
+                                   "set_multicycle_path -setup 1 -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path 0 -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path -hold -1 -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path 2 -end -start -from [get_clocks a] -to [get_clocks b]\n"
+                                   "set_multicycle_path 2 -end -end -from [get_clocks a] -to [get_clocks b]\n");
+    const auto sdc = SdcParser::parse(path);
+    fs::remove(path);
+    REQUIRE(sdc.multicycle_paths.size() == 3);
+    CHECK(sdc.skipped_multicycle_paths == 4);
+    CHECK(sdc.multicycle_paths[0].hold);
+    CHECK(sdc.multicycle_paths[0].cycles == 0);
+    CHECK_FALSE(sdc.multicycle_paths[0].start);
+    CHECK(sdc.multicycle_paths[0].end);
+    CHECK(sdc.multicycle_paths[1].hold);
+    CHECK(sdc.multicycle_paths[1].cycles == 0);
+    CHECK(sdc.multicycle_paths[1].start);
+    CHECK_FALSE(sdc.multicycle_paths[1].end);
+    CHECK_FALSE(sdc.multicycle_paths[2].start);
+    CHECK_FALSE(sdc.multicycle_paths[2].end);
 }
 
 TEST_CASE("SDC: multicycle parser rejects non-clock or malformed declarations", "[cdc][sdc][multicycle]") {
@@ -285,6 +325,138 @@ TEST_CASE("SDC: set_false_path bidirectional", "[cdc][sdc]") {
     CHECK(constraints.false_paths[0].to == "clkB");
     CHECK(constraints.false_paths[1].from == "clkB");
     CHECK(constraints.false_paths[1].to == "clkA");
+}
+
+TEST_CASE("CDC SdcParser: SGDC reset levels refer to scoped signals", "[cdc][sdc][sgdc]") {
+    auto path = writeTempSdc("current_design top\n"
+                             "clock -name top.clk_a -domain A -period 10 -edge {0 5}\n"
+                             "reset -name top.por_n -value 0\n"
+                             "reset -value 1 -name \"u_b/clear\" -async\n"
+                             "reset -sync -name u_c/srst_n -value 0\n");
+    const auto sdc = SdcParser::parseSgdc(path, "top");
+    fs::remove(path);
+    REQUIRE(sdc.error.empty());
+    CHECK(sdc.warnings.empty());
+    REQUIRE(sdc.resets.size() == 3);
+    CHECK(sdc.resets[0].path == "top.por_n");
+    CHECK_FALSE(sdc.resets[0].high);
+    CHECK_FALSE(sdc.resets[0].synchronous);
+    CHECK(sdc.resets[0].line == 3);
+    CHECK(sdc.resets[1].path == "top.u_b.clear");
+    CHECK(sdc.resets[1].high);
+    CHECK_FALSE(sdc.resets[1].synchronous);
+    CHECK(sdc.resets[2].path == "top.u_c.srst_n");
+    CHECK_FALSE(sdc.resets[2].high);
+    CHECK(sdc.resets[2].synchronous);
+}
+
+TEST_CASE("CDC SdcParser: SGDC reset rejects conflicting sync/async flags", "[cdc][sdc][sgdc]") {
+    for (const std::string& bad : {
+             "reset -name por_n -value 0 -sync -async\n",
+             "reset -name por_n -value 0 -sync -sync\n",
+             "reset -name por_n -value 0 -unknown\n",
+         }) {
+        auto path = writeTempSdc("clock -name clk_a\n" + bad);
+        const auto sdc = SdcParser::parseSgdc(path, "top");
+        fs::remove(path);
+        INFO("SGDC reset: " << bad);
+        CHECK_FALSE(sdc.error.empty());
+    }
+}
+
+TEST_CASE("CDC SdcParser: SGDC set_case_analysis parses and validates targets", "[cdc][sdc][sgdc]") {
+    auto path = writeTempSdc("current_design top\n"
+                             "clock -name top.clk_a -domain A -period 10\n"
+                             "set_case_analysis -name top.u_cg.en_o -value 1\n"
+                             "set_case_analysis -value 0 -name \"u_sub/mode[0]\"\n");
+    const auto sdc = SdcParser::parseSgdc(path, "top");
+    fs::remove(path);
+    REQUIRE(sdc.error.empty());
+    CHECK(sdc.warnings.empty());
+    REQUIRE(sdc.sgdc_case_analysis.size() == 2);
+    CHECK(sdc.sgdc_case_analysis[0].path == "top.u_cg.en_o");
+    CHECK(sdc.sgdc_case_analysis[0].high);
+    CHECK(sdc.sgdc_case_analysis[0].line == 3);
+    CHECK(sdc.sgdc_case_analysis[1].path == "top.u_sub.mode[0]");
+    CHECK_FALSE(sdc.sgdc_case_analysis[1].high);
+
+    for (const std::string& bad : {
+             "set_case_analysis -name u_cg.en_o\n",
+             "set_case_analysis -name u_cg.en_o -value 2\n",
+             "set_case_analysis -name u_cg.* -value 1\n",
+             "set_case_analysis -name top.u_cg.en_o -value 1\nset_case_analysis -name u_cg/en_o -value 0\n",
+         }) {
+        auto badPath = writeTempSdc("clock -name clk_a\n" + bad);
+        const auto badSdc = SdcParser::parseSgdc(badPath, "top");
+        fs::remove(badPath);
+        INFO("SGDC set_case_analysis: " << bad);
+        CHECK_FALSE(badSdc.error.empty());
+    }
+}
+
+TEST_CASE("CDC SdcParser: SGDC quasi_static normalizes paths, globs, and brace lists", "[cdc][sdc][sgdc]") {
+    auto path = writeTempSdc("current_design top\n"
+                             "clock -name top.clk_a -domain A -period 10\n"
+                             "quasi_static -name top.u_cfg.mode_q\n"
+                             "quasi_static -name \"u_reg/u_ctrl/*\"\n"
+                             "quasi_static -name {u_a.q \"u_b/gen[0].r\" *.u_bank.*}\n");
+    const auto sdc = SdcParser::parseSgdc(path, "top");
+    fs::remove(path);
+    REQUIRE(sdc.error.empty());
+    CHECK(sdc.warnings.empty());
+    REQUIRE(sdc.quasi_statics.size() == 5);
+    CHECK(sdc.quasi_statics[0].signal == "top.u_cfg.mode_q");
+    CHECK(sdc.quasi_statics[0].line == 3);
+    CHECK(sdc.quasi_statics[1].signal == "top.u_reg.u_ctrl.*");
+    CHECK(sdc.quasi_statics[1].line == 4);
+    CHECK(sdc.quasi_statics[2].signal == "top.u_a.q");
+    CHECK(sdc.quasi_statics[2].line == 5);
+    CHECK(sdc.quasi_statics[3].signal == "top.u_b.gen[0].r");
+    CHECK(sdc.quasi_statics[3].line == 5);
+    CHECK(sdc.quasi_statics[4].signal == "*.u_bank.*");
+    CHECK(sdc.quasi_statics[4].line == 5);
+}
+
+TEST_CASE("CDC SdcParser: SGDC quasi_static rejects invalid or duplicate entries", "[cdc][sdc][sgdc]") {
+    const std::vector<std::string> badCases = {
+        "quasi_static\n",
+        "quasi_static -name\n",
+        "quasi_static -name a -value 0\n",
+        "quasi_static -name {}\n",
+        "quasi_static -name [get_nets a]\n",
+        "quasi_static -name top..a\n",
+        "quasi_static -name .a\n",
+        "quasi_static -name a.\n",
+        "quasi_static -name {a {b}}\n",
+        "quasi_static -name top.u_a.q\nquasi_static -name u_a/q\n",
+    };
+    for (const auto& body : badCases) {
+        auto path = writeTempSdc("clock -name clk_a\n" + body);
+        const auto sdc = SdcParser::parseSgdc(path, "top");
+        fs::remove(path);
+        INFO("SGDC body: " << body);
+        CHECK_FALSE(sdc.error.empty());
+    }
+}
+
+TEST_CASE("CDC SdcParser: SGDC quasi_static and set_case_analysis are accepted in connectivity mode",
+          "[cdc][sdc][sgdc]") {
+    auto path = writeTempSdc("current_design top\n"
+                             "clock -name top.clk_a -domain A -period 10\n"
+                             "reset -name top.rst_n -value 0 -sync\n"
+                             "set_case_analysis -name top.u_cg.en_o -value 1\n"
+                             "quasi_static -name top.u_cfg.*\n"
+                             "require_path -from top.u0.o -to top.r0.i\n");
+    const auto sdc = SdcParser::parseSgdc(path, "top", SdcParser::SgdcMode::Connectivity);
+    fs::remove(path);
+    REQUIRE(sdc.error.empty());
+    REQUIRE(sdc.resets.size() == 1);
+    CHECK(sdc.resets[0].synchronous);
+    REQUIRE(sdc.sgdc_case_analysis.size() == 1);
+    CHECK(sdc.sgdc_case_analysis[0].path == "top.u_cg.en_o");
+    REQUIRE(sdc.quasi_statics.size() == 1);
+    CHECK(sdc.quasi_statics[0].signal == "top.u_cfg.*");
+    REQUIRE(sdc.paths.size() == 1);
 }
 
 TEST_CASE("CDC SdcParser: comments and empty file are tolerated", "[cdc][sdc]") {

@@ -1,0 +1,9 @@
+read_json decoder.json
+read_verilog -sv miter.sv
+prep -top miter -flatten
+check -assert
+sat -verify -prove stable 1
+sat -set sensitive 1
+sat -set access 1 -set valid 1 -set execute 1 -set done 3
+sat -set sensitive 1 -set mul 1
+sat -set sensitive 1 -set divi 1

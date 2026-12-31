@@ -1,0 +1,13 @@
+read_verilog -sv observe.sv
+chparam -set N_SOURCE 180 rv_plic_gateway
+prep -top rv_plic_gateway
+clk2fflogic
+opt_clean
+
+# Every state and input with a rising edge out of reset.
+sat -seq 2 -set rst_ni 1 -set-at 1 clk_i 0 -set-at 2 clk_i 1 -prove-skip 1 -prove sampled 1 -verify
+
+# Negative controls. Pulse all live IDs (-2 keeps ID zero clear), then release.
+sat -seq 5 -set-at 1 clk_i 0 -set-at 2 clk_i 0 -set-at 3 clk_i 1 -set-at 4 clk_i 0 -set-at 5 clk_i 1 \
+    -set rst_ni 1 -set-at 1 rst_ni 0 -set le_i 0 -set claim_i 0 -set complete_i 0 \
+    -set src_i 0 -set-at 2 src_i -2 -set-at 3 src_i -2 -prove-skip 4 -prove retained 1 -verify

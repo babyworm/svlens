@@ -1,0 +1,15 @@
+{
+  "top": "array_directions",
+  "producers": {"p0.q": "a", "p1.q": "b", "p2.q": "c", "p3.q": "d", "pair_tx.q": "e"},
+  "inputs": {
+    "direct.d":      {"output": "direct_o",  "gaps": null, "sources": {"p0.q": [4, 7], "p1.q": [0, 3]}},
+    "same.d":        {"output": "same_o",    "gaps": null, "sources": {"p0.q": [4, 7], "p1.q": [0, 3]}},
+    "copied.d":      {"output": "copy_o",    "gaps": null, "sources": {"p0.q": [4, 7], "p1.q": [0, 3]}},
+    "manual.d":      {"output": "swap_o",    "gaps": null, "sources": {"p0.q": [0, 3], "p1.q": [4, 7]}},
+    "from_output.d": {"output": "output_o",  "gaps": null, "sources": {"pair_tx.q": [0, 7]}},
+    "missing.d":     {"output": "partial_o", "gaps": [4, 7], "element": "missing.d[0]", "sources": {"p1.q": [0, 3]}},
+    "nested.d":      {"output": "grid_o",    "gaps": null, "sources": {
+      "p0.q": [12, 15], "p1.q": [8, 11], "p2.q": [4, 7], "p3.q": [0, 3]
+    }}
+  }
+}

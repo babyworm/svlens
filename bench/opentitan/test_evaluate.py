@@ -22,6 +22,51 @@ from sample_connections import select_sample
 
 
 class EvaluateTests(unittest.TestCase):
+    def test_payload_hold_distinguishes_absent_paths_and_stability(self):
+        proof = {"rule": "Ac_cdc01", "sync_type": "none", "category": "INFO",
+                 "hold_check": {"status": "proven"}}
+        report = {"crossings": [
+            proof, {**proof, "sync_type": "mux_sync"}, {**proof, "declaration": {"id": "d"}},
+            {**proof, "category": "VIOLATION"}, {"hold_check": {"status": "violated"}},
+            {"hold_check": {"status": "unproven"}}, {"category": "INFO"},
+        ]}
+        self.assertEqual(evaluate_cdc(report, {})["payload_hold"],
+                         {"stable": 1, "no_path": 1, "other": 2, "violated": 1, "unproven": 1})
+        self.assertIsNone(evaluate_cdc({}, {})["payload_hold"])
+
+    def test_explicit_proof_kind_precedes_sync_type_and_severity(self):
+        def crossing(kind, sync="mux_sync", status="proven"):
+            return {"category": "VIOLATION", "sync_type": sync,
+                    "hold_check": {"status": status, "proof_kind": kind}}
+
+        report = {"crossings": [
+            crossing("capture_interval", "sync_cell"), crossing("path_exclusion"),
+            crossing("receiver_invariant"), crossing("mode_masked"), crossing("lane_invariant"),
+            crossing("future_kind"), crossing("capture_interval", status="unproven"),
+        ]}
+        self.assertEqual(evaluate_cdc(report, {})["payload_hold"],
+                         {"stable": 1, "no_path": 1, "receiver_invariant": 1, "mode_masked": 1,
+                          "lane_invariant": 1, "other": 1, "violated": 0, "unproven": 1})
+
+    def test_payload_hold_counts_conditional_witnesses_separately(self):
+        def target(name, report):
+            return {"name": name, "metrics": {}, "cdc": evaluate_cdc(report, {}), "conn": evaluate_conn({})}
+
+        old = target("old", {"crossings": [{"hold_check": {"status": "unproven"}}]})
+        missing = target("missing", {})
+        self.assertNotIn("| Conditional |", benchmark_evaluate.generate_report([old, missing]))
+        new = target("new", {"crossings": [
+            {"hold_check": {"status": status}, "sync_type": "mux_sync"}
+            for status in ("conditional", "conditional", "violated", "unknown")
+        ]})
+        self.assertEqual(new["cdc"]["payload_hold"],
+                         {"stable": 0, "no_path": 0, "violated": 1, "conditional": 2, "unproven": 0, "other": 1})
+        report = benchmark_evaluate.generate_report([new, old, missing])
+        self.assertIn("| Violated | Conditional | Unproven | Other |", report)
+        self.assertIn("| new | 0 | 0 | 1 | 2 | 0 | 1 |", report)
+        self.assertIn("| old | 0 | 0 | 0 | 0 | 1 | 0 |", report)
+        self.assertIn("| missing | N/A | N/A | N/A | N/A | N/A | N/A |", report)
+
     def test_connection_sample_audit_rejects_stale_or_contradicted_labels(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -524,6 +569,17 @@ class EvaluateTests(unittest.TestCase):
         wrong_kind = {**row, "kind": "approximate"}
         self.assertEqual(evaluate_conn({"summary": {"connections_analyzed": 1},
                                         "connections": [wrong_kind]}, golden)["reference_paths_found"], 0)
+
+    def test_conn_reference_requires_both_data_and_control(self):
+        control = {"source": "u.packet", "dest": "r.addr", "kind": "approximate"}
+        data = dict(control, source_bits={"low": 1, "high": 4}, dest_bits={"low": 0, "high": 3})
+        golden = {"known_connections": [dict(data, exclusive=True, require_unranged_approximate=True)]}
+        for rows, want in (([control, data], 1), ([data], 0), ([control], 0),
+                           ([control, data, control], 0), ([data, data, control], 0),
+                           ([dict(control, kind="direct"), data], 0),
+                           ([control, dict(data, source_bits={"low": 0, "high": 3})], 0)):
+            report = {"summary": {"connections_analyzed": len(rows)}, "connections": rows}
+            self.assertEqual(evaluate_conn(report, golden)["reference_paths_found"], want)
 
     def test_conn_summary_must_match_emitted_connection_rows(self):
         with self.assertRaisesRegex(ValueError, "connection count mismatch"):

@@ -1,0 +1,5 @@
+source,dest,idle_since_reset,free_start
+top_earlgrey.u_spi_device.u_memory_2p.u_mem.mem[b_addr_i],top_earlgrey.u_spi_device.u_memory_2p.u_mem.a_rdata_o,b_write_disabled,same_address
+top_earlgrey.u_spi_device.u_memory_2p.u_mem.mem[a_addr_i],top_earlgrey.u_spi_device.u_memory_2p.u_mem.b_rdata_o,b_read_disabled,same_address
+top_earlgrey.u_usbdev.u_memory_2p.u_mem.mem[b_addr_i],top_earlgrey.u_usbdev.u_memory_2p.u_mem.a_rdata_o,b_write_disabled,same_address
+top_earlgrey.u_usbdev.u_memory_2p.u_mem.mem[a_addr_i],top_earlgrey.u_usbdev.u_memory_2p.u_mem.b_rdata_o,b_read_disabled,same_address

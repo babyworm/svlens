@@ -1,0 +1,14 @@
+read_json bank.json
+read_verilog -sv dm.sv
+prep -top request_history -flatten
+opt -full
+check -assert
+# Two edges clear both stages independently of the binary read pointer.
+sat -seq 3 -set-def-inputs -set-init-def -set write_gray 0 -prove-skip 2 -prove read_state[8:3] 0 -verify
+# Seven further ready edges suffice after synchronizing the reset write pointer.
+sat -seq 10 -set-def-inputs -set-init-def -set write_gray 0 -set ready 1 -unset-at 1 ready -unset-at 2 ready -prove-skip 9 -prove valid 0 -prove read_state 0 -verify
+# Stalling forever with a nonzero read pointer can hold valid high indefinitely.
+sat -seq 1 -set-def-inputs -set read_state 1 -set write_gray 0 -set ready 0 -prove valid 1 -prove next_read 1 -verify
+# The same stale first stage can create a long drain or an isolated pulse.
+sat -seq 10 -set-def-inputs -set-at 1 read_state 8 -set write_gray 0 -set ready 1 -prove valid 0 -prove-skip 8 -falsify -show ready,read_state,valid -dump_vcd drain.vcd
+sat -seq 3 -set-def-inputs -set-at 1 read_state 8 -set write_gray 0 -set ready 0 -prove valid 0 -falsify -show ready,read_state,valid -dump_vcd stall.vcd

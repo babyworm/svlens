@@ -1,0 +1,9 @@
+# Optional operating-mode experiment. See top-earlgrey-reset-modes.md.
+current_design top_earlgrey
+clock -name clk_main_i -domain MAIN
+set_case_analysis -name u_clkmgr_aon.u_main_cg.en_o -value 1
+reset -name rstmgr_aon_resets.rst_sys_n[1] -value 0 -async
+set_case_analysis -name pwrmgr_aon_low_power -value 0
+# The lifecycle reset at these boundaries stays inactive across the interval.
+set_case_analysis -name u_flash_ctrl.rst_ni -value 1
+set_case_analysis -name u_flash_eflash.rst_ni -value 1

@@ -1,0 +1,7 @@
+read_json bank.json
+read_verilog -sv dm.sv
+prep -top step_check -flatten
+opt -full
+check -assert
+sat -set-def-inputs -set control 0 -set valid 0 -prove next_control 0 -prove sampled 0 -verify
+sat -set-def-inputs -set control 0 -set accepted_write 0 -prove next_control 0 -prove sampled 0 -verify

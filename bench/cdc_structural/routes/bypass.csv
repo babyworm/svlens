@@ -1,0 +1,9 @@
+launch,first,second,role
+sel_q,direct_q,safe_mux,copy
+index_q,direct_index_q,safe_index,copy
+data_q,direct_q,safe_mux,absent
+data_q,direct_index_q,safe_index,absent
+sel_q,selected_q,live_mux,control
+index_q,indexed_q,live_index,control
+data_q,selected_q,live_mux,logic
+data_q,indexed_q,live_index,logic

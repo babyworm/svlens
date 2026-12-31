@@ -3,6 +3,7 @@
 #include "CompilationSession.h"
 #include "ConnectionFilters.h"
 #include "CommonCli.h"
+#include "Gui.h"
 #include "ConnRunnerUtils.h"
 #include "JsonReport.h"
 #include "SourceTextScanner.h"
@@ -30,6 +31,9 @@ void connect::printConnUsage() {
         "Common:\n"
         "  -o, --output <dir>             Output directory (default: ./connect_reports/)\n"
         "  --format <fmt>                 json|md|csv|table|dot|html|all (default: all)\n"
+        "  --gui                          Also open findings in the desktop browser\n"
+        "  --network-json                 Write connect_network.json alongside the selected report\n"
+        "  --rtl-context                  Write HTML with RTL excerpts. Review before sharing.\n"
         "  -q, --quiet                    Write the reports but print only a one-line summary\n"
         "  -h, --help                     Show this help\n"
         "  --version                      Show version\n"
@@ -37,17 +41,24 @@ void connect::printConnUsage() {
         commoncli::passThroughNote() +
         "\n\n"
         "Default checks (use --no-* to disable):\n"
+        "  --no-check-drivers      Disable overlapping wire driver checking\n"
         "  --no-check-width        Disable width mismatch checking\n"
         "  --no-check-type         Disable type mismatch checking\n"
         "  --no-check-dangling     Disable dangling output checking\n"
         "  --no-check-undriven     Disable undriven input checking\n\n"
         "Optional checks (off by default):\n"
+        "  --warn-partial-inputs   Warn on partial input gaps proven local to the binding\n"
+        "  --strict-width          Report every width mismatch as ERROR, including sign and zero extension\n"
+        "  --check-undriven-nets   Report undriven local wire bits read by continuous assignments\n"
+        "  --check-unread-inputs   Warn on integral input ports with no references in the hierarchy\n"
+        "  --check-unread          Warn on child outputs connected to unread local signals\n"
         "  --check-protocol        Protocol completeness of flat AXI4 / AXI4-Lite / AXI-Stream / AHB / APB ports\n"
         "  --check-synth           Latch-inference checking: a register-file latch (clocked partial write,\n"
         "                          combinational read) is an ERROR; an incomplete always_comb assignment is a WARN\n"
         "  --check-convention      Naming convention checking (built-in i_/o_/u_ prefix rules)\n"
         "  --convention <file>     Convention rules YAML (implies --check-convention; keys below)\n"
         "  --user-rules <file>     Register YAML name checkers\n"
+        "  --sgdc <file>           Literal require_path and illegal_path constraints (conflicts with --expect)\n"
         "  --expect <file>         Expected/forbidden connectivity spec (YAML: expected:/forbidden: from/to)\n"
         "  --check-clock-reset     Print clock/reset topology (stdout only; not in reports or the exit code)\n"
         "  --depth <n>             Instance levels below --top: 0 = direct children only (default: -1, unlimited)\n\n"
@@ -62,8 +73,8 @@ void connect::printConnUsage() {
         "    - pattern: \"soc_top.u_dbg.*\"   glob over the issue's 'port' locator (port path, or file:line)\n"
         "      type: DANGLING_OUTPUT        '*', a rule_id (convention rule or --user-rules checker), or one of\n"
         "                                   WIDTH_MISMATCH, TYPE_MISMATCH, DANGLING_OUTPUT, UNDRIVEN_INPUT,\n"
-        "                                   PROTOCOL_INCOMPLETE, CONVENTION, EXPECT_MISSING,\n"
-        "                                   EXPECT_FORBIDDEN, SYNTH_RISK\n"
+        "                                   MULTIPLE_DRIVERS, PROTOCOL_INCOMPLETE, CONVENTION, EXPECT_MISSING,\n"
+        "                                   EXPECT_FORBIDDEN, SYNTH_RISK, UNREAD_OUTPUT, UNDRIVEN_NET, UNREAD_INPUT\n"
         "      reason: \"debug-only port\"    optional: id, owner, date (all copied into waived_issues)\n"
         "  Use 'source: <exact locator>' instead of 'pattern' for an exact match.\n"
         "  Inline: '// svlens: waive <TYPE> path=<port path> reason: <text>' on (or on the line above)\n"
@@ -115,7 +126,7 @@ void connect::printConnUsage() {
         "  1-254   Number of counted findings, capped at 254: active issues at or above --fail-on,\n"
         "          plus diff changes with --fail-on-diff (waived issues never count)\n"
         "  255     Error: bad option or option value, missing/unreadable/malformed input file\n"
-        "          (--waiver, --expect, --convention, --user-rules, --diff baseline),\n"
+        "          (--waiver, --expect, --sgdc, --convention, --user-rules, --diff baseline),\n"
         "          compile/elaboration failure, or a report that could not be written\n\n"
         "Limitations:\n"
         "  Whole-interface / modport ports and procedural glue logic are only partially modeled.\n"
@@ -235,6 +246,8 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             opts.checkConvention = true;
         } else if (arg == "--user-rules") {
             single(i, opts.userRulesFile);
+        } else if (arg == "--sgdc") {
+            single(i, opts.sgdcFile);
         } else if (arg == "--expect") {
             single(i, opts.expectFile);
         } else if (arg == "--diff") {
@@ -247,16 +260,34 @@ connect::ConnCliOptions connect::parseConnArgs(int argc, const char* const* argv
             flag(opts.showHelp, true);
         } else if (arg == "--version") {
             flag(opts.showVersion, true);
+        } else if (arg == "--gui") {
+            flag(opts.gui, true);
+        } else if (arg == "--network-json") {
+            flag(opts.networkJson, true);
+        } else if (arg == "--rtl-context") {
+            flag(opts.rtlContext, true);
         } else if (arg == "-q" || arg == "--quiet") {
             flag(opts.quiet, true);
+        } else if (arg == "--no-check-drivers") {
+            flag(opts.checkDrivers, false);
         } else if (arg == "--no-check-width") {
             flag(opts.checkWidth, false);
+        } else if (arg == "--warn-partial-inputs") {
+            flag(opts.warnPartialInputs, true);
+        } else if (arg == "--strict-width") {
+            flag(opts.strictWidth, true);
         } else if (arg == "--no-check-type") {
             flag(opts.checkType, false);
         } else if (arg == "--no-check-dangling") {
             flag(opts.checkDangling, false);
         } else if (arg == "--no-check-undriven") {
             flag(opts.checkUndriven, false);
+        } else if (arg == "--check-undriven-nets") {
+            flag(opts.checkUndrivenNets, true);
+        } else if (arg == "--check-unread-inputs") {
+            flag(opts.checkUnreadInputs, true);
+        } else if (arg == "--check-unread") {
+            flag(opts.checkUnread, true);
         } else if (arg == "--check-protocol") {
             flag(opts.checkProtocol, true);
         } else if (arg == "--check-synth") {
@@ -308,6 +339,19 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
         return false;
     }
 
+    if (!opts.sgdcFile.empty() && !opts.expectFile.empty()) {
+        printConnError("--sgdc conflicts with --expect");
+        return false;
+    }
+    if (opts.warnPartialInputs && !opts.checkUndriven) {
+        printConnError("--warn-partial-inputs conflicts with --no-check-undriven");
+        return false;
+    }
+    if (opts.strictWidth && !opts.checkWidth) {
+        printConnError("--strict-width conflicts with --no-check-width");
+        return false;
+    }
+
     if (opts.failOnDiff && opts.diffFile.empty()) {
         printConnError("--fail-on-diff requires --diff <baseline connect_report.json>");
         return false;
@@ -315,7 +359,7 @@ bool connect::validateConnOptions(const ConnCliOptions& opts) {
 
     // Catch an -o that names an existing file before spending time on the
     // analysis; later write failures are still reported per report.
-    if (opts.format != "table") {
+    if (opts.writesFiles()) {
         if (const auto conflict = commoncli::outputDirectoryConflict(opts.outputDir); !conflict.empty()) {
             printConnError(conflict);
             return false;
@@ -328,11 +372,10 @@ bool connect::checkConnInputFiles(const ConnCliOptions& opts) {
     // In the order they are loaded, before any is read: a missing or
     // unreadable one (a directory, no permission) is worded as in every
     // mode, with the OS reason.
-    const std::pair<const char*, const std::string*> inputFiles[] = {{"--user-rules", &opts.userRulesFile},
-                                                                     {"--waiver", &opts.waiverFile},
-                                                                     {"--expect", &opts.expectFile},
-                                                                     {"--convention", &opts.conventionFile},
-                                                                     {"--diff", &opts.diffFile}};
+    const std::pair<const char*, const std::string*> inputFiles[] = {
+        {"--user-rules", &opts.userRulesFile},  {"--waiver", &opts.waiverFile},
+        {"--expect", &opts.expectFile},         {"--sgdc", &opts.sgdcFile},
+        {"--convention", &opts.conventionFile}, {"--diff", &opts.diffFile}};
     for (const auto& [option, path] : inputFiles) {
         if (path->empty())
             continue;
@@ -401,7 +444,7 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
 
     // -o before anything is printed: a run that cannot write its reports exits
     // 255 without first showing the table and "No issues found." as if it passed.
-    if (opts.format != "table") {
+    if (opts.writesFiles()) {
         if (const auto error = commoncli::createOutputDirectory(opts.outputDir); !error.empty()) {
             printConnError(error);
             return commoncli::kToolErrorExit;
@@ -418,7 +461,7 @@ int runConnAnalysis(slang::ast::Compilation& compilation, const connect::ConnCli
         if (opts.checkClockReset)
             printConnClockResetTopology(reportData);
         runConnSignalTrace(opts, reportData);
-        if (opts.format != "table")
+        if (opts.writesFiles())
             fmt::print("\nReports written to: {}\n", opts.outputDir);
     }
 
@@ -468,5 +511,8 @@ int runConnMain(int argc, char* argv[]) {
         return commoncli::kToolErrorExit;
     }
 
-    return runConnAnalysis(session.compilation(), opts, inputs);
+    const int status = runConnAnalysis(session.compilation(), opts, inputs);
+    if (opts.gui && status != commoncli::kToolErrorExit)
+        svlens::openGuiReport(opts.outputDir, "connect_report.html");
+    return status;
 }

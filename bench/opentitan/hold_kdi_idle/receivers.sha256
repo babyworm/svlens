@@ -1,0 +1,6 @@
+83b4258c4ac520a8fe964e1ee1a02f5f97ce1a9e577e7d164fa0533e39ad52d0  .ot-src/hw/ip/prim_generic/rtl/prim_generic_clock_gating.sv
+9228e19c0b934cc73328e020b6903a3e54d57dd3dcde6c5df0dc56c5a6917791  .ot-src/hw/top_earlgrey/ip/flash_ctrl/rtl/autogen/flash_ctrl.sv
+55bfeb5042fa65e7470337e20eeaa721151536706d4048b840d3e62e56b4613c  .ot-src/hw/ip/flash_ctrl/rtl/flash_ctrl_lcmgr.sv
+c81f2a5b171af9d60ab9edde0c0ef48aa8cc9bcaef04782f680c757841d58250  .ot-src/hw/ip/sram_ctrl/rtl/sram_ctrl.sv
+595732e34fe738c2be7df61f51bbb67e91ff2a3ae77e87057b82750689ab4975  .ot-src/hw/top_earlgrey/ip/clkmgr/rtl/autogen/clkmgr.sv
+a4e65d32d7118bcd16bbfa15c82030c732189d9c8ecb68a2f28a5920e714accb  filelists/generated/top_earlgrey/prim_clock_gating.sv

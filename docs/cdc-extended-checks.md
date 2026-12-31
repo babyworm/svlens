@@ -18,18 +18,27 @@ also match a new finding. Check `waiver.original_category` and `rule` when
 comparing runs. The [JSON inventory](schema/cdc_report.md#structural)
 counts paths before waivers and gated-data filtering.
 
+## Output names on receiver paths
+
+For `Port_input` and external `Reset_release` findings, a unique transparent
+output alias may follow the receiver names in JSON `path`. When present,
+`receiver_count` gives the number of leading receivers. The suffix helps
+match reports that name an output instead of its internal FF. The original
+FF remains the waiver target. A fixed one-bit selection can carry an alias.
+Dynamic selections and overlapping writers give no such evidence.
+
 ## Interpreting the findings
 
 | svlens rule | What to check |
 |---|---|
-| `Rdc_crossing` | A source FF can change asynchronously while a same-clock receiver has a different effective reset or no active asynchronous reset. Review reset ordering and isolation. `path` lists the source reset, both FFs and the destination reset when present. |
+| `Rdc_crossing` | A source FF can change asynchronously while a same-clock receiver has a different effective reset or no active asynchronous reset. Review reset ordering and isolation. Repeated memory columns give the first destination range, bit stride and word count. An aligned range pairs equal offsets in each word. `path` lists the source reset, both FFs and the destination reset when present. |
 | `Reset_release` | Review the destination clock, assertion polarity, release value and consecutive copies. A short chain or use of an intermediate tap needs review. Unknown external release and recognized complete chains are informational. Existing foreign-driver findings keep `Ac_cdc06` (a VIOLATION; recognized async-assert / sync-deassert chain stages are exempt). |
-| `Reset_duplicate` | Independent chains release the same reset into one clock domain. Sharing the final stage does not create an independent chain. |
+| `Reset_duplicate` | Independent chains release the same reset into one clock domain. Each independent vector pair has its own finding and waiver target. A full input bus can qualify on a single receiving clock. Review fixed lane permutations and first-stage fanout. A shared final stage is a single chain. |
 | `Reset_logic` | A reset cone combines inputs or uses a runtime selector. Look for diverging paths that meet again. The representative pin and fanout count identify the affected group. |
 | `Reset_data`, `Reset_style`, `Reset_polarity` | A reset also feeds data or control, selects a synchronous constant load, or has conflicting effective polarities. A normal outer asynchronous guard and release-stage copies are excluded. |
 | `Reset_constant`, `Clock_constant`, `Clock_data_constant` | Check whether a tied-off reset, clock or single unconditional D input is intentional in this elaboration. The D-input hint is informational. A value that calls a user function is not evaluated, so it gives none of these. |
 | `Clock_enable` | A gate control comes from another clock with insufficient synchronization, or its origin is unresolved. `--ignore-gated` only hides low-severity gated data crossings. |
-| `Ac_cdc05` | Review combinational clocks, latch phase, shared mux inputs and upstream clock logic. A separate use of this ID covers early synchronizer fanout (a VIOLATION in both modes). Both can occur on the same FF. |
+| `Ac_cdc05` | Review combinational clocks, latch phase, shared mux inputs and upstream clock logic. A separate use of this ID covers early synchronizer fanout (a VIOLATION in both modes, or a CAUTION where svlens cannot tell). Both can occur on the same FF. |
 | `Clock_edges`, `Clock_driver`, `Clock_divider` | Review both-edge use, selected bus bits, FF-driven clocks and cascaded dividers. |
 | `Port_input`, `Port_output` | One top-level bit range reaches first captures in multiple domains, or combines last drivers from multiple domains. `path` lists the participating FFs. One representative FF appears in the endpoint pair. In default mode `Port_output` is reported only when a participating driver is itself a crossing source (its raw value fans out past the synchronizer); other multi-domain outputs, `Port_input` and the structural port inventory are extended-only. |
 | `Ac_cdc01`, `Ac_cdc02` | Look for a capture selector, a repeated path from the same source, and the operation before capture. An unsynchronized violation retains its severity. |
@@ -37,9 +46,83 @@ counts paths before waivers and gated-data filtering.
 | `Ac_cdc04` | Multiple bits of one register reach the receiving domain through a bus or split chains. A Gray-like name alone no longer bypasses the check. Review the structural encoding evidence and transfer protocol. |
 | `Setup_clock`, `Setup_port`, `Setup_constraint` | Check SDC targets, ambiguous or cyclic generated masters, period and relationship conflicts, unused YAML outputs, skipped groups, and ineffective or repeated delay constraints. |
 | `Setup_false_path`, `Setup_cell`, `Setup_blackbox` | Check exception direction, uninstantiated or conflicting cell declarations and unresolved module boundaries. A timing exception cannot establish safe transfer. |
-| `Setup_trace` | `path` lists FF inputs and outputs with incomplete bit evidence due to a loop or traversal limit. Review these endpoints separately. |
+| `Setup_trace` | `path` groups FF inputs and outputs with the same incomplete bit evidence. `trace_issues` identifies possible feedback, a bit-route limit, a walk expansion limit or a bounded memory write expansion. The HTML inspector can open an example stopping point with `--rtl-context`. |
+
+## SGDC review
+
+Combining [SGDC](cli-help.md#sgdc-clock-declarations) with
+`--extended-checks` enables the following checks. Inspect the new
+violations before using this combination in a gate. The
+[RTL comparison](benchmarks/spyglass-structural-2026-12-22.md)
+lists the matched sites and the remaining differences.
+
+* `Reset_release` reports a violation per unprotected receiving clock
+  when a declared reset reaches independent domains directly. The
+  `path` lists the receivers and an inverted branch can name the local
+  net. A complete release chain does not count as another raw domain.
+  A single raw domain still needs an external recovery/removal contract.
+  `Reset_duplicate` also flags parallel first stages sharing the reset.
+  For a packed first stage, only lanes reaching the next capture count.
+  Padding and unused bits do not establish parallel chains.
+  This review includes scalar input chains and clock-local parallel
+  copies with the same reset. A fixed XOR inversion can preserve the
+  release risk even when the data no longer forms a simple copy.
+  Blocking or delayed writes cannot establish a release chain.
+* `Port_unsync` identifies each unprotected receiver of an input range
+  shared across independent clocks. `Port_sync` records a scalar, a
+  selected bit or a whole packed vector reaching an isolated first
+  stage and consecutive unconditional copies. Simple wire aliases and
+  direct child inputs can preserve the proof. A second driver, an opaque
+  terminal or an early tap prevents it. A later stage can reorder bits
+  by concatenating constant slices of the previous register when each
+  input bit occurs exactly once. Gaps, overlaps, dynamic indices and
+  operators do not qualify. For constant slices with a gap or overlap,
+  `lane_evidence` can show how often each input lane was copied. It can
+  also distinguish a bit captured by a scalar second stage or a slice
+  exposed before that stage. On FF crossings, masked operations and
+  qualifiers that read payload slices can leave several separate
+  [ranges with different protection](schema/cdc_report.md). This evidence
+  leaves the whole-bus violation in place.
+  The shared-input summary stays at CAUTION for a bus because
+  per-bit synchronization cannot prove coherent arrival. A mixed-domain
+  `Port_output` is a violation.
+* `Port_logic_chain` identifies two register stages after a scalar
+  bitwise AND, OR or XOR involving an input. This INFO record gives
+  no synchronization credit. Check the first stage for glitches.
+  A direct expression or wire combining two distinct primary inputs with bitwise
+  AND, OR or XOR before a chain can also trigger `Ac_cdc02`. Its `path`
+  lists both inputs. If SGDC supplies both input clocks, svlens skips
+  this hazard only when both launches and the first capture match
+  pairwise, including clock-group exceptions. The chain remains visible
+  as `Port_logic_chain`. The glitch hazard and an unproven shared input
+  can refer to the same receiver.
+* Multiple launch paths feeding combinational logic before the same
+  synchronizer raise `Ac_cdc02` to a violation. A packed reduction can
+  join two lanes of one synchronized bus. `Ac_cdc03` names the first-stage
+  bits and the output bit where they meet.
+* `Bus_coherency` asks for skew and transition checks even when the Gray
+  encoding is structurally proven. For a shared primary input, a full
+  per-bit chain gets a separate CAUTION when an independent domain uses
+  the same whole bus through logic before its next capture. This names
+  each isolated receiver alongside the shared `Port_input` review and
+  the other branch's `Port_unsync` violation.
+  An OR or XOR with a literal zero
+  prefix can leave upper lanes unchanged. The rationale can identify
+  these packed offsets while the unprotected transfer remains a violation.
+  This partial evidence does not promote a complete bus to synchronized.
+* When an entire register crosses but its only second capture reads a
+  fixed slice, a separate `Ac_cdc01` VIOLATION identifies the packed
+  offsets without a second capture. The chain record describes the
+  copied slice. Check whether synthesis removes the unused lanes before
+  interpreting the structural finding as a functional hazard.
 
 ## Evidence and limits
+
+The general data-flow analysis preserves field positions through a
+conditional between a packed struct and a same-width flat vector when
+both operands are direct names. A partial read keeps every selector bit
+and the corresponding data lanes. Computed operands, resizing and
+other layouts can still contribute conservative dependencies.
 
 * Both modes check whether the next synchronizer stage samples the
   captured bits. A disjoint lane cannot establish a second stage. An
@@ -49,16 +132,19 @@ counts paths before waivers and gated-data filtering.
   of one-bit packed struct fields in a whole-register concatenation can
   form a shift chain. Extended checks also look for duplicate first
   captures in separate lanes of a packed register.
-* An enable that qualifies a bundled data transfer must have reached the
+* A payload that also feeds its own synchronized enable needs disjoint
+  source bits on the two paths. Missing bit evidence keeps the data alert.
+  An enable that qualifies a bundled data transfer must have reached the
   required synchronization depth. A first sample of a top-level input
   cannot serve as a settled qualifier, including when combined with a local
-  register through a wire or a child module. The data stability requirement
-  still needs a separate protocol check.
+  register through a wire or a child module. Whether the source holds the
+  data is a [separate check](schema/cdc_report.md#payload-hold) that also runs
+  without extended checks.
 * Gray encoding requires a matching counter, capture domain, update guard,
-  reset root and asserted level. Both modes reject a known binary counter
+  reset root and asserted level, or a [proof](schema/cdc_report.md) that one bit
+  changes at a time. Both modes reject a known binary counter
   or a mismatched encoder even when the register name contains `gray` or
-  `gry`. Use extended checks to require structural evidence for other
-  Gray-like names.
+  `gry`.
 * If bit tracing cannot map a combinational dependency to a receiving
   lane, a downstream copy alone cannot establish a synchronizer.
   Review the affected crossing and any `Setup_trace` entries.
@@ -82,6 +168,15 @@ counts paths before waivers and gated-data filtering.
   bit tracking. A dynamic read may select several rows while the receiving
   bit remains known. FIFO pointer synchronization alone cannot establish
   that the data is stable at capture.
+* For a variable `+:` or `-:` read, fixed unsigned address bits can
+  restrict the possible windows, including overlapping ones. The walk
+  tracks up to 256 candidates across nested dimensions. An unknown
+  range or a partially out-of-bounds window keeps a conservative
+  dependency. A repeated address bit can drive multiple mux levels.
+  The [indexed read cases](../bench/cdc_structural/routes/index_reads/README.md)
+  compare settled values and mapped Q/D pins separately. Synthesis can
+  introduce extra mux inputs when converting a declared index to a
+  packed offset. Check the target netlist for these paths.
 * Signed child outputs replicate the sign bit on extension. Unsigned
   extension contributes no FF dependency in the padded bits. Simple
   constant bit masks up to 4,096 bits can exclude inactive inputs.
@@ -102,10 +197,12 @@ counts paths before waivers and gated-data filtering.
   mapping is unknown. This leaves the cell classification unchanged.
   A data/control join calls for review of data stability and pulse spacing.
 * Supplemental hierarchy walks cache partial results on cycles. They limit
-  expansions to 100,000 per walk and incoming bit dependencies to 4,096
-  per merge. Large replications and dynamic array selections can fall back
-  to whole-value dependencies. Unresolved synchronizer bit mappings are
-  recorded in the crossing rationale. A missing witness cannot establish safety.
+  expansions to 100,000 per walk, one for each output, and incoming bit
+  dependencies to 4,096 per merge. The search for a first stage that an
+  output shows has no such limit. Large replications and dynamic array
+  selections can fall back to whole-value dependencies. Unresolved
+  synchronizer bit mappings are recorded in the crossing rationale. A
+  missing witness cannot establish safety.
 * A clock declaration on a gate input pin takes precedence over upstream
   aliases. Gate-enable checks compare the receiving clocks pairwise.
   Logic between stages interrupts the copy chain. For a serial shift

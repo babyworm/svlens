@@ -1,0 +1,11 @@
+id,expression,lsb_first,stages
+whole,second_q,0123,3
+parts,"{second_q[3:1],second_q[0]}",0123,3
+split,"{second_q[3:2],second_q[1:0]}",0123,3
+replicate_low,{4{second_q[0]}},0000,2
+replicate_high,{4{second_q[3]}},3333,2
+list_low,"{second_q[0],second_q[0],second_q[0],second_q[0]}",0000,2
+low_pair,"{second_q[3:2],{2{second_q[0]}}}",0023,2
+high_pair,"{{2{second_q[2]}},second_q[1:0]}",0122,2
+repeat_word,{2{second_q[1:0]}},0101,2
+swapped,"{second_q[1:0],second_q[3:2]}",2301,2

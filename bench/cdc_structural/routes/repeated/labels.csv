@@ -1,0 +1,9 @@
+name,storage,order,pattern,lsb_first
+pair,packed,down,"'{4{a,b}}",babababa
+pair_array,array,down,"'{4{a,b}}",babababa
+sparse,packed,up,"'{2{a,1'b0,b,b}}",bb0abb0a
+sparse_array,array,up,"'{2{a,1'b0,b,b}}",bb0abb0a
+broadcast,packed,down,"'{8{a}}",aaaaaaaa
+broadcast_array,array,down,"'{8{b}}",bbbbbbbb
+literal,packed,down,"'{a,b,a,b,a,b,a,b}",babababa
+concat,packed,down,"{4{a,b}}",babababa

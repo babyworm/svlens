@@ -1,0 +1,16 @@
+read_json gateway.json
+read_verilog -sv monitor.sv
+design -save before
+prep -top observe -flatten
+clk2fflogic
+opt_clean
+check -assert
+sat -seq 2 -set rst_ni 1 -set-at 1 clk_i 0 -set-at 2 clk_i 1 -prove-skip 1 -prove exact 1 -verify
+
+design -load before
+prep -top schedule -flatten
+clk2fflogic
+opt_clean
+check -assert
+# Alternate launch and capture. Controls straddle the rising edges.
+sat -seq 17 -set rst_ni 1 -set-at 1 rst_ni 0     -set clk_tx 0 -set-at 3 clk_tx 1 -set-at 7 clk_tx 1 -set-at 11 clk_tx 1 -set-at 15 clk_tx 1     -set clk_i 0 -set-at 5 clk_i 1 -set-at 9 clk_i 1 -set-at 13 clk_i 1 -set-at 17 clk_i 1     -set start 0 -set-at 2 start 1 -set-at 3 start 1     -set drop 0 -set-at 6 drop 1 -set-at 7 drop 1     -set claim 0 -set-at 8 claim 1 -set-at 9 claim 1 -set-at 10 claim 1 -set-at 11 claim 1     -set complete 0 -set-at 12 complete 1 -set-at 13 complete 1     -prove-skip 16 -prove ok 1 -verify

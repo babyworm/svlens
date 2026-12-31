@@ -1,15 +1,11 @@
 // Test 99: async FIFO whose storage read data fans out combinationally
 // to two read-domain flops. The gray pointers cross on 2-FF chains in
 // both directions, but the function named dec2gray returns its
-// input: the pointers are binary in gray clothing. Evaluating the
-// function rejects the proof, so the gray evidence stays "named"
-// (structure plus gray-pointer names) and the pointer crossings
-// keep their Ac_cdc04 CAUTIONs. The storage-sourced crossings are
-// still recognized as the FIFO data path (fifo_structure role
-// "storage") and reported as INFO async_fifo. An unrelated
-// unsynchronized level crossing stays a VIOLATION.
+// input. Both binary pointers retain their Ac_cdc04 CAUTIONs.
+// Without structural proof, the two storage crossings and the
+// unrelated level crossing remain VIOLATIONs.
 //
-// Expected: 1 violation, 2 cautions, 2 infos, 5 crossings.
+// Expected: 3 violations, 2 cautions, 0 infos, 5 crossings.
 
 module async_fifo_mini (
     input  logic       clk_wr_i,
@@ -109,9 +105,7 @@ module async_fifo_fake_gray_function (
         .rvalid_o (rvalid)
     );
 
-    // Downstream read-domain flops capturing FIFO read data through
-    // combinational logic: the async-FIFO data path, not independent
-    // unsynchronized crossings.
+    // Both captures remain unsynchronized without proven Gray pointers.
     always_ff @(posedge clk_rd_i or negedge rst_ni) begin
         if (!rst_ni) begin
             q_o    <= 8'h0;
@@ -125,8 +119,7 @@ module async_fifo_fake_gray_function (
         end
     end
 
-    // Unrelated unsynchronized level crossing (PLIC-style): must stay
-    // a VIOLATION even though a recognized FIFO sits in the design.
+    // Unrelated unsynchronized level crossing.
     always_ff @(posedge clk_wr_i or negedge rst_ni) begin
         if (!rst_ni) irq_wr_q <= 1'b0;
         else         irq_wr_q <= irq_i;

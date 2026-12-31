@@ -1,0 +1,6 @@
+name,words,extra,q0_start,q0_stop,q0_step,q1_start,q1_stop,q1_step
+below,21,0,0,32,1,32,64,1
+halves,22,0,0,32,1,32,64,1
+stripes,22,0,0,64,2,1,64,2
+gap,22,1,0,31,1,33,64,1
+overlap,22,1,0,32,1,31,64,1

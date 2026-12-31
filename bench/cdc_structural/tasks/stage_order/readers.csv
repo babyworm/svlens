@@ -1,0 +1,7 @@
+pattern,width,z0,z1,z2,z3
+place,1,-,0,-,-
+spread,1,0,0,0,0
+first,4,0,0,0,0
+turn,4,1,2,3,0
+twice,4,0,2,0,3
+copy,4,0,1,2,3

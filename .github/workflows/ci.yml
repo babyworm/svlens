@@ -116,6 +116,8 @@ jobs:
       - name: Test OpenTitan benchmark harness
         run: |
           python3 -m unittest discover -s bench/opentitan -p 'test_*.py'
+          # unittest discovery skips nested directories without __init__.py.
+          python3 -B -m unittest discover -s bench/opentitan/cdc_audit -p 'test_*.py'
 
       - name: Cache slang install
         uses: actions/cache@v5
@@ -141,7 +143,7 @@ jobs:
 
       - name: Run tests
         run: |
-          ctest --test-dir build-cov --output-on-failure
+          ctest --test-dir build-cov --output-on-failure -j"$(nproc)"
 
       - name: Generate coverage report
         run: |
@@ -167,7 +169,9 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: coverage-html
-          path: build-cov/coverage.html
+          path: |
+            build-cov/coverage*.html
+            build-cov/coverage*.css
 
   build-and-test:
     runs-on: ubuntu-latest
@@ -273,7 +277,7 @@ jobs:
             -DCMAKE_PREFIX_PATH="$SVLENS_ASAN_SLANG_PREFIX" \
             -Dslang_DIR="$SVLENS_ASAN_SLANG_PREFIX/lib/cmake/slang" \
             -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-O1 -fsanitize=address -fno-omit-frame-pointer" \
             -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address"
           cmake --build build-asan -j"$(nproc)"
 

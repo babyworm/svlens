@@ -1,0 +1,8 @@
+# Optional svlens experiment for Earlgrey silver v5. See top-earlgrey-main-on.md.
+# Main gate enable has settled high before a system reset and stays high.
+# Excludes power-on reset, clock stoppage, sleep transitions and scan operation.
+current_design top_earlgrey
+clock -name clk_main_i -domain MAIN
+set_case_analysis -name u_clkmgr_aon.u_main_cg.en_o -value 1
+# Model an active-low reset at the PLIC reset net, released during operation.
+reset -name rstmgr_aon_resets.rst_sys_n[1] -value 0 -async

@@ -1,0 +1,9 @@
+case,roots,primary_active,local_active,variant,first_load_p,early_aux
+two,two,0,0,plain,3,na
+primary_high,two,1,0,plain,3,na
+release_high,two,0,1,plain,3,na
+three,independent,0,0,plain,3,possible
+shared,shared,0,0,plain,3,impossible
+third,two,0,0,third,7,na
+never,two,0,0,blocked,0,na
+never_high,independent,1,1,blocked,0,possible

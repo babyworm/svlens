@@ -1,0 +1,14 @@
+40a1503672faac228c167a52ad6c8fa940bcf17f8d209c519b3b395458a54c4c  .ot-src/hw/top_earlgrey/rtl/autogen/top_earlgrey.sv
+9228e19c0b934cc73328e020b6903a3e54d57dd3dcde6c5df0dc56c5a6917791  .ot-src/hw/top_earlgrey/ip/flash_ctrl/rtl/autogen/flash_ctrl.sv
+55bfeb5042fa65e7470337e20eeaa721151536706d4048b840d3e62e56b4613c  .ot-src/hw/ip/flash_ctrl/rtl/flash_ctrl_lcmgr.sv
+4b268cb17a3ee01f56bc80b2f785c845cb1d0c194e55fe3fbe66f7339b877a09  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl.sv
+76c4fd1ee9b1e1639c8a0981efd3e6e3800804ad59bb53e572336b178cab2d17  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_pkg.sv
+deb225eb6fec3ec04a3e32711ee394d5bed4ede795074b3d9896c75d52489855  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_fsm.sv
+603721269362696a6f2470992eefa0654e1e90d201688034b476ad7582363dc9  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_reg_pkg.sv
+2fa595013f2e8dc304cee2179bcbadd3127a1783c45dd227fdb41c1eaff6294e  .ot-src/hw/ip/lc_ctrl/rtl/lc_ctrl_reg_top.sv
+f94b0b0a9109f79fd80a97f0c1f75ae6892d6d7ab9efb1cccc6787447d613359  .ot-src/hw/ip/prim/rtl/prim_lc_sender.sv
+e167292dfc291f46775f04ab8e8c8f22ab065d3a4492833dfae0a688a7fcded1  .ot-src/hw/ip/prim/rtl/prim_lc_sync.sv
+852fef59bc568250360e3866a24a98e1d9884421bbbea57b74d52234c53f772e  .ot-src/hw/ip/prim/rtl/prim_subreg_ext.sv
+5a69c177315baa7207bc68abc3d74370ea3f6d5de61fed11db0a03aae959d6cc  filelists/generated/top_earlgrey/prim_flop.sv
+105807ee7d9a0e1dae1ae92f3fbac5a63f50103af534d623cd7ff70d6bb05806  filelists/generated/top_earlgrey/prim_flop_2sync.sv
+c4f1ee3523f7237ec3e52ad8b7853704e3a34c274065b1557b0a619a4d8c5c18  filelists/generated/top_earlgrey/prim_buf.sv

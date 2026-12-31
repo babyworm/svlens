@@ -54,6 +54,8 @@ void TableReportGenerator::generate(const ReportData& data, std::ostream& out) c
         for (const auto& issue : data.active) {
             out << fmt::format("{:<8} {:<18} {:<40} {}\n", Issue::severityToString(issue.severity),
                                Issue::typeToString(issue.type), issue.subject(), issue.detail);
+            if (const auto context = issueContext(issue, data); !context.empty())
+                out << "         " << context << "\n";
         }
     }
 

@@ -1,0 +1,12 @@
+family,name,q,p,t,snapshot,snapshot_p,snapshot_t
+predecessor,pred_direct,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+predecessor,pred_direct_stale,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+predecessor,pred_scalar,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+predecessor,pred_scalar_stale,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+predecessor,pred_partial,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+predecessor,pred_partial_stale,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+predecessor,pred_case,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+predecessor,pred_case_stale,(t_i === 1'b1) ? p_i : 1'b0,data,control,t_i,absent,data
+predecessor_single,pred_single_keep,(t_i === 1'b1) ? 1'b0 : p_i,data,control,,,
+predecessor_single,pred_single_swap,(p_i === 1'b1) ? 1'b0 : t_i,control,data,,,
+predecessor_single,pred_single_drop,t_i,absent,data,,,

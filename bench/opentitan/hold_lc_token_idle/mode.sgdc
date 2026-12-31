@@ -1,0 +1,8 @@
+# LC and Flash resets asserted together before the interval.
+# No writes from either interface from first release onward.
+current_design top_earlgrey
+clock -name clk_main_i -domain MAIN
+reset -name u_lc_ctrl.rst_ni -value 0 -async
+reset -name u_flash_ctrl.rst_ni -value 0 -async
+set_case_analysis -name u_lc_ctrl.u_reg.reg_we -value 0
+set_case_analysis -name u_lc_ctrl.u_reg_tap.reg_we -value 0

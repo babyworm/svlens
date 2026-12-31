@@ -40,10 +40,11 @@ module neg_macro_gated_no_sync (
     logic [3:0] data_dst_q;
     `SYNC_DIRECT(u_no_sync, 4, data_src_q, data_dst_q, dst_clk, rst_n)
 
-    logic [3:0] data_dst_use;
+    // A plain copy here would add another synchronizer stage.
+    logic data_dst_use;
     always_ff @(posedge dst_clk or negedge rst_n) begin
         if (!rst_n) data_dst_use <= '0;
-        else        data_dst_use <= data_dst_q;
+        else        data_dst_use <= ^data_dst_q;
     end
 
 endmodule

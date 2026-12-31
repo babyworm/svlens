@@ -1,0 +1,11 @@
+read_json guard.json
+read_verilog -sv __DEFINES__ cross_state.sv
+hierarchy -check -top cross_state
+proc
+flatten
+opt -full
+check -assert
+sat -set-def-inputs -set split 0 -verify -prove both 0
+sat -set-def-inputs -set split 0 -set valid_a 1 -show state_a
+sat -set-def-inputs -set split 0 -set ack_b 1 -show state_b
+sat -set-def-inputs -set split 1 -set both 1 -show state_a -show state_b -show both -dump_json split.json

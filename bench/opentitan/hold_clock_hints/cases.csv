@@ -1,0 +1,5 @@
+port,idle_bit,receiver,zero_edges,one_edge,two_or_more_edges
+top_earlgrey.u_aes.idle_o,0,top_earlgrey.u_clkmgr_aon.u_reg.u_clk_hints_status_clk_main_aes_val.q,D=!idle,D=!idle,D=1
+top_earlgrey.u_hmac.idle_o,1,top_earlgrey.u_clkmgr_aon.u_reg.u_clk_hints_status_clk_main_hmac_val.q,D=!idle,D=!idle,D=1
+top_earlgrey.u_kmac.idle_o,2,top_earlgrey.u_clkmgr_aon.u_reg.u_clk_hints_status_clk_main_kmac_val.q,D=!idle,D=!idle,D=1
+top_earlgrey.u_otbn.idle_o,3,top_earlgrey.u_clkmgr_aon.u_reg.u_clk_hints_status_clk_main_otbn_val.q,D=!idle,D=!idle,D=1

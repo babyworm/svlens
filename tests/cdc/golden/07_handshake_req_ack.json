@@ -1,1 +1,1 @@
-{"expected_violations": 0, "expected_infos": 2, "expected_crossings": 2}
+{"expected_violations": 0, "expected_infos": 2, "expected_crossings": 2, "expected_rules": ["Ac_cdc01", "Ac_cdc01"], "expected_sync_types": ["handshake", "handshake"], "expected_sync_stages": [2, 2], "expected_recommendation_absent": ["[Ac_cdc11]"]}

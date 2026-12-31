@@ -2,13 +2,45 @@
 
 #include "sv-cdccheck/types.h"
 #include <string>
+#include <string_view>
 #include <filesystem>
 #include <ostream>
+
+class RtlContext;
 
 namespace sv_cdccheck {
 
 // cdc_report.json "version"; docs/schema/cdc_report.md lists what each one changed.
-inline constexpr const char* kCdcReportVersion = "1.4";
+inline constexpr const char* kCdcReportVersion = "1.8";
+
+const char* holdStatusToString(HoldCheck::Status status);
+struct HoldProof {
+    std::string_view kind, label;
+};
+HoldProof holdProof(const HoldCheck& check);
+std::string holdLimitAdvice(const HoldCheck& check);
+
+/// Reuse the per-report FF index for console, Markdown, JSON and waveforms.
+class EndpointLocations {
+public:
+    explicit EndpointLocations(const AnalysisResult& result);
+    [[nodiscard]] std::string describe(std::string_view path) const;
+    [[nodiscard]] std::string writes(std::string_view path) const;
+    [[nodiscard]] std::vector<slang::SourceLocation> writeSites(std::string_view path) const;
+    [[nodiscard]] slang::SourceLocation location(std::string_view path) const;
+
+protected:
+    struct Match {
+        const FFNode* first = nullptr;
+        const FFNode* last = nullptr;
+    };
+    [[nodiscard]] Match find(std::string_view path) const;
+
+private:
+    const AnalysisResult& result_;
+    std::unordered_map<std::string_view, Match> nodes_;
+    [[nodiscard]] std::string format(slang::SourceLocation location) const;
+};
 
 /// Pass 6: Report generation
 class ReportGenerator {
@@ -18,15 +50,23 @@ public:
     // Each generator returns false when the file cannot be opened or written.
     bool generateMarkdown(const std::filesystem::path& output_path) const;
     bool generateJSON(const std::filesystem::path& output_path) const;
-    bool generateHTML(const std::filesystem::path& output_path, const std::string& top_module = "") const;
+    bool generateNetworkJSON(const std::filesystem::path& output_path) const;
+    bool generateHTML(const std::filesystem::path& output_path, const std::string& top_module = "",
+                      bool results_first = false, bool rtl_context = false) const;
     /// Unsynchronized crossings are drawn as red "CDC" edges; synchronized and
     /// waived crossings get their own styles (see the legend in the file).
     bool generateDOT(const std::filesystem::path& output_path) const;
+    /// Write requested violation traces before linking them from the reports.
+    /// Returns the first failed path or an empty path on success.
+    [[nodiscard]] std::filesystem::path generateHoldVcd(const std::filesystem::path& dir) const;
     bool generateSDC(const std::filesystem::path& output_path) const;
     /// One entry per VIOLATION (and per CAUTION when includeCautions, i.e.
     /// --strict). Entries carry an empty reason, which the waiver loader
     /// rejects, so the template cannot waive anything until it is reviewed.
     bool generateWaiverTemplate(const std::filesystem::path& output_path, bool includeCautions = false) const;
+
+    /// One line per source contributing to the exit code, in source_groups order.
+    void writeFindingsBySource(std::ostream& out, bool includeCautions, std::string_view indent) const;
 
     /// Emit SystemVerilog Assertions (SVA) for each crossing in the report.
     /// VIOLATION crossings produce a `cover property` when the source path is
@@ -61,7 +101,7 @@ public:
 private:
     const AnalysisResult& result_;
     bool includeSvaIds_ = false;
-    void writeJSON(std::ostream& out) const;
+    void writeJSON(std::ostream& out, RtlContext* rtl = nullptr) const;
 };
 
 } // namespace sv_cdccheck

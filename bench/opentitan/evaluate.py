@@ -49,6 +49,50 @@ def load_golden(name: str) -> dict:
         return yaml.safe_load(f) or {}
 
 
+def hold_result(c):
+    """Separate actual transfer stability from an excluded bit path."""
+    if not (check := c.get("hold_check")):
+        return "no_check"
+    status = check.get("status")
+    if status == "proven" and "proof_kind" in check:
+        kind = check["proof_kind"]
+        if kind == "capture_interval":
+            return "stable"
+        if kind == "path_exclusion":
+            return "no_path"
+        return kind if kind in (
+            "mode_masked", "receiver_invariant", "reset_masked", "reset_held",
+            "reset_invariant", "lane_invariant", "completion_invariant", "settled_invariant",
+            "source_invariant",
+        ) else "other"
+    if status == "proven" and check.get("path_exclusion"):
+        return "no_path"
+    if status == "proven" and check.get("mode_masked"):
+        return "mode_masked"
+    if status == "proven" and check.get("receiver_invariant"):
+        return "receiver_invariant"
+    if status == "proven" and check.get("reset_masked"):
+        return "reset_masked"
+    if status == "proven" and check.get("reset_held"):
+        return "reset_held"
+    if status == "proven" and check.get("reset_invariant"):
+        return "reset_invariant"
+    if status == "proven" and check.get("invariant_bits"):
+        return "lane_invariant"
+    if status == "proven" and check.get("completion_invariant"):
+        return "completion_invariant"
+    if status == "proven" and check.get("settled_invariant"):
+        return "settled_invariant"
+    if status == "proven" and check.get("source_invariant"):
+        return "source_invariant"
+    if status == "proven" and c.get("sync_type") == "mux_sync":
+        return "stable"
+    if (status == "proven" and c.get("category", "").upper() == "INFO" and c.get("rule") == "Ac_cdc01"
+            and c.get("sync_type") == "none" and not c.get("declaration")):
+        return "no_path"
+    return status if status in ("violated", "conditional", "unproven") else "other"
+
+
 def evaluate_cdc(cdc_report: dict, golden: dict) -> dict:
     # Legacy golden files called these "known crossings", but they were only
     # domain-pair topology probes, not signal-level adjudicated paths.
@@ -59,6 +103,7 @@ def evaluate_cdc(cdc_report: dict, golden: dict) -> dict:
     result = {
         "total_violations": None, "total_cautions": None,
         "total_info": None, "total_waived": None,
+        "payload_hold": None,
         "known_expected": len(known), "known_found": None,
         "known_pair_coverage": None, "known_root_found": None,
         "known_root_pair_coverage": None, "root_labeled_crossings": None,
@@ -101,8 +146,13 @@ def evaluate_cdc(cdc_report: dict, golden: dict) -> dict:
             mux.get("selected_input") not in (0, 1) for mux in usage.get("conditional_muxes", []))
         for usage in reset_usage)
     crossings = cdc_report.get("crossings", [])
+    holds = {"stable": 0, "no_path": 0, "other": 0, "violated": 0, "unproven": 0}
+    result["payload_hold"] = holds
     for c in crossings:
         cat = c.get("category", "").upper()
+        kind = hold_result(c)
+        if kind != "no_check":
+            holds[kind] = holds.get(kind, 0) + 1
         if cat == "VIOLATION":
             result["total_violations"] += 1
         elif cat == "CAUTION":
@@ -366,6 +416,16 @@ def evaluate_conn(conn_report: dict, golden: dict | None = None) -> dict:
             endpoint_rows = [row for row in connections
                              if row.get("source") == reference["source"] and
                              row.get("dest") == reference["dest"]]
+            # A packed bus can supply both data and its selector. Require
+            # exactly one unranged influence in addition to the data range.
+            if reference.get("require_unranged_approximate"):
+                if len(endpoint_rows) != 2 or "source_bits" not in reference or "dest_bits" not in reference:
+                    return False
+                coarse = [row for row in endpoint_rows if row.get("kind") == "approximate"
+                          and "source_bits" not in row and "dest_bits" not in row]
+                if len(coarse) != 1:
+                    return False
+                endpoint_rows.remove(coarse[0])
             evidence_keys = tuple(key for key in ("kind", "source_bits", "dest_bits") if key in reference)
             if not any(all(row.get(key) == reference[key] for key in evidence_keys) for row in endpoint_rows):
                 return False
@@ -486,6 +546,47 @@ def generate_report(evals: list) -> str:
         lines.append(f"| {ev['name']} | {fmt(c['total_violations'])} | {fmt(c['total_cautions'])} | "
                      f"{fmt(c['total_info'])} | {references} | {guidance} | {reset_probe} | {pair_count} | "
                      f"{root_pair_count} | {fmt(c['root_labeled_crossings'])} |")
+    lines += ["", "## Payload Hold", "",
+              "Each row counts crossings with a data-hold check. Stable counts capture interval proofs. Older reports infer these from proven mux transfers.",
+              "A ruled-out bit path needs no transfer. Unproven checks leave stability open."]
+    columns = [("stable", "Stable payload"), ("no_path", "No bit path"), ("violated", "Violated")]
+    if any((ev["cdc"]["payload_hold"] or {}).get("mode_masked") for ev in evals):
+        lines.append("An independent mode selection blocks this sender. Other data can still reach the receiver.")
+        columns.append(("mode_masked", "Mode masked"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("receiver_invariant") for ev in evals):
+        lines.append("The receiver retains its initial or reset value under the stated conditions. The source may change.")
+        columns.append(("receiver_invariant", "Invariant receiver"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("reset_masked") for ev in evals):
+        lines.append("A control proven constant since reset blocks all modeled data paths from a potentially live sender.")
+        columns.append(("reset_masked", "Masked since reset"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("reset_held") for ev in evals):
+        lines.append("An asserted asynchronous reset holds the source at a constant value throughout this mode.")
+        columns.append(("reset_held", "Held in reset"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("reset_invariant") for ev in evals):
+        lines.append("A reset invariant holds only from the specified reset sequence under the listed conditions.")
+        columns.append(("reset_invariant", "Holds reset value"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("lane_invariant") for ev in evals):
+        lines.append("Only sender bits reaching this receiver are invariant. Other bits can change.")
+        columns.append(("lane_invariant", "Invariant lanes"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("completion_invariant") for ev in evals):
+        lines.append("A synchronized completion signal prevents use before the sender has settled.")
+        columns.append(("completion_invariant", "After completion"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("settled_invariant") for ev in evals):
+        lines.append("A separate two-stage pipeline establishes the settling interval after reset.")
+        columns.append(("settled_invariant", "Settled sender"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("source_invariant") for ev in evals):
+        lines.append("An invariant source retains any starting value within the specified operating mode.")
+        columns.append(("source_invariant", "Invariant source"))
+    if any((ev["cdc"]["payload_hold"] or {}).get("conditional") for ev in evals):
+        lines.append("Conditional checks found a hold failure under the reported initial-state conditions.")
+        columns.append(("conditional", "Conditional"))
+    columns.extend([("unproven", "Unproven"), ("other", "Other")])
+    lines += ["", "| Target | " + " | ".join(label for _, label in columns) + " |",
+              "|--------|" + "".join("-" * (len(label) + 1) + ":|" for _, label in columns)]
+    for ev in evals:
+        holds = ev["cdc"]["payload_hold"]
+        cells = [fmt(holds.get(key, 0) if holds is not None else None) for key, _ in columns]
+        lines.append(f"| {ev['name']} | " + " | ".join(cells) + " |")
     lines += ["", "## Reset Mux Topology", "",
               "Counts are structural reset routes; `selected_input` marks an elaboration-time branch, not RDC safety.",
               "",
@@ -676,7 +777,7 @@ def main():
         conn_sample = None
         if target.get("sample_annotations") and conn_report:
             annotations = yaml.safe_load((SCRIPT_DIR / target["sample_annotations"]).read_text()) or {}
-            sample = select_sample(conn_report, annotations.get("seed"), annotations.get("per_stratum"))
+            sample = select_sample(conn_report, annotations.get("seed", ""), annotations.get("per_stratum", 0))
             conn_sample = evaluate_annotations(sample, annotations)
         source_recall = None
         if target.get("source_recall_scopes") and conn_report:

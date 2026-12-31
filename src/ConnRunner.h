@@ -16,6 +16,7 @@ struct ConnCliOptions {
     std::string format = "all";
     std::string waiverFile;
     int depth = -1;
+    bool checkDrivers = true;
     bool checkWidth = true;
     bool checkType = true;
     bool checkDangling = true;
@@ -27,16 +28,29 @@ struct ConnCliOptions {
     std::string conventionFile;
     std::string userRulesFile;
     std::string expectFile;
+    std::string sgdcFile;
     std::string diffFile;
     std::string traceSignal;
     bool ignoreTieOff = false;
     bool ignoreNc = false;
     bool showHelp = false;
     bool showVersion = false;
+    bool gui = false;
+    bool networkJson = false;
+    bool rtlContext = false;
     bool quiet = false;          // -q: write reports, print one summary line
     std::string failOn = "info"; // error|warn|info|none: lowest severity counted in the exit code
     bool failOnDiff = false;     // with --diff: diff changes also count toward the exit code
     std::string parseError;      // first command-line error; validateConnOptions rejects it
+    bool strictWidth = false;
+    bool warnPartialInputs = false;
+    bool checkUnread = false;
+    bool checkUndrivenNets = false;
+    bool checkUnreadInputs = false;
+
+    bool needsNetwork() const { return networkJson || writesHtml(); }
+    bool writesHtml() const { return gui || rtlContext || format == "html" || format == "all"; }
+    bool writesFiles() const { return format != "table" || needsNetwork(); }
 };
 
 void printConnUsage();

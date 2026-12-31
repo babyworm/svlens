@@ -1,0 +1,10 @@
+5792b2b60733a23003196ab24f18e5b24d9f75823f4d134d0f8471c2da350c8e  hw/ip/i2c/rtl/i2c.sv
+7e99e43280b32eb677a4e06a1c9932468f6e92cdd893aee0134984906cd71731  hw/ip/i2c/rtl/i2c_core.sv
+2cc7c1ee7a11f1d0649e3ba69bb086d15ed9f030063595af1686c2f1521f653d  hw/ip/i2c/rtl/i2c_fsm.sv
+adc0e18e05019cdf7176785bde223a827a0037e7579a7f1d828c5d5acf0b2690  hw/ip/i2c/rtl/i2c_reg_top.sv
+1de12e2059e76b7c9f20f467dfb8bd178f60299ace490b36905ca070548da40b  hw/ip/prim/rtl/prim_intr_hw.sv
+307ac44d6b36f09525a3b4bdf6d07086b668ca0e0343c7e83ae857b245dfd2d6  hw/ip/prim/rtl/prim_subreg.sv
+4b8b6dc42d7c554e192f06b0f81b18a22ef101fa53a26931716997cbb1a6da08  hw/ip/prim/rtl/prim_subreg_arb.sv
+40a1503672faac228c167a52ad6c8fa940bcf17f8d209c519b3b395458a54c4c  hw/top_earlgrey/rtl/autogen/top_earlgrey.sv
+9bd3dfe6121a694f8c5c8cd90f4453638c77377d2e7016d051e603fd13afc6bc  hw/top_earlgrey/rtl/autogen/top_earlgrey_pkg.sv
+725fb2eaf4f24e069c3cfa540e25d640860aa7574f08f56f0ccd3839ddbd68ce  hw/ip/pinmux/rtl/pinmux.sv

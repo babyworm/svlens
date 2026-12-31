@@ -1,0 +1,5 @@
+signal,initial_state,first_next_state,rst_ni,property,edges,witness_initial_gate,first_change,witness
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.u_otp_ctrl_ecc_reg.data_q,100110101000,*,1,holds,until reset,,,
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.buffer_reg_en,100110101000,*,1,zero,until reset,,,
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.dout_gate_q,100110101000,*,1,holds,1,01011010,2,direct.vcd
+top_earlgrey.u_otp_ctrl.gen_partitions[2].gen_buffered.u_part_buf.dout_gate_q,100110101000,111111101110,1,holds,2,01011010,3,read.vcd

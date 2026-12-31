@@ -1,0 +1,9 @@
+early,period_a_ps,period_b_ps,phase_b_ps,sent,tx_change_ps,previous_b_ps,take_ps,received,ack,data_hold,delivery
+0,10000,13000,500,1,10000,26500,39500,1,1,held,correct
+1,10000,13000,500,1,10000,13500,26500,1,1,held,correct
+0,10000,4000,1000,1,10000,17000,21000,1,1,held,correct
+1,10000,4000,1000,1,10000,5000,9000,0,1,held,stale
+0,10000,4000,3000,1,10000,15000,19000,1,1,held,correct
+1,10000,4000,3000,1,10000,7000,11000,1,1,violated,correct
+0,10000,2000,500,1,10000,12500,14500,1,1,held,correct
+1,10000,2000,500,1,10000,2500,4500,0,1,held,stale

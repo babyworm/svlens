@@ -1,0 +1,7 @@
+name,words,source_start,source_stop,word_role,payload
+direct,24,0,63,data,0
+split,24,0,63,data,0
+reverse,24,1,64,data,0
+guard,24,0,63,control,1
+pressure,66,0,63,data,0
+pressure_split,66,0,63,data,0

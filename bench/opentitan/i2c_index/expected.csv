@@ -1,0 +1,7 @@
+name,source,intr_q,mio_oe_retreg_q,acq_q
+shared,bit_idx,-,0 1 2,0 1 2 3
+shared,bit_index,0 1 2,0 1 2,-
+direct,bit_idx,-,0 1 2,0 1 2 3
+direct,bit_index,0 1 2,0 1 2,-
+target,bit_idx,0 1 2,0 1 2,0 1 2 3
+target,bit_index,-,-,-

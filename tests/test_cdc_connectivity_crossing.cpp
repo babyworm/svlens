@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include "TestHelpersCdc.h"
+#include "cdc/logic_paths.h"
+#include "cdc/row_range.h"
 #include "sv-cdccheck/clock_tree.h"
 #include "sv-cdccheck/ff_classifier.h"
 #include "sv-cdccheck/connectivity.h"
@@ -54,6 +56,52 @@ TEST_CASE("CDC Connectivity: direct async FF-to-FF crossing is detected", "[cdc]
     CHECK(pipeline.crossings[0].severity == Severity::High);
 }
 
+TEST_CASE("CDC Connectivity: results retain edge storage and crossing evidence after analysis",
+          "[cdc][connectivity][ownership]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module transfer(input logic clk_a, clk_b, input logic [7:0] d, output logic [3:0] q);
+            logic [7:0] launch;
+            always_ff @(posedge clk_a) launch <= d;
+            always_ff @(posedge clk_b) q <= launch[7:4];
+        endmodule
+    )",
+                                                    "transfer");
+    REQUIRE(compiled);
+    AnalysisResult result;
+    {
+        ClockTreeAnalyzer clocks(*compiled.compilation, result.clock_db);
+        clocks.analyze();
+        FFClassifier classifier(*compiled.compilation, result.clock_db);
+        classifier.analyze();
+        ConnectivityBuilder builder(*compiled.compilation, classifier.getFFNodes());
+        std::vector<OutputRoute> outputs;
+        builder.analyzeWithRoutes(outputs, nullptr, nullptr, &result.clock_db);
+        REQUIRE(builder.getEdges().size() == 1);
+        const auto* storage = builder.getEdges().data();
+        result.edges = builder.releaseEdges();
+        CHECK(result.edges.data() == storage);
+        CrossingDetector detector(result.edges, result.clock_db);
+        detector.analyze();
+        auto snapshot = detector.getCrossings();
+        REQUIRE(snapshot.size() == 1);
+        snapshot.front().source_signal.clear();
+        result.crossings = detector.releaseCrossings();
+        CHECK(detector.getCrossings().empty());
+        result.ff_nodes = classifier.releaseFFNodes();
+    }
+    REQUIRE(result.crossings.size() == 1);
+    const auto& edge = result.edges.front();
+    const auto& row = result.crossings.front();
+    REQUIRE_FALSE(edge.bit_routes.empty());
+    CHECK(edge.bit_routes.front().src_lo == 4);
+    CHECK(edge.bit_routes.front().dst_lo == 0);
+    CHECK(row.source_signal == edge.source->hier_path);
+    CHECK(row.dest_signal == edge.dest->hier_path);
+    CHECK(row.source_domain == edge.source->domain);
+    CHECK(row.dest_domain == edge.dest->domain);
+    CHECK(row.category == ViolationCategory::Violation);
+}
+
 TEST_CASE("CDC Connectivity: nested port chain survives continuous-alias recursion", "[cdc][connectivity]") {
     auto compiled = testutils::cdc::compileInlineSV(R"(
         module alias_leaf(input logic clk_b, rst_n, d_i);
@@ -83,6 +131,137 @@ TEST_CASE("CDC Connectivity: nested port chain survives continuous-alias recursi
                edge.dest->hier_path == "alias_chain_top.u_mid.u_leaf.sink_q";
     });
     CHECK(linked);
+}
+
+TEST_CASE("CDC Connectivity: deep shared port chains preserve sibling bit routes", "[cdc][connectivity][walk]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module swap_pair(input wire [1:0] d, output wire [1:0] q);
+            assign q = {d[0], d[1]};
+        endmodule
+        module shared_chain(input logic a_clk, b_clk, input logic [1:0] d,
+                            output logic first, second, repeat_first);
+            logic [1:0] launch;
+            wire [1:0] chain [0:33];
+            always_ff @(posedge a_clk) launch <= d;
+            assign chain[0] = launch;
+            for (genvar i = 0; i < 33; i++) begin : stages
+                swap_pair u_swap(chain[i], chain[i + 1]);
+            end
+            always_ff @(posedge b_clk) first <= chain[33][0];
+            always_ff @(posedge b_clk) second <= chain[33][1];
+            always_ff @(posedge b_clk) repeat_first <= chain[33][0];
+        endmodule
+    )",
+                                                    "shared_chain");
+    REQUIRE(compiled);
+    ClockDatabase db;
+    ClockTreeAnalyzer clocks(*compiled.compilation, db);
+    clocks.analyze();
+    FFClassifier classifier(*compiled.compilation, db);
+    classifier.analyze();
+    ConnectivityBuilder builder(*compiled.compilation, classifier.getFFNodes());
+    std::vector<OutputRoute> outputs;
+    builder.analyzeWithRoutes(outputs, nullptr, nullptr, &db);
+    REQUIRE(builder.getEdges().size() == 3);
+    for (const auto& edge : builder.getEdges()) {
+        CAPTURE(edge.dest->hier_path);
+        CHECK(edge.source->hier_path == "shared_chain.launch");
+        REQUIRE(edge.bit_routes.size() == 1);
+        const int bit = edge.dest->hier_path == "shared_chain.second" ? 0 : 1;
+        const auto& route = edge.bit_routes.front();
+        CAPTURE(route.src_lo, route.src_hi, route.dst_lo, route.dst_hi, route.control, route.positional);
+        CHECK(route == BitRoute{bit, bit + 1, 0, 1, false, true});
+    }
+}
+
+TEST_CASE("CDC Connectivity: shared event pins retain per-instance clocks, selected bits and iff guards",
+          "[cdc][connectivity][event]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module receivers(input logic clk, d, input logic [1:0] en, aux);
+            logic q0, q1, q2, q3;
+            always_ff @(posedge clk iff en[0]) q0 <= d;
+            always_ff @(posedge clk iff en[1]) q1 <= d;
+            always_ff @(posedge aux[0]) q2 <= d;
+            always_ff @(posedge aux[1]) q3 <= d;
+        endmodule
+        module events(input logic src, d, input logic [5:0] pins, input logic [1:0] gates);
+            logic [5:0] clocks;
+            logic [1:0] enables;
+            logic data_q;
+            always_ff @(posedge src) begin
+                clocks <= pins;
+                enables <= gates;
+                data_q <= d;
+            end
+            receivers left(clocks[0], data_q, enables, clocks[3:2]);
+            receivers right(clocks[1], data_q, enables, clocks[5:4]);
+        endmodule
+    )",
+                                                    "events");
+    REQUIRE(compiled);
+    ClockDatabase db;
+    ClockTreeAnalyzer clocks(*compiled.compilation, db);
+    clocks.analyze();
+    FFClassifier classifier(*compiled.compilation, db);
+    classifier.analyze();
+    ConnectivityBuilder builder(*compiled.compilation, classifier.getFFNodes());
+    std::vector<OutputRoute> outputs;
+    builder.analyzeWithRoutes(outputs, nullptr, nullptr, &db);
+
+    const auto& nodes = classifier.getFFNodes();
+    auto find = [&](const char* name) -> const FFNode& {
+        auto it = std::ranges::find(nodes, name, &FFNode::hier_path);
+        REQUIRE(it != nodes.end());
+        return **it;
+    };
+    const auto& pins = find("events.clocks");
+    CHECK(pins.drives_event_or_primitive);
+    REQUIRE(pins.other_reads.size() == 6);
+    for (int bit = 0; bit < 6; ++bit)
+        CHECK(std::ranges::find(pins.other_reads, std::pair{bit, bit + 1}) != pins.other_reads.end());
+    CHECK_FALSE(find("events.data_q").drives_event_or_primitive);
+    const auto& enables = find("events.enables");
+    CHECK(enables.drives_event_or_primitive);
+    int guards = 0;
+    for (const auto& edge : builder.getEdges()) {
+        if (edge.source != &enables)
+            continue;
+        CAPTURE(edge.dest->hier_path);
+        REQUIRE(edge.bit_routes.size() == 1);
+        CHECK(edge.bit_routes.front().control);
+        CHECK(edge.bit_routes.front().src_lo == (edge.dest->hier_path.ends_with(".q1") ? 1 : 0));
+        ++guards;
+    }
+    CHECK(guards == 4);
+}
+
+TEST_CASE("CDC CrossingDetector: sparse crossings leave space for later clock and reset findings",
+          "[cdc][crossing][storage]") {
+    ClockDatabase db;
+    auto domain = [&](const char* name) {
+        auto clock = std::make_unique<ClockSource>();
+        clock->name = name;
+        return db.findOrCreateDomain(db.addSource(std::move(clock)), Edge::Posedge);
+    };
+    FFNode source, local, remote;
+    source.domain = local.domain = domain("a");
+    remote.domain = domain("b");
+    source.hier_path = "top.source";
+    local.hier_path = "top.local";
+    remote.hier_path = "top.remote";
+    std::vector<FFEdge> edges;
+    for (int i = 0; i < 1024; ++i)
+        edges.push_back({&source, i % 16 == 0 ? &remote : &local, {std::to_string(i)}});
+    CrossingDetector detector(edges, db);
+    detector.analyze();
+    auto rows = detector.releaseCrossings();
+    REQUIRE(rows.size() == 64);
+    for (size_t i = 0; i < rows.size(); ++i)
+        REQUIRE(rows[i].path == std::vector<std::string>{std::to_string(i * 16)});
+    CHECK(rows.capacity() < edges.size());
+    const auto capacity = rows.capacity();
+    rows.emplace_back();
+    CHECK(rows.capacity() == capacity);
 }
 
 TEST_CASE("CDC CrossingDetector: unsynchronized bus advice requires a coherent CDC scheme", "[cdc][crossing][wide]") {
@@ -249,6 +428,10 @@ TEST_CASE("CDC CrossingDetector: declared multicycle path is context, not CDC sa
     CHECK(crossings[0].category == ViolationCategory::Violation);
     CHECK(crossings[0].sdc_multicycle_setup_cycles == 2);
     CHECK(crossings[0].sdc_multicycle_hold_cycles == 1);
+    // Legacy five-field aggregates with start=false leave the reference unspecified.
+    CHECK_FALSE(crossings[0].sdc_multicycle_setup_start.has_value());
+    CHECK_FALSE(crossings[0].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(crossings[0].sdc_multicycle_start_referenced);
     CHECK_FALSE(crossings[0].sdc_multicycle_ambiguous);
     CHECK(crossings[0].rationale.find("multicycle") != std::string::npos);
     CHECK(crossings[0].rationale.find("does not establish synchronization") != std::string::npos);
@@ -256,15 +439,63 @@ TEST_CASE("CDC CrossingDetector: declared multicycle path is context, not CDC sa
     CHECK_FALSE(crossings[1].sdc_multicycle_setup_cycles);
     CHECK_FALSE(crossings[1].sdc_multicycle_hold_cycles);
 
+    CrossingDetector mixed(edges, db);
+    mixed.setMulticyclePaths(
+        {{0, "clk_a", "clk_b", true, true}, {1, "clk_a", "clk_b", false, false, true}, {2, "clk_b", "clk_a"}});
+    mixed.analyze();
+    const auto references = mixed.getCrossings();
+    REQUIRE(references.size() == 2);
+    CHECK(references[0].category == ViolationCategory::Violation);
+    CHECK(references[0].sdc_multicycle_setup_start == false);
+    CHECK(references[0].sdc_multicycle_hold_start == true);
+    CHECK(references[0].sdc_multicycle_hold_cycles == 0);
+    CHECK(references[0].sdc_multicycle_start_referenced);
+    CHECK_FALSE(references[0].sdc_multicycle_ambiguous);
+    CHECK(references[0].rationale.find("setup 1 cycle -end, hold 0 cycles -start") != std::string::npos);
+    CHECK(references[1].sdc_multicycle_setup_cycles == 2);
+    CHECK_FALSE(references[1].sdc_multicycle_setup_start.has_value());
+    CHECK_FALSE(references[1].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(references[1].sdc_multicycle_start_referenced);
+    CHECK(references[1].rationale.find("reference unspecified") != std::string::npos);
+
     // Two setup declarations for one pair conflict: no count is selected.
     CrossingDetector ambiguous(edges, db);
-    ambiguous.setMulticyclePaths({{2, "clk_a", "clk_b", false, false}, {3, "clk_a", "clk_b", false, false}});
+    ambiguous.setMulticyclePaths(
+        {{2, "clk_a", "clk_b", false, true}, {0, "clk_a", "clk_b", true, false}, {3, "clk_a", "clk_b", false, false}});
     ambiguous.analyze();
     const auto ambiguousCrossings = ambiguous.getCrossings();
     REQUIRE(ambiguousCrossings.size() == 2);
     CHECK(ambiguousCrossings[0].category == ViolationCategory::Violation);
     CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_setup_cycles);
+    CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_hold_cycles);
+    CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_setup_start.has_value());
+    CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(ambiguousCrossings[0].sdc_multicycle_start_referenced);
     CHECK(ambiguousCrossings[0].sdc_multicycle_ambiguous);
+
+    // A zero hold still occupies its slot. A second hold conflicts.
+    CrossingDetector duplicateHold(edges, db);
+    duplicateHold.setMulticyclePaths({{0, "clk_a", "clk_b", true, true}, {1, "clk_a", "clk_b", true, false}});
+    duplicateHold.analyze();
+    const auto holds = duplicateHold.getCrossings();
+    REQUIRE(holds.size() == 2);
+    CHECK(holds[0].sdc_multicycle_ambiguous);
+    CHECK_FALSE(holds[0].sdc_multicycle_hold_cycles.has_value());
+    CHECK_FALSE(holds[0].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(holds[0].sdc_multicycle_start_referenced);
+
+    // Callers constructing paths directly can supply contradictory reference flags.
+    CrossingDetector conflicting(edges, db);
+    conflicting.setMulticyclePaths({{2, "clk_a", "clk_b", false, true}, {0, "clk_a", "clk_b", true, true, true}});
+    conflicting.analyze();
+    const auto conflicts = conflicting.getCrossings();
+    REQUIRE(conflicts.size() == 2);
+    CHECK(conflicts[0].sdc_multicycle_ambiguous);
+    CHECK_FALSE(conflicts[0].sdc_multicycle_setup_cycles.has_value());
+    CHECK_FALSE(conflicts[0].sdc_multicycle_hold_cycles.has_value());
+    CHECK_FALSE(conflicts[0].sdc_multicycle_setup_start.has_value());
+    CHECK_FALSE(conflicts[0].sdc_multicycle_hold_start.has_value());
+    CHECK_FALSE(conflicts[0].sdc_multicycle_start_referenced);
 
     // A clock name resolving to multiple sources is likewise ambiguous.
     auto duplicateA = std::make_unique<ClockSource>();
@@ -883,7 +1114,8 @@ TEST_CASE("CDC Connectivity: combinational writes, net declaration assignments a
             INFO(source << " -> " << dest);
             const auto* edge = findEdge(pipeline, source, dest);
             REQUIRE(edge);
-            CHECK(edge->has_comb_logic);
+            // A scalar net initializer that only aliases a flop has no gate.
+            CHECK(edge->has_comb_logic == (dest != "cb_flat.q_alias"));
         }
     }
     for (const auto& crossing : pipeline.crossings)
@@ -1636,4 +1868,230 @@ TEST_CASE("CDC Connectivity: split writes to a field in a fixed array row keep b
     CDCPipeline pipeline;
     pipeline.run(*compiled.compilation);
     CHECK(crossingSources(pipeline, "fields.q") == std::vector<std::string>{"fields.mem[0].hi[3:2]"});
+}
+
+TEST_CASE("CDC FIFO read clock: generated unit copies need matching RTL gate paths", "[cdc][fifo][gate]") {
+    auto compiled = testutils::cdc::compileInlineSV(R"(
+        module top(input logic clk_i, clk_b, en, d, output logic q, q_other, q_fall);
+            logic held, gated, ptr, other_held, other_gated;
+            always_latch if (!clk_i) held = en;
+            assign gated = held & clk_i;
+            always_latch if (!clk_b) other_held = en;
+            assign other_gated = other_held & clk_b;
+            always_ff @(posedge clk_i) ptr <= d;
+            always_ff @(posedge gated) q <= ptr;
+            always_ff @(negedge gated) q_fall <= ptr;
+            always_ff @(posedge other_gated) q_other <= ptr;
+        endmodule
+    )",
+                                                    "top");
+    REQUIRE(compiled);
+    SdcConstraints sdc;
+    sdc.clocks.push_back({"SRC", 10.0, "clk_i", "ports"});
+    sdc.generated_clocks.push_back({"GATE", "SRC", "gated"});
+    // The SDC names SRC as master, but this gate physically uses clk_b.
+    sdc.generated_clocks.push_back({"OTHER", "SRC", "other_gated"});
+    auto check = [&](bool covered) {
+        ClockDatabase db;
+        ClockTreeAnalyzer analyzer(*compiled.compilation, db);
+        analyzer.loadSdc(sdc);
+        analyzer.analyze();
+        FFClassifier classifier(*compiled.compilation, db);
+        classifier.analyze();
+        const auto& nodes = classifier.getFFNodes();
+        auto find = [&](const std::string& name) {
+            const auto it = std::ranges::find_if(nodes, [&](const auto& ff) { return ff->hier_path == name; });
+            REQUIRE(it != nodes.end());
+            return it->get();
+        };
+        auto* ptr = find("top.ptr");
+        CHECK(db.sameFifoReadClock(*ptr, *find("top.q")) == covered);
+        CHECK_FALSE(db.sameFifoReadClock(*ptr, *find("top.q_fall")));
+        CHECK_FALSE(db.sameFifoReadClock(*ptr, *find("top.q_other")));
+    };
+    check(true);
+    SECTION("explicit async") {
+        sdc.clock_groups.push_back({SdcClockGroup::Type::Asynchronous, {{"SRC"}, {"GATE"}}});
+    }
+    SECTION("explicit exclusive") {
+        sdc.clock_groups.push_back({SdcClockGroup::Type::Exclusive, {{"SRC"}, {"GATE"}}});
+    }
+    SECTION("ambiguous master") {
+        sdc.clocks.push_back({"SRC", 10.0, "clk_b", "ports"});
+    }
+    SECTION("divider") {
+        sdc.generated_clocks.front().divide_by = 2;
+    }
+    SECTION("inversion") {
+        sdc.generated_clocks.front().invert = true;
+    }
+    SECTION("waveform override") {
+        sdc.generated_clocks.front().duty_cycle_specified = true;
+    }
+    SECTION("ambiguous target") {
+        sdc.generated_clocks.push_back({"GATE2", "SRC", "gated"});
+    }
+    check(false);
+}
+
+TEST_CASE("Clipping repeated columns preserves each bit and its source offset", "[cdc][paths]") {
+    for (int stride = 1; stride <= 7; ++stride) {
+        for (int width = 1; width <= stride; ++width) {
+            for (int count : {1, 2, 5}) {
+                const RowRange span{3, 3 + width, stride, count};
+                for (int start = 0; start <= span.end() + 1; ++start) {
+                    for (int end = start; end <= span.end() + 2; ++end) {
+                        std::vector<std::pair<int, int>> actual, expected;
+                        int pieces = 0;
+                        span.clip(start, end, [&](RowRange hit, int offset) {
+                            ++pieces;
+                            for (int n = 0; n < hit.count; ++n)
+                                for (int j = hit.lo; j < hit.hi; ++j)
+                                    actual.emplace_back(j + hit.stride * n, j - hit.lo + offset);
+                        });
+                        for (int n = 0; n < count; ++n)
+                            for (int i = 0; i < width; ++i) {
+                                const int pin = 3 + n * stride + i;
+                                if (pin >= start && pin < end)
+                                    expected.emplace_back(pin, i);
+                            }
+                        REQUIRE(pieces <= 3);
+                        REQUIRE(actual == expected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("Repeated RAM routes distinguish copied bits from mask columns", "[cdc][paths]") {
+    const BitRoute aligned{3, 6, 7, 10 + 16 * 65535, false, false, false, true, 16};
+    const BitRoute control{1, 2, 7, 10 + 16 * 65535, true, false, false, false, 16};
+    CHECK(aligned.words() == 65536);
+    CHECK(aligned.columns() == 3);
+    for (const int row : {0, 1, 32764, 65535}) {
+        for (int i = 0; i < 16; ++i) {
+            const auto dst = 16 * row + i;
+            CHECK(control.connects(1, dst) == (7 <= i && i < 10));
+            CHECK_FALSE(control.connects(2, dst));
+            for (int src = 2; src <= 6; ++src)
+                CHECK(aligned.connects(src, dst) == (3 <= src && src < 6 && i == src + 4));
+        }
+    }
+    CHECK_FALSE(aligned.connects(3, 7 + 16 * 65536));
+    auto transfer = aligned;
+    transfer.source_stride = 8;
+    transfer.src_hi += 8 * 1023;
+    CHECK(transfer.sourceWords() == 1024);
+    CHECK(transfer.sourceColumns() == 3);
+    CHECK(transfer.connects(3 + 8 * 1023, 7 + 16 * 24));
+    CHECK_FALSE(transfer.connects(3 + 8 * 1023, 8 + 16 * 24));
+    CHECK_FALSE(transfer.connects(7 + 8 * 1022, 7 + 16 * 24));
+    const BitRoute copy{3, 6, 7, 10, false, true};
+    CHECK(copy.words() == 1);
+    CHECK(copy.columns() == 3);
+    CHECK(copy.connects(3, 7));
+    CHECK_FALSE(copy.connects(4, 7));
+    CHECK_FALSE(copy.connects(3, 23));
+}
+
+TEST_CASE("Retained path IDs follow distinct FF mappings across gaps and duplicates", "[cdc][paths]") {
+    LogicPaths paths;
+    const auto a = paths.step("top.a", "", {}, false, false);
+    const auto b = paths.step("top.b", "", {}, false, false);
+    FFEdge edge;
+    auto add = [&](int lane, LogicPaths::Id path, bool fresh = true) {
+        BitRoute bits{lane, lane + 1, lane, lane + 1, false, true};
+        paths.record(edge, path, 0, bits, fresh);
+        if (fresh)
+            edge.bit_routes.push_back(bits);
+    };
+    SECTION("Most buses have one shared path") {
+        add(0, a);
+        add(1, a);
+        add(1, b, false);
+        add(2, a);
+        const auto& routes = paths.routes(edge.display_path);
+        CHECK(routes.primary == a);
+        CHECK(routes.fork.replacement == b);
+        CHECK(routes.witnesses.empty());
+        add(3, b);
+        add(4, LogicPaths::missing);
+        CHECK(routes.witnesses == std::vector<LogicPaths::Id>{a, a, a, b, 0});
+    }
+    SECTION("A dropped first path leaves the next lane at its original offset") {
+        add(0, LogicPaths::missing);
+        CHECK_FALSE(edge.display_path);
+        add(1, a);
+        add(1, b, false);
+        add(2, b);
+        const auto& routes = paths.routes(edge.display_path);
+        CHECK(routes.bits.src_lo == 1);
+        CHECK(routes.witnesses == std::vector<LogicPaths::Id>{0, a, b});
+    }
+}
+
+TEST_CASE("Only a fork at the capture is a complete alternate path", "[cdc][paths]") {
+    LogicPaths paths;
+    const auto a = paths.step("top.a", "", {}, false, false);
+    const auto b = paths.step("top.b", "", {}, false, false);
+    const auto q = paths.step("top.q", "", {}, false, false);
+    const auto split = paths.fork(a, b);
+    CHECK(paths.wholeAlternate(a, split) == b);
+    CHECK_FALSE(paths.wholeAlternate(a, 0));
+    CHECK_FALSE(paths.wholeAlternate(paths.join(a, q), split));
+}
+
+TEST_CASE("Equivalent control paths survive an evicted join without equating unrelated branches", "[cdc][paths]") {
+    LogicPaths paths;
+    const auto a = paths.step("top.a", "", {}, false, false);
+    const auto b = paths.step("top.b", "", {}, false, false);
+    const auto c = paths.step("top.c", "", {}, false, false);
+    auto uncached = [&](LogicPaths::Id prefix, LogicPaths::Id suffix) {
+        const auto id = LogicPaths::branch | LogicPaths::Id(paths.joins.size());
+        paths.joins.emplace_back(prefix, suffix);
+        return id;
+    };
+    auto first = paths.join(paths.join(a, b), c);
+    auto second = uncached(uncached(a, b), c);
+    REQUIRE(first != second);
+    CHECK(paths.samePath(first, second));
+    CHECK_FALSE(paths.samePath(first, uncached(uncached(b, a), c)));
+    CHECK_FALSE(paths.samePath(first, uncached(uncached(a, b), b)));
+    CHECK_FALSE(paths.samePath(first, a));
+    CHECK_FALSE(paths.samePath(first, LogicPaths::missing));
+
+    // Bound comparisons of independently reallocated subtrees.
+    for (size_t i = 0; i < 64; ++i) {
+        first = uncached(first, c);
+        second = uncached(second, c);
+    }
+    CHECK_FALSE(paths.samePath(first, second));
+    CHECK(paths.samePath(first, first));
+}
+
+TEST_CASE("Repeated FF traces reuse shared path fragments despite competing branches", "[cdc][paths]") {
+    LogicPaths paths;
+    std::vector<LogicPaths::Id> steps;
+    for (size_t i = 0; i < 128; ++i)
+        steps.push_back(paths.step("top.stage" + std::to_string(i), "", {}, false, false));
+
+    // Capture a small working set in one order, then walk it backwards.
+    std::vector<LogicPaths::Id> ids;
+    for (const auto from : steps)
+        for (size_t j = 0; j < 8; ++j)
+            ids.push_back(paths.join(from, steps[j]));
+    REQUIRE(paths.joins.size() == ids.size());
+    size_t reused = 0;
+    for (size_t i = ids.size(); i-- > 0;) {
+        const auto fragment = paths.join(steps[i / 8], steps[i % 8]);
+        REQUIRE(fragment != LogicPaths::missing);
+        const auto pair = paths.joins.at(fragment ^ LogicPaths::branch);
+        CHECK(pair.first == steps[i / 8]);
+        CHECK(pair.second == steps[i % 8]);
+        reused += fragment == ids[i];
+    }
+    CHECK(reused == ids.size());
+    CHECK(paths.joins.size() == ids.size());
+    CHECK_FALSE(paths.limited);
 }

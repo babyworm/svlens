@@ -1,0 +1,8 @@
+id,complete,healthy,init,late_orders,source_retained
+complete,1,1,0101,5,0
+waiting,0,1,0101,0,1
+error,1,0,0101,0,1
+clear_all,1,1,0000,5,0
+set_low,1,1,0001,5,0
+set_high,1,1,1000,5,0
+set_all,1,1,1111,5,0

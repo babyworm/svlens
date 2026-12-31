@@ -488,6 +488,37 @@ TEST_CASE("LibraryCell: FDRE instance recognized", "[ff][libcell]") {
     CHECK(found);
 }
 
+TEST_CASE("LibraryCell: only a cell without a body is known by its name", "[ff][libcell]") {
+    auto compilation = compileSV(R"(
+        module DFF_X1 (input logic D, CK, output logic Q);
+        endmodule
+
+        module my_dff (input logic D, CK, output logic Q);
+            always_ff @(posedge CK) Q <= D;
+        endmodule
+
+        module top_lib (input logic clk, d);
+            logic q, r;
+            DFF_X1 u_cell (.D(d), .CK(clk), .Q(q));
+            my_dff u_rtl (.D(d), .CK(clk), .Q(r));
+        endmodule
+    )");
+
+    ClockDatabase db;
+    ClockTreeAnalyzer analyzer(*compilation, db);
+    analyzer.analyze();
+
+    FFClassifier classifier(*compilation, db);
+    classifier.analyze();
+
+    std::vector<std::string> paths;
+    for (const auto& ff : classifier.getFFNodes()) {
+        paths.push_back(ff->hier_path);
+        CHECK(ff->domain);
+    }
+    CHECK(paths == std::vector<std::string>{"top_lib.u_cell", "top_lib.u_rtl.Q"});
+}
+
 TEST_CASE("LibraryCell: non-FF instance not recognized", "[ff][libcell]") {
     auto compilation = compileSV(R"(
         module BUF_X1 (input logic A, output logic Y);

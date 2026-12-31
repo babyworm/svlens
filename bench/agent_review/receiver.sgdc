@@ -1,0 +1,4 @@
+# Use only where the interface guarantees a destination-clocked allow.
+clock -name src -period 10 -domain A
+clock -name dst -period 13 -domain B
+input -name allow -clock dst

@@ -7,6 +7,7 @@
 #include "ReportGenerator.h"
 #include "UserChecker.h"
 #include "WaiverFilter.h"
+#include "sv-cdccheck/sdc_parser.h"
 
 #include <optional>
 #include <string>
@@ -22,6 +23,7 @@ void printConnWarning(const std::string& message);
 struct ConnInputs {
     WaiverFilter waivers;
     std::optional<ExpectSpec> expect;
+    std::optional<sv_cdccheck::SdcConstraints> sgdc;
     std::optional<ConventionRules> convention; // set when convention checking is on
     std::optional<std::vector<UserRule>> userRules;
     std::optional<DiffInput> baseline; // --diff baseline

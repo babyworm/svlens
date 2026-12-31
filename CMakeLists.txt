@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
-project(svlens VERSION 0.5.3 LANGUAGES CXX)
+project(svlens VERSION 0.5.5 LANGUAGES CXX)
 
 # C++20 required by slang library headers
 set(CMAKE_CXX_STANDARD 20)
@@ -182,17 +182,33 @@ endif()
 # Shared/common frontend library
 add_library(svlens-common-lib STATIC
     src/CommonCli.cpp
+    src/Gui.cpp
+    src/RtlContext.cpp
     src/CompilationSession.cpp
     src/cdc/filelist_parser.cpp
+    src/cdc/sdc_parser.cpp
 )
 target_include_directories(svlens-common-lib PUBLIC src include)
-target_link_libraries(svlens-common-lib PUBLIC slang::slang)
+target_link_libraries(svlens-common-lib PUBLIC slang::slang PRIVATE ${FMT_TARGET})
+
+# Inline the same offline network explorer in both standalone reports.
+foreach(_part IN ITEMS style.css model.js scene.js rtl.js bits.js path.js view.js launcher.py)
+    set(_asset "${CMAKE_CURRENT_SOURCE_DIR}/src/explorer/${_part}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_asset}")
+    get_filename_component(_name "${_part}" NAME_WE)
+    file(READ "${_asset}" "explorer_${_name}")
+endforeach()
+configure_file(src/explorer/network.html.in generated/network_explorer.inc @ONLY)
+file(CONFIGURE OUTPUT generated/launcher.inc CONTENT "R\"SVLENSPY(@explorer_launcher@)SVLENSPY\"" @ONLY)
+set_property(SOURCE src/HtmlReport.cpp src/cdc/report_generator.cpp
+    APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 # conn analysis library
 add_library(svlens-conn-lib OBJECT
     src/ConnRunner.cpp
     src/ConnRunnerUtils.cpp
     src/ConnectionExtractor.cpp
+    src/BitSupport.cpp
     src/StyleReachability.cpp
     src/StyleSyntaxScanner.cpp
     src/SourceTextScanner.cpp
@@ -226,18 +242,26 @@ target_link_libraries(svlens-conn-lib PUBLIC svlens-common-lib slang::slang ${FM
 add_library(svlens-cdc-lib OBJECT
     src/CdcRunnerUtils.cpp
     src/cdc/ast_utils.cpp
+    src/cdc/bit_model.cpp
     src/cdc/clock_rules.cpp
     src/cdc/clock_tree.cpp
     src/cdc/clock_yaml_parser.cpp
     src/cdc/connectivity.cpp
     src/cdc/declaration.cpp
+    src/cdc/delivery.cpp
     src/cdc/crossing_detector.cpp
     src/cdc/ff_classifier.cpp
+    src/cdc/fifo_pointer_review.cpp
+    src/cdc/fifo_review.cpp
+    src/cdc/gray_proof.cpp
+    src/cdc/hold_arrival.cpp
+    src/cdc/hold_review.cpp
+    src/cdc/hold_search.cpp
+    src/cdc/hold_waveform.cpp
     src/cdc/reconvergence.cpp
     src/cdc/reset_rules.cpp
     src/cdc/report_generator.cpp
     src/cdc/setup_checks.cpp
-    src/cdc/sdc_parser.cpp
     src/cdc/sync_verifier.cpp
     src/cdc/waiver.cpp
     src/CdcRunner.cpp
@@ -256,6 +280,7 @@ target_include_directories(svlens-metrics-lib PUBLIC src include)
 target_link_libraries(svlens-metrics-lib PUBLIC svlens-common-lib slang::slang ${FMT_TARGET})
 
 add_executable(svlens src/svlens_main.cpp)
+target_include_directories(svlens PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(svlens PRIVATE svlens-common-lib svlens-conn-lib svlens-cdc-lib svlens-metrics-lib ${FMT_TARGET})
 
 include(GNUInstallDirs)

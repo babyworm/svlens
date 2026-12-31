@@ -60,15 +60,15 @@ struct SdcMaxDelay {
 };
 
 /// Parsed static clock-to-clock SDC multicycle path: set_multicycle_path.
-/// A setup and a hold declaration for the same pair are the normal pair,
-/// not a conflict; `hold` distinguishes them. `start` records -start
-/// (launch-clock referenced) versus the default -end.
+/// Setup and hold declarations for one directed pair keep separate
+/// references. An omitted reference stays unspecified.
 struct SdcMulticyclePath {
     int cycles = 0;
     std::string from;
     std::string to;
     bool hold = false;
     bool start = false;
+    bool end = false; // appended so legacy five-field aggregates keep their meaning
 };
 
 /// A parser note tied to a line of the SDC file (malformed or ignored command)
@@ -77,10 +77,60 @@ struct SdcDiagnostic {
     std::string message;
 };
 
+struct SgdcSyncCell {
+    struct Filter {
+        std::string clock, domain;
+        std::optional<double> period;
+        bool empty() const { return clock.empty() && domain.empty() && !period; }
+    };
+    std::string module;
+    Filter from, to;
+    size_t line;
+};
+
+struct SgdcResetDef {
+    std::string path; // full elaborated path
+    bool high;
+    size_t line;
+    bool synchronous = false;
+};
+
+struct SgdcCaseAnalysisDef {
+    std::string path; // full elaborated path
+    bool high;
+    size_t line;
+};
+
+struct SgdcQuasiStaticDef {
+    std::string signal; // normalized source signal or glob pattern
+    size_t line;
+};
+
+struct SgdcPortClockDef {
+    std::string name, clock; // top-level port names
+    bool input;
+    size_t line;
+};
+
+struct SgdcPath {
+    std::string from;
+    std::string to;
+    size_t line;
+    bool required;
+};
+
+struct SdcCaseAnalysis {
+    std::string target;
+    std::string target_kind; // "ports", "pins" or "nets"
+    bool high;
+    size_t line;
+};
+
 /// Complete SDC constraints relevant to CDC analysis
 struct SdcConstraints {
     std::string error;                   // non-empty when the file could not be read
     std::vector<SdcDiagnostic> warnings; // malformed supported commands, unsupported commands
+    std::vector<SdcCaseAnalysis> case_analysis;
     std::vector<SdcClockDef> clocks;
     std::vector<SdcGeneratedClockDef> generated_clocks;
     std::vector<SdcClockGroup> clock_groups;
@@ -91,11 +141,18 @@ struct SdcConstraints {
     bool sgdc = false;
     size_t skipped_max_delays = 0;       // malformed or non-clock-pair set_max_delay commands
     size_t skipped_multicycle_paths = 0; // malformed or non-clock-pair set_multicycle_path commands
+    std::vector<SgdcResetDef> resets;
+    std::vector<SgdcResetSynchronizer> reset_synchronizers;
+    std::vector<SgdcSyncCell> sync_cells;
+    std::vector<SgdcCaseAnalysisDef> sgdc_case_analysis;
+    std::vector<SgdcQuasiStaticDef> quasi_statics;
+    std::vector<SgdcPortClockDef> port_clocks;
+    std::vector<SgdcPath> paths;
 };
 
 /// SDC file parser — extracts clock/reset constraints for CDC analysis.
 /// Supports a static subset of SDC (Tcl): create_clock,
-/// create_generated_clock, set_clock_groups (literal or get_clocks groups and a
+/// create_generated_clock, scalar set_case_analysis, set_clock_groups (literal or get_clocks groups and a
 /// static -include_generated_clocks selector), set_false_path, and
 /// clock-to-clock set_max_delay, and clock-to-clock set_multicycle_path.
 /// Commands may be split with backslash
@@ -107,7 +164,9 @@ class SdcParser {
 public:
     /// Parse an SDC file and return extracted constraints
     static SdcConstraints parse(const std::filesystem::path& sdc_path);
-    static SdcConstraints parseSgdc(const std::filesystem::path& path, const std::string& top);
+    enum class SgdcMode { Cdc, Connectivity };
+    static SdcConstraints parseSgdc(const std::filesystem::path& path, const std::string& top,
+                                    SgdcMode mode = SgdcMode::Cdc);
 
 private:
     /// Join backslash-continued lines, strip comments and a UTF-8 BOM, and

@@ -68,14 +68,78 @@ Delete it when the list is empty.
 ## 1. Open analysis limits
 
 cdc (each is documented where noted):
-- [ ] In a generate scope that writes part of `q`, a child instance whose
-  input port is fed from `q` still sees only that scope's flop; a crossing
-  from the other writers is missed (exit 0). The lookup is shared by every
-  reader (`findFFByName`'s parent-path rule). Documented in
-  `docs/schema/cdc_report.md`.
 - [ ] A function called through another instance's hierarchical name
   (`u_a.rd()`) is not followed; its crossing is missed.
 - [ ] Bodies of package, class and interface subroutines are not followed.
+- [ ] A crossing through a variable of a package or `$unit`, a signal that a nested
+  module writes in the module around it, a `ref` port or, out of a child, an
+  `inout` port that stands for an expression is missed (exit 0).
+- [ ] A first synchronizer stage that leaves the `--top` module through an interface
+  port is not reported as read (exit 0).
+- [ ] With `--ignore-unknown-modules`, cdc misses a second reader of the first
+  stage if it is a pin of an undefined module (`vendor_ip u(.x(s1));`). The
+  crossing can stay INFO `two_ff` (exit 0) even with `--extended-checks`,
+  which adds an INFO `Setup_blackbox` for the instance (see `docs/cli-help.md`).
+- [ ] The search for a synchronized enable (`mux_sync`) reads the conditions of the
+  loads. A hold after a load (`if (en) q <= data; if (pin) q <= q;`) or in a net
+  (`q_d = pin ? data : q;`) is not among them, so `pin` can be unsynchronized without
+  a finding. So can one that enables or clears a register in such a condition.
+- [ ] A long block that computes in its variables, such as about 400 steps of a 32-bit
+  CRC that is not in a loop, ends the tracking of their values (`MaxWork`). A
+  synchronizer that passes a variable of that block is then a VIOLATION, and a payload
+  that an `if` in the block reads can be a CAUTION `Ac_cdc15` instead of one.
+- [ ] A synchronizer made of sequential UDPs stays a VIOLATION. So do crossings
+  of a divided clock, a `prim_sync_reqack` or an async FIFO if their always blocks
+  are in generate blocks. Stricter, not missed.
+- [ ] Two lanes of a shift register written in a loop (`for (...) s[i] <= i == 0
+  ? {a, a} : s[i-1];`) copy the same source without an `Ac_cdc03` caution. So do
+  lanes that a function or a sign extension fills from one bit (`s <= $signed(a)`).
+  With `{b, a}` such a loop gets this caution although the two signals do not meet.
+- [ ] Reconvergence behind a shift register that a loop writes (`s[i] <= s[i-1];`) is
+  not searched if it has an enable, or if something reads a stage before its last; the
+  `rationale` of its crossing then says `Incomplete reconvergence analysis`. Written as
+  a concatenation or with a register for each stage it is searched. One shift register
+  for each bit of a bus (`s[i] <= {s[i][0], g[i]};`) gets no `Bus_coherency` caution if
+  it has an enable. The XOR of two stages of a shift register (`s[2] ^ s[1]`) gets no
+  `Ac_cdc14` caution.
+- [ ] A shift register whose bits a generate loop writes in one always block each,
+  or an array of packed structs whose first entry is written in part, counts two
+  stages at most. One in a packed struct counts none if its stages are the bits of
+  one member, or if a concatenation shifts a struct with a member of two bits or
+  more. Blocks in different generate scopes that write parts of one array in loops
+  share a path, so their crossings stay VIOLATIONs. Stricter, not missed.
+- [ ] Two forms of a synchronizer whose next value has a name of its own count no
+  stage: a shift register that is a part of a variable (`s[i] <= s_d[i];` in a generate
+  loop), and registers for each stage that an `always_comb` clears or holds
+  (`if (clear) s2_d = 0;`). Stricter, not missed.
+- [ ] A second stage that holds its value through a temporary in `always_ff`
+  (`n = s2; if (en) n = s1; s2 <= n;`) stays a VIOLATION. The direct
+  `if (en) s2 <= s1;` counts as a stage.
+- [ ] A shift register can stay a VIOLATION if an `always_ff` builds its next
+  value in a struct with two-bit fields (`n.m = a; n.s = r.m; r <= n;`) or
+  fills a two-dimensional module variable with separate assignments to
+  each bit (`n[1][0] = r[0][0]; n[1][1] = r[0][1];`). So can a generate loop
+  with one `always_ff` per lane that copies each stage through a temporary
+  (`m = r[i][0]; r[i][1] <= m;`).
+- [ ] A crossing into a flat shift register (`s <= {s[3:0], a};`) stays a VIOLATION
+  if a flop takes the last word by the index of a loop (`t[i] <= s[4+i];`) or by a
+  shift (`t <= s >> 4;`). A slice or a net does not have this effect. A pointer
+  synchronizer written as `(s << 3) | p` is a CAUTION `Ac_cdc02`, and the storage of
+  its async FIFO stays a VIOLATION. Stricter, not missed.
+- [ ] A clear or an enable as a `?:` makes a register no stage (`s1 <= rst ? 1'b0 : a;`,
+  `s2 <= en ? s1 : s2;`). With an `if` it is one, and so is a shift register in a
+  vector (`s <= rst ? '0 : {s[0], a};`). Stricter, not missed.
+- [ ] If two assignments of a block load the same bit, no bit of their targets is a copy:
+  `s[0]` is no stage in `s[1:0] <= m; if (c) s[1] <= k;`, and `m[1]` is none in
+  `m[1:0] <= {m[0], 1'b0}; m[0] <= a;` if `m` has more bits. Nor is a flop that reads
+  `r[0].v` if a loop loads the field of other rows with something else (`r[0].v <= a;`
+  and `for (int i = 1; i < 3; i++) r[i].v <= k;`). Stricter, not missed.
+- [ ] One statement that writes several flops, `{s, m} <= {f, g, g ^ h};`, has logic at
+  `g` for all of them, so it makes `s` no copy of `{f, g}`. A compound assignment to
+  a concatenation (`{f, c} >>= 1;`) is no copy, either. Stricter, not missed.
+- [ ] The storage of an async FIFO stays a VIOLATION beside an unpacked array that
+  synchronizes something else than a crossing, such as a reset, as it can be a second
+  memory. Stricter, not missed.
 - [ ] A task body that writes a module variable or a flop directly
   (`task t(); q <= a;`) is not modelled as its driver.
 - [ ] `--emit-sva` writes no assertion for a synchronizer stage written by a
@@ -88,6 +152,17 @@ cdc (each is documented where noted):
   nested calls read every argument, and a `return` inside a branch or loop
   makes the whole body do so; comb drivers and `--extended-checks` read the
   union of those reads. This over-reports rather than misses.
+- [ ] The payload hold check (`hold_check`) leaves 2,775 of 2,799 rows of a
+  top_earlgrey run `unproven` and finds that no payload bit reaches the others.
+  Runs of single blocks decide 130 rows and find 67 more that no payload bit
+  reaches ([numbers](docs/benchmarks/payload-hold-2026-12-23.md#opentitan-blocks)).
+  More effort does not help: the bus logic of the chip is in the cone of every
+  control. The search would have to replace such logic by free values and
+  expand it on demand, as it does with registers. Other limits are in
+  `docs/schema/cdc_report.md#payload-hold`.
+- [ ] `set_input_delay -clock` in SDC is ignored with a warning, so it gives an
+  input port no clock domain. The other open CDC tools that were compared use it
+  or accept it as a no-op.
 - [ ] A two-source logic function at a synchronizer input (`return a ^ b`)
   is a VIOLATION; the inline form is CAUTION Ac_cdc02. Stricter, not missed.
 - [ ] A `case` with a constant selector reads every arm, inline (`case
@@ -123,10 +198,19 @@ cdc (each is documented where noted):
   its declaration would merge the loop entries again.
 
 Known limits that are safe (a real crossing still fails) and documented:
-- mux_sync is not recognized when a load-condition term is a net or a port,
-  a synchronous reset input included (OpenTitan `pinmux_wkup`: 24 legitimate
-  captures stay VIOLATIONs).
-- The gray check accepts only a unit-step counter of the same domain.
+- The mux_sync pattern does not match when a load-condition term is a net or a
+  port, a synchronous reset input included, a field of a struct that no
+  assignment writes as a whole, or a bit of a vector other than a shift register
+  with one-bit stages. The payload hold check then has to prove the capture, and
+  a proof that depends on an unsettled port keeps the VIOLATION. OpenTitan
+  `pinmux_wkup` keeps 24: its RTL relies on software, and the check shows a
+  register write that breaks the hold.
+- A copy of the request is no enable either if a loop copies it between unpacked
+  structs, or if one register takes it from two stages of its chain
+  (`w <= {v[0], req_q2}; v <= w;`).
+- The gray check accepts only a counter of the same domain that stays or goes up
+  by one, except in a reset. A pointer that other logic can clear keeps its
+  CAUTION, as in PULP's `cdc_fifo_gray_clearable`.
 
 The following behaviors are documented on purpose. Change them only by
 decision:

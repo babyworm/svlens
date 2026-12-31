@@ -1,0 +1,9 @@
+id,Shared,CopyHigh,Debug,payload_q,tag_q
+exposed_low,1,1,1,tap,absent
+exposed_high,1,0,1,tap,absent
+copied_high,1,1,0,copy,absent
+copied_low,1,0,0,copy,absent
+separate_low,0,1,1,copy,raw
+separate_high,0,0,1,raw,copy
+uncopied_low,0,1,0,copy,raw
+uncopied_high,0,0,0,raw,copy

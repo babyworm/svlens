@@ -19,7 +19,7 @@ require_token() {
 }
 
 ROOT_HELP="$($SVLENS_BINARY --help)"
-require_token "$ROOT_HELP" "svlens help [conn|cdc|metrics|all]" "root help"
+require_token "$ROOT_HELP" "svlens help [check|conn|cdc|metrics|all]" "root help"
 require_token "$ROOT_HELP" "Quick start:" "root help"
 require_token "$ROOT_HELP" "Docs:" "root help"
 # root-18: the docs pointer must work for an installed binary, not only in a checkout.
@@ -45,7 +45,7 @@ for token in "Required:" "Common:" "Metrics-specific:" "Outputs:" "Examples:" "E
     require_token "$METRICS_HELP" "$token" "metrics help"
 done
 require_token "$METRICS_HELP" "docs/schema/metrics_report.md" "metrics help"
-require_token "$METRICS_HELP" "svlens metrics v0.5.3" "metrics help"
+require_token "$METRICS_HELP" "svlens metrics v0.5.5" "metrics help"
 # Both baseline warnings that cli-help.md and the schema describe.
 require_token "$METRICS_HELP" "by another svlens version is compared with a warning" "metrics help"
 require_token "$METRICS_HELP" "not record those options" "metrics help"
@@ -54,17 +54,17 @@ ALL_HELP="$($SVLENS_BINARY all --help)"
 for token in "Required:" "Common:" "Outputs:" "Examples:" "Exit Codes:" "Limitations:" "Notes:" "Docs:"; do
     require_token "$ALL_HELP" "$token" "all help"
 done
-require_token "$ALL_HELP" "svlens all v0.5.3" "all help"
+require_token "$ALL_HELP" "svlens all v0.5.5" "all help"
 require_token "$ALL_HELP" "metrics_report.json" "all help"
 
 # Backward compat: 'both' still works as alias
 BOTH_ALIAS="$($SVLENS_BINARY help both)"
-require_token "$BOTH_ALIAS" "svlens all v0.5.3" "both alias"
+require_token "$BOTH_ALIAS" "svlens all v0.5.5" "both alias"
 require_token "$BOTH_ALIAS" "Exit Codes:" "both alias"
 
 # root-15: one usage form per mode, identical in root help and the mode's help;
 # all mode shows the --metrics-* prefix.
-for mode in conn cdc metrics all; do
+for mode in check conn cdc metrics all; do
     line="$(grep -E "^  svlens $mode \[OPTIONS\]" <<<"$ROOT_HELP")"
     [ -n "$line" ] || { echo "FAIL: root help has no usage line for $mode" >&2; exit 1; }
     require_token "$line" "{-f <filelist> | <SV_FILES...>}" "root usage for $mode"
@@ -88,9 +88,9 @@ if [ "$BOTH_ALIAS" != "$("$SVLENS_BINARY" help all)" ]; then
 fi
 
 # gap-11: uniform subcommand help pages.
-for mode in conn cdc metrics all; do
+for mode in check conn cdc metrics all; do
     page="$("$SVLENS_BINARY" help "$mode")"
-    require_token "$(head -1 <<<"$page")" "svlens $mode v0.5.3 -- " "svlens help $mode header"
+    require_token "$(head -1 <<<"$page")" "svlens $mode v0.5.5 -- " "svlens help $mode header"
     require_token "$page" "-h, --help" "svlens help $mode"
     if grep -q "Severity::\|—" <<<"$page"; then
         echo "FAIL: svlens help $mode shows an internal name or an em dash" >&2
@@ -117,11 +117,11 @@ for case in "bogus|unknown mode" "help bogus|unknown help topic"; do
     args="${case%%|*}"
     # shellcheck disable=SC2086
     first="$("$SVLENS_BINARY" $args 2>&1 >/dev/null | head -1 || true)"
-    [ "$first" = "svlens: error: ${case#*|} 'bogus' (expected conn, cdc, metrics, or all)" ] ||
+    [ "$first" = "svlens: error: ${case#*|} 'bogus' (expected check, conn, cdc, metrics, or all)" ] ||
         { echo "FAIL: 'svlens $args' wording: $first" >&2; exit 1; }
 done
 # Each mode answers a bare invocation the same way: one error line naming its help.
-for mode in conn cdc metrics all; do
+for mode in check conn cdc metrics all; do
     set +e
     "$SVLENS_BINARY" "$mode" >"$TMP_HELP/out" 2>"$TMP_HELP/err"
     rc=$?

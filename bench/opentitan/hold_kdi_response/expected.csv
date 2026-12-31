@@ -1,0 +1,4 @@
+sender,write_enable,last_clear_edge,first_possible_edge,witness
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.nonce_out_q,nonce_reg_en,4,5,nonce.json
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.key_out_q,key_reg_en,5,6,key.json
+top_earlgrey.u_otp_ctrl.u_otp_ctrl_kdi.seed_valid_q,seed_valid_reg_en,10,11,seed_valid.json

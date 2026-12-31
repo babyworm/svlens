@@ -1,5 +1,28 @@
 # OpenTitan Benchmark for svlens
 
+For the pinned top_earlgrey review, see the [CDC sample and timing
+queues](cdc_audit/README.md), [conditional holds after reset](cdc_audit/top-earlgrey-postreset.md),
+[46 focused hold cases](cdc_audit/top-earlgrey-window.md),
+[Flash RMA completion and both LC synchronizer stages](hold_flash_completion/README.md),
+[USB data-hold through power-on reset](hold_usb_clocks/README.md),
+[USB clock-valid and ASIC timing profiles](hold_usb_ast/README.md),
+[USB clock roots, POR and divider feedback](hold_usb_roots/README.md),
+[USB parent event replay](hold_usb_divider/README.md),
+[CPU dump capture exclusion under cold boot assumptions](hold_cpu_controls/README.md),
+[Arbiter and FIFO controls at the Q/D pins](arbiter_control/README.md),
+[Ibex instruction cache writes through both SECDED encoders](icache_write/README.md),
+[Flash data, metadata and FIFO address pins in two banks](flash_write/README.md),
+[Write enable, address and data support for both SPI and USB RAM ports](dual_write/README.md),
+[Registered reads from single-port and dual-port RAMs](ram_read/README.md),
+[Masked RAM writes from register banks, a stack and request FIFOs](masked_ram/README.md),
+[I²C index, interrupt and retention pins](i2c_index/README.md),
+[Word selection in the request FIFO and byte adapter](word_index/README.md),
+[Shared and private register readback fields](csr_snapshot/README.md),
+[SPI command filter bank and receiver lanes](spi_filter/README.md),
+[FF path comparison with Yosys](mux_projection/README.md),
+[open output audit](conn_audit/README.md)
+and [external FIFO comparisons](../oss_fifo/README.md).
+
 Runs svlens against real OpenTitan RTL and records observed findings and wall
 time. `domain_pair_probes` are topology questions, not verified signal-level
 crossings; their presence count is not CDC recall or precision. Four manually
@@ -126,6 +149,31 @@ their previous connection findings. The sample retains 18 rows. The two
 new control paths were checked against Ibex counter selection and the
 pinmux wakeup filter input. All 20 sampled paths are confirmed.
 
+Tracking the address next to a constant parameter in the ROM port
+concatenation adds one direct and nine approximate paths. All 158,313
+prior rows remain in the 158,323-row report, including the same 20
+sampled rows. Three checks cover the low 12 bits from the address mux,
+the checker and the bus. The SoC now has 42 required and seven forbidden
+path checks. The 25,247 bit-flow gaps and 8,464 open outputs are unchanged.
+
+Mapping repeated operands, complements and transformed port inputs brought the
+report to 171,862 rows (73,972 direct and 97,890 approximate), with
+25,064 bit-flow gaps. The 8,464 warning paths and all 20 manually labeled
+connection rows are unchanged. None of the 13,540 added approximate rows
+entered that sample. One coarse row was replaced by bit-specific rows.
+The [connection audit](conn_audit/README.md#additional-lane-checks) checks
+808 added lanes separately. Conditional input ports then added 14 approximate paths
+across two flash banks, bringing the report to **171,876 rows**. All 46
+required and nine forbidden path checks pass. Both endpoints of each
+forbidden path occur elsewhere in the report. All 20 sample rows and
+their manual labels remain unchanged.
+
+The [selector and carry replay](conn_audit/README.md#connection-populations)
+has **189,904 rows** after compaction. It preserves all 46 required and
+nine forbidden checks. Five references require both the original data
+range and an additional unranged influence. Fourteen sample rows were
+retained and six new ones were verified against RTL.
+
 The SoC CDC report grows from 57,415 to 58,380 crossings (55,905 violations,
 2,207 cautions and 268 informational rows). These are structural candidates
 under inferred clocks. The other three CDC reports are unchanged. All six
@@ -154,8 +202,10 @@ rows). The counts describe structural findings, not confirmed defects.
 Two more source-backed references check both sides of the rule. The Ibex
 load/store unit's busy signal returns from a gated branch to its parent
 clock (`INFO`). SPI Host 0's command crosses from IO/4 to IO
-(`VIOLATION` until the transfer protocol is verified). All eight reference
-paths and roots match, as do all three pinned categories.
+(`CAUTION` under the current divided-clock policy). The SPI reference also
+requires the related-clock timing recommendation. Both clocks come from
+`clk_io_i`, but setup, hold and command stability still need verification.
+All eight reference paths and roots match, as do all three pinned categories.
 
 An independent source-derived recall probe walks Slang's elaborated AST for
 seven SoC IP scopes and enumerates single-bit or whole-width, one-dimensional
@@ -221,6 +271,27 @@ data-hold contract; the SoC pins a 2FF transfer, the same crossing's secondary
 FIFO Gray assertion, write/read FIFO no-step assertions, a req/ack contract,
 and a source-to-destination data-hold contract (6/6 references). All 975 SoC
 assert labels must link to JSON. None is a CDC safety verdict.
+
+## Check the I²C, word selection, readback and SPI filter pins
+
+Run the following on the pinned Earlgrey CDC graph from `--network-json`.
+An interactive `cdc_report.html` with the same graph also works.
+
+```sh
+python3 -B bench/opentitan/score_pins.py path/to/cdc_network.json --strict
+```
+
+The independent references cover 1,050 I²C and 27,136 word selection Q/D
+bit pairs. The readback reference scores 2,304 Q/D and role combinations
+separately, including data and control paths on the same pins. For the
+SPI filter, 256 launch FFs, two receiver bits and two roles give 1,024
+combinations. The SAT-checked filter has 256 active data paths.
+Missing graph edges stay in the denominator. Missing registers,
+partial traces and incomplete mappings invalidate the measurement.
+`--strict` also fails on any extra or missing pin. These counts measure
+structural paths. See the [word selection cases](word_index/README.md)
+for the separate tests of settled data influence and the limits of pin
+connectivity for CDC diagnosis.
 
 ## Quick Start
 
@@ -291,3 +362,181 @@ per-crossing structural classifications, and the power-manager period/root
 reference. The primary no-SDC CDC report and its
 root-label references remain separate. Period presence does not prove
 capture stability, path delay, phase, or reset safety.
+
+### Comparing payload checks across runs
+
+Use the same top, RTL, filelist, and declarations for both reports.
+
+```bash
+python3 -B bench/opentitan/hold_diff.py before/cdc_report.json after/cdc_report.json --csv transitions.csv
+```
+
+Add `--stops-csv stops.csv` for one row per endpoint pair with an unproven
+data-hold check in either report. Both CSVs use the final `resource_limit`
+in preference to an earlier `step_limit`. For each side, `kind` names the
+limiting resource and `limit` uses its units (e.g. depth, BDD nodes or steps).
+`budget`, `spent` and `requested` are search steps. `peak_rings` and
+`tracked_bits` describe that same attempt. Blank fields mean unavailable,
+including ambiguous matches. Zero is a reported value.
+
+Use `--require-same-pairs` for controlled experiments. The command writes
+the CSV and then fails if the multiset of all raw endpoint pairs changes,
+or a checked pair goes missing, becomes ambiguous, gains or loses a check.
+This option compares endpoints, not paths through intermediate logic.
+
+The CSV joins the union of checked source and destination pairs. It keeps
+missing paths, paths without a hold check and ambiguous matches separate
+from proven stability, excluded bit paths, violations and conditional
+witnesses. For unresolved checks it records the phase that exhausted the
+budget. These counts measure changes in the tool's evidence. Independent
+labels and an independently selected population are needed to measure
+accuracy and missed paths.
+
+See the [timer counterexample](hold_timer/README.md) before classifying
+an interrupt as quasi-static during a write-free interval.
+
+### Operating-mode experiments
+
+The [main clock enabled](cdc_audit/top-earlgrey-main-on.md),
+[steady active](cdc_audit/top-earlgrey-active.md),
+[reset mode](cdc_audit/top-earlgrey-reset-modes.md) and
+[idle CSR and OTP](cdc_audit/top-earlgrey-csr-idle.md) profiles keep the
+declarations-only run as a control. Compare exact FF pairs and retain the
+SGDC with each result. The [independent retention test](hold_active/README.md)
+uses the pinned RTL to check both active operation and sleep entry.
+
+### Independent Earlgrey endpoint and hold references
+
+The sampled population comes from the pinned RTL. Prepare the OpenTitan
+checkout and filelist above. From the repository root, with Yosys and
+the Slang plugin on PATH, build the reference before scoring a completed
+top_earlgrey CDC report.
+
+```bash
+b=bench/opentitan
+out=build/earlgrey-hold
+python3 -B "$b/hold_discovery/discover.py" --output "$out/discovery"
+python3 -B "$b/hold_cases/extract.py" "$out/formal"
+python3 -B "$b/hold_plic/plic.py" --output "$out/plic"
+python3 -B "$b/hold_gateway/gateway.py" --output "$out/gateway"
+python3 -B "$b/hold_pwm/prove_pwm.py" "$out/pwm"
+python3 -B "$b/hold_reference.py" "$out" after/cdc_report.json --gateway --csv "$out/reference.csv"
+```
+
+The extractors fix 730 connected FF pairs, 256 disjoint controls and 75
+same-clock-net PLIC pairs. Counts aggregate bit lanes with the same two
+register names. The last 75 are outside the crossing denominator. Omitting `--gateway`
+reproduces the earlier sample of 460 connected pairs.
+Clock nets can be distinct while sharing a root. A match checks the
+reported pair even if a declaration changed its severity.
+
+* [SPI filter](hold_discovery/README.md) supplies 256 connected pairs and
+  all 256 disjoint controls. Its SAT experiment switches the write policy.
+* [PLIC](hold_plic/README.md) supplies 135 pairs on distinct clock nets.
+  The [active and pending banks](hold_gateway/README.md) add 270 pairs
+  with SAT checks for both trigger modes and late input changes.
+* [PWM](hold_pwm/README.md) supplies 57 pairs covering 536 first-stage
+  bits. Two bounded schedules test a late write and a no-write control.
+* [Power manager](hold_cases/README.md) supplies 12 pairs. The reduced
+  interface has separate ABC PDR results with and without a busy lock.
+
+Count a missing connected pair as a miss even if both names disappear.
+Inspect a reported exclusion of a known connection separately. A missing
+disjoint pair counts as absent only if both endpoints occur in their
+expected roles elsewhere. Duplicate matches stay ambiguous. For an
+unambiguous sample, count misses and incorrect exclusions over all
+connected pairs, and extra pairs over disjoint controls. Report unknown
+and ambiguous counts before publishing any rate. The control group
+covers SPI alone. These are path detection measures. Neither these
+rates nor a direct D input determine source stability on the full chip.
+
+The [first SRAM acknowledgement](hold_probe/README.md) compares the
+data-hold window with delivery of the original value. A single synthetic
+rewrite at the earliest eligible edge can precede that window.
+
+Additional checks isolate one edge in [USB](hold_usb/README.md),
+[Ibex](hold_ibex/README.md) and [the TAPs](hold_tap/README.md).
+They cover specific data routes and leave later state, clocks and
+asynchronous reset effects separate. Each case directory documents its
+input hashes, assumptions, controls and reproduction steps.
+
+The [Ibex decoder reference](hold_ibex_guard/README.md) enumerates 198
+pairs for three selected senders, including receivers without a structural
+route. Its [replay](hold_ibex_replay/README.md) exercises three CSR banks
+with the original decoder and a mutation that allows overlapping requests.
+The [flash reference](hold_flash/README.md) checks two mask and two FIFO
+banks separately. A reset-free observation of a FIFO does not settle its
+behavior across an asynchronous reset. Report these targeted checks
+separately from the 730-pair structural sample.
+
+To score that separate population, use a clean output directory and
+the same pinned source checkout. The three extractors run without a
+detector report.
+
+```bash
+b=bench/opentitan
+out=build/earlgrey-edge
+python3 -B "$b/hold_ibex_guard/guard.py" --output "$out/ibex"
+python3 -B "$b/hold_flash/flash.py" "$out/mask"
+python3 -B "$b/hold_flash/flash.py" --fifo "$out/fifo"
+python3 -B "$b/hold_reference.py" "$out" after/cdc_report.json --one-edge --csv "$out/results.csv"
+```
+
+The 202 rows include 184 blocked structural paths, 6 open cases and
+12 absent routes. `proof` is the reference label. `open` carries no
+stability label. `result` describes the detector's structural match.
+A missing structural pair is a `miss`, even when the reference blocks it.
+A reported one-edge exclusion is `excluded` with `hold=no_path`.
+A `hit` can still have `hold=unproven`. Keep the FIFO reset assumption
+separate and do not use these targeted samples to estimate chip-wide
+violation rates.
+
+### Score the 850 USB, keymgr and flash guard pairs
+
+Run the four pinned extractors independently of the detector. Keep their
+output separate from the 202-pair sample above.
+
+```bash
+b=bench/opentitan
+out=build/earlgrey-guards
+python3 -B "$b/hold_keymgr_guard/guard.py" --output "$out/keymgr"
+python3 -B "$b/hold_usb_guard/guard.py" --output "$out/usb"
+python3 -B "$b/hold_flash/word_count.py" "$out/word"
+python3 -B "$b/hold_flash/ctrl_guard.py" "$out/flash_ctrl"
+python3 -B "$b/hold_reference.py" "$out" after/cdc_report.json --guards --csv "$out/results.csv"
+```
+
+The independent labels include 168 blocked pairs, 107 open paths,
+573 absent paths and 2 [split-sensitive USB pairs](hold_usb_guard/README.md).
+The latter have equal outputs for coherent selects but a SAT witness
+when the selects differ. A no-path verdict on either is a
+`false_exclusion`. The witness alone does not establish reset reachability.
+
+Keep `miss` and `ambiguous` in the output. For absent controls, count a
+missing pair as `absent` only if the report includes the source and
+destination in their respective roles somewhere in the design. Otherwise
+the result is `unknown`. A structural hit can be INFO under a declaration.
+Inspect the original report for warning severity and assumptions.
+
+### Replay unresolved holds in the containing IP
+
+With the same filelist, run each supported IP once and keep the complete
+population, including crossings between IPs, in `ip.csv`.
+
+```bash
+python3 -B bench/opentitan/hold_ip.py after/cdc_report.json \
+    --binary build/svlens --output build/earlgrey-hold/ip
+```
+
+The replay requires both hierarchical names and RTL driver locations to
+match. Use the same working directory for both runs. It uses module defaults,
+free input ports and no SoC declarations or timing constraints. An explicit
+top-level parameter assignment is flagged as `overrides_unchecked`.
+Local results leave the SoC verdict unchanged. Check any witness against
+the parent connections and discharge reset and clock assumptions before
+applying a proof to the full chip.
+
+For pwrmgr, [accepted bus writes](hold_cases/README.md#check-the-original-register-bus)
+exercise both sides of the request. The [power-up cause proof](hold_cause/README.md)
+checks both bits of a separate return path under arbitrary clock ordering.
+These focused checks are separate from the endpoint sample above.

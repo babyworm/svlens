@@ -1,0 +1,9 @@
+dest,from_lsb,repeat
+reduce0_q,01t,1
+reduce1_q,01t,1
+reduce2_q,01t,1
+select0_q,1t,1
+select1_q,0t,1
+same_q,01,1
+slices_q,0 1,4096
+overlap_q,0 1,4096

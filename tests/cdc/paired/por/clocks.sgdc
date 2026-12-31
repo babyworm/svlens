@@ -1,0 +1,4 @@
+current_design top
+clock -name top.clk_a -domain A -period 10 -edge {0 5}
+clock -name top.clk_b -domain B -period 12 -edge {0 6}
+reset -name top.por_n -value 0

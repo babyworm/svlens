@@ -1,6 +1,8 @@
 #include "reset_rules.h"
+#include "PackedOperands.h"
 
 #include "instance_members.h"
+#include "row_range.h"
 #include "slice_writers.h"
 #include "sv-cdccheck/ast_utils.h"
 #include "sv-cdccheck/clock_tree.h"
@@ -26,6 +28,7 @@
 #include <charconv>
 #include <map>
 #include <set>
+#include <string_view>
 #include <unordered_set>
 
 namespace sv_cdccheck {
@@ -35,17 +38,22 @@ using namespace slang::ast;
 using Paths = std::vector<std::string>;
 
 std::string reference(const Expression& expr) {
-    if (expr.kind == ExpressionKind::NamedValue || expr.kind == ExpressionKind::HierarchicalValue) {
-        const auto& symbol = expr.as<ValueExpressionBase>().symbol;
-        if (symbol.kind != SymbolKind::Parameter && symbol.kind != SymbolKind::EnumValue)
-            return symbol.getHierarchicalPath();
+    if (const auto& value = throughGetters(expr); &value != &expr)
+        return reference(value);
+    if (const auto* inside = modportValue(expr))
+        return reference(*inside);
+    if (const auto* symbol = namedSignal(expr)) {
+        if (symbol->kind != SymbolKind::Parameter && symbol->kind != SymbolKind::EnumValue)
+            return symbol->getHierarchicalPath();
     } else if (const auto* field = expr.as_if<MemberAccessExpression>()) {
         auto base = reference(field->value());
         if (!base.empty())
             return base + "." + std::string(field->member.name);
-    } else if (const auto* sel = expr.as_if<ElementSelectExpression>()) {
-        if (const auto bit = selectedIndices(expr, sel->value())) {
-            auto base = reference(sel->value());
+    } else if (expr.kind == ExpressionKind::ElementSelect ||
+               (expr.kind == ExpressionKind::RangeSelect && expr.type->getBitWidth() == 1)) {
+        const auto& value = selectedBase(expr);
+        if (const auto bit = selectedIndices(expr, value)) {
+            auto base = reference(value);
             if (!base.empty())
                 return base + "[" + std::to_string(bit->left) + "]";
         }
@@ -81,6 +89,10 @@ std::optional<bool> constantBit(const Expression& expr) {
 // Translate a level through only transparent scalar operations. In particular,
 // a runtime mux cannot be collapsed to either of the resets feeding it.
 Level level(const Expression& expr, bool high) {
+    if (const auto& value = throughGetters(expr); &value != &expr)
+        return level(value, high);
+    if (const auto* inside = modportValue(expr))
+        return level(*inside, high);
     if (const auto* conv = expr.as_if<ConversionExpression>()) {
         if (conv->operand().type->getBitWidth() == 1)
             return level(conv->operand(), high);
@@ -113,16 +125,27 @@ void reads(const Expression& expr, Paths& paths) {
         else
             self.visitDefault(input);
     };
-    auto visitor = makeVisitor([&](auto& self, const NamedValueExpression& e) { add(self, e); },
-                               [&](auto& self, const HierarchicalValueExpression& e) { add(self, e); },
-                               [&](auto& self, const MemberAccessExpression& e) { add(self, e); },
-                               [&](auto& self, const ElementSelectExpression& e) { add(self, e); },
-                               [&](auto& self, const ConditionalExpression& e) {
-                                   if (const auto* side = e.knownSide())
-                                       side->visit(self);
-                                   else
-                                       self.visitDefault(e);
-                               });
+    auto visitor = makeVisitor(
+        [&](auto& self, const ValueExpressionBase& e) {
+            if (const auto* inside = modportValue(e))
+                inside->visit(self);
+            else if (auto name = reference(e); !name.empty())
+                paths.push_back(std::move(name));
+        },
+        [&](auto& self, const MemberAccessExpression& e) { add(self, e); },
+        [&](auto& self, const ElementSelectExpression& e) { add(self, e); },
+        [&](auto& self, const CallExpression& e) {
+            if (const auto& value = throughGetters(e); &value != &e)
+                value.visit(self);
+            else
+                self.visitDefault(e);
+        },
+        [&](auto& self, const ConditionalExpression& e) {
+            if (const auto* side = e.knownSide())
+                side->visit(self);
+            else
+                self.visitDefault(e);
+        });
     expr.visit(visitor);
 }
 
@@ -136,6 +159,7 @@ struct Driver {
 struct Usage {
     Level test;
     std::optional<bool> asyncHigh;
+    bool clockedCopies = true;
     Paths data, controls;
     // Empty means that the async branch covers the complete register.
     std::vector<std::pair<int, int>> resetBits;
@@ -154,6 +178,7 @@ struct ResetGraph {
     std::vector<const ConditionalStatement*> conditionals;
     std::unordered_map<std::string, Driver> drivers;
     std::unordered_map<std::string, const FFNode*> flops;
+    std::unordered_map<const ProceduralBlockSymbol*, std::vector<const FFNode*>> parts; // of a variable each
     std::unordered_map<const FFNode*, Level> pins;
 
     void driver(const std::string& name, const Expression& value, const std::vector<const Expression*>& guards = {},
@@ -164,7 +189,7 @@ struct ResetGraph {
             const auto& type = target ? *target : *value.type;
             const auto* bundle = type.getCanonicalType().as_if<PackedStructType>();
             const auto& rhs = value.unwrapImplicitConversions();
-            const auto parts = positionalOperands(rhs);
+            const auto parts = svlens::inDeclarationOrder(rhs, positionalOperands(rhs));
             if (!bundle) {
                 // Preserve declared indices even for ascending packed ranges.
                 // Only scalar operands can independently drive reset pins here.
@@ -276,8 +301,8 @@ struct ResetGraph {
 
     // Split the outer guard only. A second use of the same signal inside
     // the functional branch is a genuine enable or data dependency.
-    void sequential(const TimedStatement& timed, const Scope& scope) {
-        const auto* body = &timed.stmt;
+    void sequential(const TimedStatement& timed, const Scope& scope, DynamicWriters& dynamic) {
+        const auto* body = &calledBody(timed.stmt);
         while (const auto* block = body->as_if<BlockStatement>())
             body = &block->body;
         const auto* branch = body->as_if<ConditionalStatement>();
@@ -305,17 +330,27 @@ struct ResetGraph {
             collectAssignments(*branch->ifFalse, writes);
 
         const SliceWriters writers(scope, writes);
-        const auto prefix = scope.asSymbol().getHierarchicalPath() + ".";
+        const auto path = scope.asSymbol().getHierarchicalPath();
         for (size_t i = 0; i < writes.size(); ++i) {
             const auto& write = writes[i];
             if (!write.target || !write.assignment)
                 continue;
-            const auto it = flops.find(prefix + write.lhs_name + writers.fixedSuffix(write.lhs_name, *write.target));
-            if (it == flops.end())
+            const auto name = write.lhs_name + writers.suffix(write.lhs_name, *write.target, dynamic);
+            const auto it = flops.find(registerPath(path, name, *write.target));
+            if (it == flops.end()) {
+                if (write.value && !write.assignment->isNonBlocking()) // stored for the rest of the block, as in a wire
+                    driver(reference(*write.target), *write.value, write.guards, write.target->type);
                 continue;
+            }
             const auto* ff = it->second;
             auto& use = uses[ff];
             use.test = test;
+            // A blocking update can propagate through two stages on one edge.
+            use.clockedCopies &= write.assignment->isNonBlocking() && !write.assignment->timingControl && events &&
+                                 std::ranges::all_of(events->events, [](const auto* item) {
+                                     const auto* edge = item->template as_if<SignalEventControl>();
+                                     return edge && !edge->iffCondition;
+                                 });
             if (ff->clock_path != test.path)
                 use.asyncHigh = asyncHigh;
             const auto& value = write.value ? *write.value : write.assignment->right();
@@ -325,6 +360,18 @@ struct ResetGraph {
                     reads(*guard, use.controls);
             if (test.path.empty())
                 continue;
+            const bool plain = write.guards.empty() && write.value && !write.assignment->isCompound();
+            // `st <= '0` writes the flops of its fields as well.
+            const auto bits = writtenBits(*write.target);
+            if (const auto fields = parts.find(ff->block); bits && fields != parts.end())
+                for (const auto* part : fields->second)
+                    if (part != ff && part->variable == ff->variable && bits->first <= part->parts.front().first &&
+                        part->parts.back().second <= bits->second) {
+                        auto& side = uses[part].sides[i < split ? 1 : 0];
+                        ++side.writes;
+                        if (plain && constantBit(value) == false)
+                            side.constant = false;
+                    }
             auto& side = use.sides[i < split ? 1 : 0];
             if (ff->width > 1 && use.asyncHigh && (i < split) == (*use.asyncHigh == test.high) &&
                 (!side.writes || !use.resetBits.empty())) {
@@ -335,7 +382,7 @@ struct ResetGraph {
                     use.resetBits.clear();
             }
             ++side.writes;
-            if (write.guards.empty() && write.value && !write.assignment->isCompound()) {
+            if (plain) {
                 side.rhs = &value;
                 if (ff->width == 1) {
                     side.constant = constantBit(value);
@@ -361,15 +408,20 @@ struct ResetGraph {
     }
 
     void scope(const Scope& scope) {
+        DynamicWriters dynamic(scope);
         for (const auto& member : instanceMembers(scope)) {
             if (const auto* child = member.as_if<InstanceSymbol>()) {
                 for (const auto* connection : child->getPortConnections()) {
                     if (!connection || connection->port.kind != SymbolKind::Port)
                         continue;
                     const auto& port = connection->port.as<PortSymbol>();
-                    if (port.direction == ArgumentDirection::In && port.internalSymbol)
-                        if (auto* value = connection->getExpression())
-                            driver(port.internalSymbol->getHierarchicalPath(), *value, {}, &port.getType());
+                    if (port.direction != ArgumentDirection::In)
+                        continue;
+                    const auto* value = connectionOf(*child, *connection);
+                    if (const auto* part = port.getInternalExpr(); value && part)
+                        driver(reference(*part), *value, {}, &port.getType());
+                    else if (value && port.internalSymbol)
+                        driver(port.internalSymbol->getHierarchicalPath(), *value, {}, &port.getType());
                 }
                 this->scope(child->body);
             } else if (const auto* gen = member.as_if<GenerateBlockSymbol>()) {
@@ -392,7 +444,7 @@ struct ResetGraph {
                     if (!levelSensitive(timed->timing)) {
                         if (block->procedureKind == ProceduralBlockKind::AlwaysFF ||
                             block->procedureKind == ProceduralBlockKind::Always)
-                            sequential(*timed, scope);
+                            sequential(*timed, scope, dynamic);
                         continue;
                     }
                     body = &timed->stmt;
@@ -428,6 +480,8 @@ struct ResetGraph {
             flops[node->hier_path] = node.get();
             if (!node->declared_path.empty())
                 flops[node->declared_path] = node.get();
+            if (node->variable && !node->parts.empty())
+                parts[node->block].push_back(node.get());
         }
         for (auto* top : compilation.getRoot().topInstances)
             if (top)
@@ -607,7 +661,7 @@ Chain releaseChain(const ResetGraph& graph, const Level& pin, const FFNode* stag
             break;
         const auto& use = it->second;
         const auto test = graph.root(use.test);
-        if (test.path != reset.path)
+        if (test.path != reset.path || !use.clockedCopies)
             break;
         const auto& assertion = use.sides[test.high == reset.high];
         const auto& capture = use.sides[test.high != reset.high];
@@ -635,8 +689,71 @@ Chain releaseChain(const ResetGraph& graph, const Level& pin, const FFNode* stag
 
 struct Fanout {
     Level pin;
+    const SgdcResetSynchronizer* external = nullptr;
     const FFNode* dest = nullptr;
     int count = 0;
+    Paths receivers;
+    std::string localPin;
+    Paths syncStarts;
+    std::vector<const FFNode*> localBuses;
+    std::vector<const FFNode*> parallelStarts;
+    const FFNode* jointStart = nullptr;
+};
+
+// A boundary assumption applies only along a transparent route through
+// the named output. A sibling pin can have the same reset root and level.
+struct ExternalReleases {
+    std::unordered_map<std::string, std::pair<const SgdcResetSynchronizer*, const ClockSource*>> outputs;
+
+    ExternalReleases(const ClockDatabase& db, const std::unordered_set<std::string>& inputs) {
+        if (db.sgdc_reset_synchronizers.empty())
+            return;
+        std::unordered_map<std::string, const ClockSource*> clocks;
+        for (const auto& source : db.sources) {
+            if (source->declaration != ClockSource::Declaration::Sgdc)
+                continue;
+            for (const auto& name : {source->origin_signal, source->name}) {
+                if (auto [it, added] = clocks.emplace(name, source.get()); !added && it->second != source.get())
+                    it->second = nullptr;
+            }
+        }
+        for (const auto& rule : db.sgdc_reset_synchronizers) {
+            if (rule.path == rule.reset)
+                continue; // A source cannot be its own synchronization point.
+            const auto clock = clocks.find(rule.clock);
+            const auto output = db.sgdc_reset_pins.find(rule.path);
+            // The port inventory lists a packed input once. The alias
+            // match below must still identify the exact declared bit.
+            const auto port = rule.reset.substr(0, rule.reset.find('['));
+            if (clock != clocks.end() && clock->second && inputs.contains(port) && output != db.sgdc_reset_pins.end() &&
+                output->second.path == rule.reset && output->second.high == rule.high)
+                outputs.emplace(rule.path, std::pair{&rule, clock->second});
+        }
+    }
+
+    const SgdcResetSynchronizer* match(const ResetGraph& graph, const FFNode& node, const Level& root) const {
+        if (outputs.empty() || node.domain->edge != Edge::Posedge)
+            return nullptr;
+        const auto* reset = graph.clocks.declaredReset(node);
+        if (!reset || reset->path != root.path)
+            return nullptr;
+        auto pin = node.async_guard;
+        for (size_t hops = 0; hops <= graph.drivers.size(); ++hops) {
+            if (graph.clocks.ambiguous_reset_routes.contains(pin.path))
+                return nullptr;
+            if (const auto it = outputs.find(pin.path); it != outputs.end()) {
+                const auto& [rule, clock] = it->second;
+                if (clock == node.domain->source && rule->reset == root.path && rule->high == pin.high)
+                    return rule;
+            }
+            const auto driver = graph.drivers.find(pin.path);
+            if (driver == graph.drivers.end() || driver->second.alias.path.empty())
+                break;
+            const auto& alias = driver->second.alias;
+            pin = {alias.path, pin.high != alias.high};
+        }
+        return nullptr;
+    }
 };
 
 bool logic(const ResetGraph& graph, const Fanout& group, std::vector<CrossingReport>& reports) {
@@ -791,9 +908,95 @@ void usage(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>>& 
     }
 }
 
-void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>>& nodes, int requiredStages,
-              std::vector<CrossingReport>& reports) {
-    std::map<std::tuple<std::string, bool, std::string, Edge>, Fanout> pins;
+// A primary input can enter through logic before a pair of registers.
+// Include its reset pins in the review without crediting a data synchronizer.
+bool inputPair(const ResetGraph& graph, const FFNode& second, const std::unordered_set<std::string>& inputs) {
+    const auto* first = second.copied_from;
+    if (!first || first->width != 1 || !first->samples_input || first == &second || !second.nonblocking_copy ||
+        !first->domain || first->domain != second.domain || !graph.pins.contains(first) ||
+        !graph.pins.contains(&second) || graph.pins.at(first) != graph.pins.at(&second))
+        return false;
+    const auto it = graph.uses.find(first);
+    if (it == graph.uses.end() || !it->second.clockedCopies || !it->second.asyncHigh)
+        return false;
+    const auto& use = it->second;
+    const auto& load = use.sides[*use.asyncHigh != use.test.high];
+    return load.writes == 1 && load.rhs && std::ranges::any_of(use.data, [&](const std::string& name) {
+               return inputs.contains(graph.root({name}).path);
+           });
+}
+
+// Inverting fixed lanes preserves parallel release exposure. Never
+// count this as an unmodified second stage in the data synchronizer.
+bool fixedXorPair(const ResetGraph& graph, const FFNode& first, const FFNode& second) {
+    auto use = graph.uses.find(&second);
+    if (first.width != second.width || use == graph.uses.end() || !use->second.clockedCopies ||
+        !use->second.asyncHigh || !use->second.resetBits.empty())
+        return false;
+    const auto& capture = use->second.sides[*use->second.asyncHigh != use->second.test.high];
+    if (capture.writes != 1 || !capture.rhs)
+        return false;
+    const auto* op = capture.rhs->as_if<BinaryExpression>();
+    if (!op || op->op != BinaryOperator::BinaryXor)
+        return false;
+    auto matches = [&](const Expression& data, const Expression& mask) {
+        const auto* signal = namedSignal(data);
+        const auto* bits = mask.getConstant();
+        return signal && graph.flop(signal->getHierarchicalPath()) == &first &&
+               data.type->getBitWidth() == static_cast<unsigned>(first.width) && bits && bits->isInteger() &&
+               !bits->hasUnknown() && bits->integer().getBitWidth() == static_cast<unsigned>(first.width);
+    };
+    return matches(op->left(), op->right()) || matches(op->right(), op->left());
+}
+
+// A clock-local register pair can also release its parallel lanes on
+// different cycles. Require a full copy and exclude feedback or a split
+// first stage. Never infer multiple live lanes from register width alone.
+std::unordered_set<const FFNode*> localBusPairs(const ResetGraph& graph, const std::vector<FFEdge>& edges,
+                                                const std::vector<OutputRoute>& outputs) {
+    std::unordered_set<const FFNode*> starts, driven, otherUses;
+    for (const auto& tap : outputs)
+        otherUses.insert(tap.source);
+    for (const auto& edge : edges) {
+        const auto* first = edge.source;
+        const auto* second = edge.dest;
+        if (!first || !second || first->width < 2)
+            continue;
+        if (!edge.indexed_write && !edge.bit_mapping_missing &&
+            std::ranges::any_of(edge.bit_routes, [](const BitRoute& lane) {
+                return !lane.control && lane.src_hi - lane.src_lo > 1 && lane.dst_hi - lane.dst_lo > 1;
+            }))
+            driven.insert(second);
+        // The slice classifier proves a bijection. Reordering preserves
+        // independent reset lanes, but repeated or dropped bits do not
+        // establish a full second capture.
+        const bool permuted =
+            !second->partial_slices && !second->slice_input.empty() && graph.flop(second->slice_input) == first &&
+            first->width == second->width && !edge.indexed_write && !edge.bit_mapping_missing && !edge.reconvergent &&
+            !edge.bit_routes.empty() &&
+            std::ranges::all_of(edge.bit_routes, [](const BitRoute& lane) { return !lane.control && lane.positional; });
+        if (!first->domain || first->domain != second->domain || first == second || !first->nonblocking_copy ||
+            first->drives_event_or_primitive || !graph.pins.contains(first) || !graph.pins.contains(second) ||
+            graph.pins.at(first) != graph.pins.at(second) ||
+            (!(second->nonblocking_copy && second->copied_from == first) && !permuted &&
+             !fixedXorPair(graph, *first, *second))) {
+            otherUses.insert(first);
+            continue;
+        }
+        if (!starts.insert(first).second)
+            otherUses.insert(first);
+    }
+    std::erase_if(starts, [&](const FFNode* ff) {
+        return otherUses.contains(ff) || (ff->input_port.empty() && !driven.contains(ff));
+    });
+    return starts;
+}
+
+void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>>& nodes,
+              const std::vector<FFEdge>& edges, int requiredStages, const StructuralSummary& summary,
+              std::vector<CrossingReport>& reports, const std::vector<OutputRoute>& outputs) {
+    std::unordered_set<const SgdcResetSynchronizer*> accepted;
+    std::map<std::tuple<std::string, bool, std::string, Edge, std::string_view>, Fanout> pins;
     std::unordered_map<std::string, Chain> chains;
     std::unordered_set<const FFNode*> stages;
     for (const auto& node : nodes) {
@@ -810,17 +1013,83 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         }
     }
 
+    std::unordered_map<std::string, bool> firstStages;
+    std::unordered_set<const FFNode*> protectedStages, localBuses;
+    std::unordered_set<std::string> inputs;
+    if (!graph.clocks.sgdc_resets.empty()) {
+        localBuses = localBusPairs(graph, edges, outputs);
+        for (const auto& c : reports)
+            if (((c.sync_stages && *c.sync_stages >= 2) || c.rule == "Bus_coherency") &&
+                c.relationship == "asynchronous")
+                firstStages[c.dest_signal] |= c.parallel_capture || c.rule == "Bus_coherency";
+        for (const auto& port : summary.ports)
+            if (port.input)
+                inputs.insert(port.port);
+        // A scalar input pair also needs an isolated first stage. Keep
+        // existing CDC evidence separate from this extra input-port check.
+        std::unordered_map<const FFNode*, const FFNode*> inputUses;
+        for (const auto& edge : edges) {
+            const auto* first = edge.source;
+            if (!first || first->width != 1 || !first->samples_input || first->drives_event_or_primitive)
+                continue;
+            if (auto [it, single] = inputUses.emplace(first, edge.dest); !single)
+                it->second = nullptr;
+        }
+        for (const auto& tap : outputs)
+            inputUses.erase(tap.source);
+        for (const auto& [first, second] : inputUses)
+            if (second && second->copied_from == first && inputPair(graph, *second, inputs))
+                firstStages.try_emplace(first->hier_path, false);
+        for (const auto& [_, chain] : chains)
+            if (chain.depth >= requiredStages)
+                protectedStages.insert(chain.stages.begin(), chain.stages.end());
+    }
+
+    const ExternalReleases external(graph.clocks, inputs);
     for (const auto& node : nodes) {
         if (!graph.pins.contains(node.get()) || !node->domain)
             continue;
         const auto& pin = graph.pins.at(node.get());
-        auto& group = pins[{pin.path, pin.high, node->domain->canonical_name, node->domain->edge}];
+        const auto* model = stages.contains(node.get()) ? nullptr : external.match(graph, *node, pin);
+        auto& group = pins[{pin.path, pin.high, node->domain->canonical_name, node->domain->edge,
+                            model ? std::string_view(model->path) : std::string_view{}}];
+        group.external = model;
         if (!group.dest || (stages.contains(group.dest) && !stages.contains(node.get()))) {
             group.pin = pin;
             group.dest = node.get();
         }
         ++group.count;
+        const auto* reset = graph.clocks.declaredReset(*node);
+        // The SGDC declaration may be on a local alias. Only include
+        // receivers reached by that declaration, even for a shared root.
+        if (reset && !protectedStages.contains(node.get()) &&
+            (reset->path == pin.path || graph.root({reset->path, graph.clocks.sgdc_resets.at(reset->path)}) == pin)) {
+            // Keep an inverted receiving net visible, while grouping by the declared root.
+            const auto& local = pin.high == node->async_guard.high ? pin.path : node->async_guard.path;
+            if (group.receivers.empty())
+                group.localPin = local;
+            else if (local != group.localPin)
+                group.localPin = pin.path;
+            group.receivers.push_back(node->hier_path);
+            if (auto it = firstStages.find(node->hier_path); it != firstStages.end()) {
+                group.syncStarts.push_back(node->hier_path);
+                if (it->second)
+                    group.parallelStarts.push_back(node.get());
+                else if (!group.jointStart)
+                    group.jointStart = node.get();
+            } else if (localBuses.contains(node.get()) && !localBuses.contains(node->copied_from)) {
+                // A third stage continues an existing chain.
+                group.localBuses.push_back(node.get());
+            }
+        }
     }
+
+    // A primary reset with receivers in independent domains has no
+    // single implicit release clock. Check each receiving group once.
+    std::unordered_map<std::string, std::vector<const ClockDomain*>> receivingClocks;
+    for (const auto& [_, group] : pins)
+        if (!group.receivers.empty())
+            receivingClocks[group.pin.path].push_back(group.dest->domain);
 
     std::unordered_set<std::string> foreign;
     for (const auto& crossing : reports)
@@ -844,8 +1113,57 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         if (!driver) {
             if (logic(graph, group, reports) || stages.contains(&dest))
                 continue;
-            report(reports, "Reset_release", pin.path, dest, nullptr, prefix + "Release synchronization is unknown.",
-                   "Check the incoming reset contract and recovery/removal timing.", false);
+            if (const auto* model = group.external) {
+                auto& hit = report(reports, "Reset_release", model->path, dest, nullptr,
+                                   prefix + "External release assumed by SGDC reset_synchronizer at line " +
+                                       std::to_string(model->line) + " for " + model->clock + ".",
+                                   "Verify the external synchronizer and recovery/removal timing.", false);
+                hit.path = group.receivers;
+                accepted.insert(model);
+                continue;
+            }
+            auto& hit = report(reports, "Reset_release", pin.path, dest, nullptr,
+                               prefix + "Release synchronization is unknown.",
+                               "Check the incoming reset contract and recovery/removal timing.", false);
+            const bool shared =
+                !group.receivers.empty() && std::ranges::any_of(receivingClocks.at(pin.path), [&](const auto* clock) {
+                    return !graph.clocks.sameCaptureDomain(*clock, *dest.domain);
+                });
+            if (shared) {
+                hit.id = "VIOLATION-";
+                hit.category = ViolationCategory::Violation;
+                hit.severity = Severity::High;
+                hit.source_signal = group.localPin;
+                // The first physical load may be an undeclared sibling.
+                hit.dest_signal = group.receivers.front();
+                hit.path = group.receivers;
+                hit.rationale = prefix + "The declared reset reaches multiple clock domains without a proven "
+                                         "synchronized release for these receivers.";
+            }
+            // A top input can expose independent reset lanes even in
+            // a single clock domain. Internal pairs still need shared reset.
+            for (const auto* bus : group.localBuses) {
+                if (!shared && bus->input_port.empty())
+                    continue;
+                auto& duplicate = report(reports, "Reset_duplicate", pin.path, *bus, nullptr,
+                                         prefix + "Parallel lanes reach a same-clock register and may "
+                                                  "leave reset on different cycles.",
+                                         "Check simultaneous release across the receiving lanes.");
+                duplicate.path = {bus->hier_path};
+            }
+            // A parallel receiver has its own release risk. A waiver on
+            // another endpoint must never hide it. Single-lane starts need
+            // the joint path, including a bus when it is their only peer.
+            auto duplicate = [&](const FFNode& first, Paths path) {
+                auto& row = report(reports, "Reset_duplicate", pin.path, first, nullptr,
+                                   prefix + "Parallel synchronizer inputs may leave reset on different cycles.",
+                                   "Check simultaneous release across the receiving lanes.");
+                row.path = std::move(path);
+            };
+            for (const auto* bus : group.parallelStarts)
+                duplicate(*bus, {bus->hier_path});
+            if (group.jointStart && group.syncStarts.size() > 1)
+                duplicate(*group.jointStart, group.syncStarts);
             continue;
         }
         if (stages.contains(&dest))
@@ -892,6 +1210,24 @@ void releases(const ResetGraph& graph, const std::vector<std::unique_ptr<FFNode>
         }
         previous.push_back(&release);
     }
+    for (const auto& rule : graph.clocks.sgdc_reset_synchronizers) {
+        if (accepted.contains(&rule))
+            continue;
+        auto& warning = reports.emplace_back();
+        warning.rule = "Setup_constraint";
+        warning.id = "CAUTION-SETUP-0";
+        warning.category = ViolationCategory::Caution;
+        warning.severity = Severity::Medium;
+        warning.source_signal = rule.reset;
+        warning.dest_signal = rule.path;
+        warning.relationship = "not_applicable";
+        warning.rationale = "SGDC reset_synchronizer at line " + std::to_string(rule.line);
+        if (rule.path == rule.reset)
+            warning.rationale += " requires distinct source and output signals.";
+        else
+            warning.rationale += " matched no external reset release on the rising edge of " + rule.clock + ".";
+        warning.recommendation = "Check the declared asynchronous input, output polarity, alias path and clock.";
+    }
     usage(graph, nodes, stages, reports);
 }
 
@@ -917,6 +1253,14 @@ void resetSlices(const ResetGraph& graph, const FFNode* ff, int lo, int hi, auto
         visit(lo, hi, false);
 }
 
+std::string describeRows(RowRange range, bool aligned) {
+    auto text = bits(range.lo, range.hi);
+    if (range.count > 1)
+        text += " every " + std::to_string(range.stride) + " bits (" + std::to_string(range.count) +
+                (aligned ? " words, aligned)" : " words)");
+    return text;
+}
+
 void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::vector<CrossingReport>& reports,
                StructuralSummary& summary) {
     for (const auto& edge : edges) {
@@ -934,19 +1278,28 @@ void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::v
         const bool protectedPin = to != graph.pins.end() && (to->second == from->second || fixed == to->second.high);
         std::string routes[2];
         for (const auto& route : edge.bit_routes) {
-            const auto offset = route.dst_lo - route.src_lo;
             resetSlices(graph, src, route.src_lo, route.src_hi, [&](int lo, int hi, bool active) {
                 if (!active)
                     return;
-                auto record = [&](int left, int right, bool reset) {
-                    if (reset && protectedPin)
-                        return;
-                    routes[reset && !fixed] +=
-                        " " + bits(route.positional ? left - offset : lo, route.positional ? right - offset : hi) +
-                        " -> " + bits(left, right) + (route.control ? " control" : " data");
-                };
-                resetSlices(graph, dst, route.positional ? lo + offset : route.dst_lo,
-                            route.positional ? hi + offset : route.dst_hi, record);
+                RowRange::source(route).clip(lo, hi, [&](RowRange read, int column) {
+                    const int first = route.src_lo + column;
+                    const auto targets = RowRange::destination(route, first, first + (read.hi - read.lo));
+                    resetSlices(graph, dst, targets.lo, targets.end(), [&](int left, int right, bool reset) {
+                        if (reset && protectedPin)
+                            return;
+                        targets.clip(left, right, [&](RowRange hit, int offset) {
+                            const bool aligned = route.positional || route.word_aligned;
+                            auto source = read;
+                            if (aligned) {
+                                source.lo += offset;
+                                source.hi = source.lo + (hit.hi - hit.lo);
+                            }
+                            auto& text = routes[reset && !fixed];
+                            text += " " + describeRows(source, aligned) + " -> " + describeRows(hit, aligned);
+                            text += route.control ? " control" : " data";
+                        });
+                    });
+                });
             });
         }
         if (edge.bit_routes.empty() && !protectedPin)
@@ -971,10 +1324,11 @@ void crossings(const ResetGraph& graph, const std::vector<FFEdge>& edges, std::v
 
 void appendResetRules(Compilation& compilation, const ClockDatabase& clocks,
                       const std::vector<std::unique_ptr<FFNode>>& nodes, const std::vector<FFEdge>& edges,
-                      int requiredStages, std::vector<CrossingReport>& reports, StructuralSummary& summary) {
+                      int requiredStages, std::vector<CrossingReport>& reports, StructuralSummary& summary,
+                      const std::vector<OutputRoute>& outputs) {
     const ResetGraph graph(compilation, clocks, nodes);
     crossings(graph, edges, reports, summary);
-    releases(graph, nodes, requiredStages, reports);
+    releases(graph, nodes, edges, requiredStages, summary, reports, outputs);
 }
 
 } // namespace sv_cdccheck

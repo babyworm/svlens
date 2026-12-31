@@ -1,0 +1,4 @@
+sender,receiver,bits,condition,result
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.dout_gate_q,top_earlgrey.u_keymgr.u_ctrl.key_state_q,8,Secret2 IdleSt and reset inactive,Q=D
+top_earlgrey.u_otp_ctrl.gen_partitions[5].gen_buffered.u_part_buf.u_otp_ctrl_ecc_reg.data_q,top_earlgrey.u_keymgr.u_ctrl.key_state_q,704,Secret2 IdleSt and reset inactive,Q=D
+top_earlgrey.u_rom_ctrl.u_checker_fsm.u_compare.matches_q,top_earlgrey.u_pwrmgr_aon.i_fsm.state_q,1,overlapping resets then no reassertion,Q=D when synchronized done else masked

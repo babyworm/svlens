@@ -20,12 +20,15 @@ public:
     /// when a port summary is requested) and full port dependency
     /// tracking are optional for the CLI.
     void analyzeWithRoutes(std::vector<OutputRoute>& outputs, std::vector<CrossingReport>* boundaries,
-                           std::vector<PortSummary>* ports, const ClockDatabase* clocks = nullptr);
+                           std::vector<PortSummary>* ports, const ClockDatabase* clocks = nullptr,
+                           LogicPaths* paths = nullptr);
     void analyzeExtended(std::vector<CrossingReport>& boundaries, std::vector<OutputRoute>& outputs,
                          std::vector<PortSummary>& ports) {
         analyzeWithRoutes(outputs, &boundaries, &ports);
     }
     const std::vector<FFEdge>& getEdges() const;
+    /// Transfer the graph without copying lane routes. The caller must keep the FF nodes alive.
+    [[nodiscard]] std::vector<FFEdge> releaseEdges();
 
 private:
     slang::ast::Compilation& compilation_;

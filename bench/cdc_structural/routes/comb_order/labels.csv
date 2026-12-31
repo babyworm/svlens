@@ -1,0 +1,22 @@
+name,body,snap_q,exit_q
+simple,tmp=a; snap=tmp; tmp=b;,a,b
+reverse,tmp=b; snap=tmp; tmp=a;,b,a
+default_first,tmp=a; if(s) tmp=b; snap=tmp; tmp=c;,abs,c
+default_last,tmp=a; snap=tmp; if(s) tmp=b;,a,abs
+choose_first,tmp=a; if(s) begin snap=tmp; tmp=b; end else begin tmp=c; snap=tmp; end,acs,bcs
+choose_last,tmp=a; if(s) begin tmp=b; snap=tmp; end else begin snap=tmp; tmp=c; end,abs,bcs
+case_arms,tmp=a; case(s) 1'b1: begin snap=tmp; tmp=b; end default: begin tmp=c; snap=tmp; end endcase,acs,bcs
+nested,tmp=a; snap=1'b0; if(tmp) begin tmp=b; if(tmp) snap=c; end else tmp=d;,abc,abd
+guard,tmp=a; if(tmp) begin snap=b; tmp=c; end else begin snap=d; tmp=s; end,abd,acs
+override,tmp=a; if(s) begin tmp=b; snap=tmp; tmp=c; end else snap=d;,bds,acs
+waterfall,tmp=a; if(s) tmp=b; else if(c) tmp=d; snap=tmp; tmp=a;,abcds,a
+sibling,tmp=a; snap=c; case(s) 1'b1: begin tmp=b; if(tmp) snap=d; end default: tmp=a; endcase,bcds,abs
+feedback,tmp=a; snap=tmp; tmp=snap | b;,a,ab
+compound,tmp=a; tmp ^= b; snap=tmp;,ab,ab
+self,tmp=a; snap=tmp; tmp=tmp | b;,a,ab
+after_if,tmp=a; if(s) tmp=b; else tmp=c; snap=tmp; tmp=d;,bcs,d
+after_case,tmp=a; case(s) 1'b1: tmp=b; default: tmp=c; endcase snap=tmp; tmp=d;,bcs,d
+partial_case,tmp=a; case(s) 1'b1: tmp=b; endcase snap=tmp; tmp=c;,abs,c
+independent,tmp=a; if(s) tmp=b; if(d) tmp=c; snap=tmp;,abcds,abcds
+partial_inner,tmp=a; if(s) begin if(b) tmp=c; end else tmp=d; snap=tmp;,abcds,abcds
+inner,tmp=a; if(s) begin if(b) tmp=c; else tmp=d; end else tmp=c; snap=tmp;,bcds,bcds

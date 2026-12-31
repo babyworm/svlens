@@ -1,0 +1,4 @@
+9dc7e761a83ba694023a984118cce34c247f3959bfb419ac2f3469c3a84e7c39  hw/ip/prim/rtl/prim_util_pkg.sv
+f8901d655f1674108d9ef1f1d799051ad4eb8f9d12e720ae95d0618866305d1d  hw/ip/spi_host/rtl/spi_host_reg_pkg.sv
+7b347b675f82a8d8174d294e1c3e52a4f790919866488f81dbe7fb9628f0a9d9  hw/ip/spi_host/rtl/spi_host_cmd_pkg.sv
+4d0db74ad385d081a902a95967cc96f665b47b6ccf1dc769cb51f84f5e562dca  hw/ip/spi_host/rtl/spi_host_fsm.sv

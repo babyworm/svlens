@@ -6,14 +6,17 @@
 //   * p[i]  <= rd_nest(i):  the argument passed on to rd
 //   * r     <= rd_pair(1):  q[3:2], a part-select its argument places
 //   * s     <= rd(sel):     a run-time argument reads all of q (8)
-//   * t     <= rd_inc(2):   the body changes k before the read: all of q (8)
-//   * u     <= rd_rec(3):   a recursive call: all of q (8)
+//   * t     <= rd_inc(2):   the body changes k before the read: all of q (8),
+//     and the payload check finds that only q[3] reaches t
+//   * u     <= rd_rec(3):   a recursive call: all of q (8), of which q[3:0]
+//     reach u
 //   * v     <= rd_two(sel, 1): calls rd_qq(1, sel) and rd_qq(sel, 1), one
 //     literal each in a different argument: all of q and of qq (16)
 // k, a clk_a flop named like the index argument, is not read: no k -> o.
-// None has a synchronizer: Ac_cdc01 VIOLATIONs, as `o[i] <= q[i]` gives.
-// Expected: 8 + 8 + 2 + 8 + 8 + 8 + 16 = 58 crossings, all VIOLATION,
-// exit 58.
+// None has a synchronizer: Ac_cdc01 VIOLATIONs, as `o[i] <= q[i]` gives. The
+// bits that do not reach t (7) and u (4) are INFO.
+// Expected: 8 + 8 + 2 + 8 + 8 + 8 + 16 = 58 crossings, 47 VIOLATION, 11 INFO,
+// exit 47.
 
 module func_index_arg (
     input  logic       clk_a,

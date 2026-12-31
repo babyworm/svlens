@@ -33,7 +33,9 @@
 #include <concepts>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1069,18 +1071,40 @@ const slang::ast::AssignmentExpression* soleUnconditionalAssignment(const slang:
     return nullptr;
 }
 
-const slang::ast::ConditionalStatement* latchTest(const slang::ast::ProceduralBlockSymbol& block) {
+Latch latchOf(const slang::ast::ProceduralBlockSymbol& block) {
     using namespace slang::ast;
     const auto* body = &block.getBody();
     if (const auto* timed = body->as_if<TimedStatement>();
         timed && block.procedureKind == ProceduralBlockKind::Always && levelSensitive(timed->timing))
         body = &timed->stmt;
     else if (block.procedureKind != ProceduralBlockKind::AlwaysLatch)
-        return nullptr;
+        return {};
+    body = &calledBody(*body);
+    // A routine turns `if (open) q = d;` into `q = (open === 1'b1) ? d : q;`.
+    const auto* hold = soleUnconditionalAssignment(*body);
+    const auto* mux = hold && !hold->isCompound() && !hold->timingControl
+                          ? hold->right().unwrapImplicitConversions().as_if<ConditionalExpression>()
+                          : nullptr;
+    if (mux && body != &block.getBody() && mux->conditions.size() == 1 && !mux->conditions.front().pattern) {
+        const auto* test = mux->conditions.front().expr->as_if<BinaryExpression>();
+        const auto* one =
+            test && test->op == BinaryOperator::CaseEquality ? test->right().as_if<IntegerLiteral>() : nullptr;
+        const auto held = clockPath(hold->left());
+        if (one && bool(one->getValue() == 1) && !held.empty() && held == clockPath(mux->right()))
+            return {&test->left(), &hold->left(), &mux->left()};
+    }
     while (const auto* inner = body->as_if<BlockStatement>())
         body = &inner->body;
     const auto* test = body->as_if<ConditionalStatement>();
-    return test && !test->ifFalse && test->conditions.size() == 1 && !test->conditions.front().pattern ? test : nullptr;
+    if (!test || test->ifFalse || test->conditions.size() != 1 || test->conditions.front().pattern)
+        return {};
+    Latch latch{test->conditions.front().expr};
+    if (const auto* write = soleUnconditionalAssignment(test->ifTrue);
+        write && !write->timingControl && !write->isCompound()) {
+        latch.target = &write->left();
+        latch.value = &write->right();
+    }
+    return latch;
 }
 
 } // namespace clock_detail
@@ -1107,16 +1131,15 @@ struct GatePaths {
         }
     }
 
-    void latch(const slang::ast::ConditionalStatement& test, const std::string& path) {
-        using namespace slang::ast;
-        const auto* write = soleUnconditionalAssignment(test.ifTrue);
-        if (!write || write->timingControl || write->isCompound() || !namedSignal(write->left()) ||
-            write->left().type->getBitWidth() != 1)
-            return;
-        auto clock = oneBitInversionSource(*test.conditions.front().expr, path);
-        auto held = directAliasPathFromExpr(write->left(), path);
-        if (!clock.empty() && !held.empty())
-            lowLatches[held] = clock;
+    bool latch(const Latch& latch, const std::string& path) {
+        if (!latch.target || !namedSignal(*latch.target) || latch.target->type->getBitWidth() != 1)
+            return false;
+        auto clock = oneBitInversionSource(*latch.open, path);
+        auto held = directAliasPathFromExpr(*latch.target, path);
+        if (clock.empty() || held.empty())
+            return false;
+        lowLatches[held] = clock;
+        return true;
     }
 
     std::unordered_map<std::string, std::string> linkGates() {
@@ -1163,66 +1186,161 @@ struct GatePaths {
 // A fixed divide-by-two needs one unconditional inversion, optionally
 // guarded by a matching asynchronous reset. Test actual declarations so
 // a generate block need not own either the register or its clock.
-static void recordToggle(const slang::ast::TimedStatement& timed, std::map<std::string, std::string>& toggles) {
+static const slang::ast::Expression* recordToggle(const slang::ast::TimedStatement& timed,
+                                                  std::map<std::string, std::string>& toggles) {
     using namespace slang::ast;
     const auto* body = &calledBody(timed.stmt);
     const auto* clock = timed.timing.as_if<SignalEventControl>();
     std::string resetTarget;
     if (const auto* list = timed.timing.as_if<EventListControl>()) {
         if (list->events.size() != 2)
-            return;
+            return nullptr;
         while (const auto* block = body->as_if<BlockStatement>())
             body = &block->body;
         const auto* cond = body->as_if<ConditionalStatement>();
         if (!cond || !cond->ifFalse || cond->conditions.size() != 1 || cond->conditions.front().pattern)
-            return;
+            return nullptr;
         const auto& guard = *cond->conditions.front().expr;
         auto reset = clockPath(guard);
         const bool activeLow = reset.empty();
         if (activeLow)
             reset = oneBitInversionSource(guard);
         if (reset.empty())
-            return;
+            return nullptr;
         for (const auto* item : list->events) {
             const auto* edge = item ? item->as_if<SignalEventControl>() : nullptr;
             if (!edge || edge->iffCondition)
-                return;
+                return nullptr;
             if (clockPath(edge->expr) == reset) {
                 if (edge->edge != (activeLow ? EdgeKind::NegEdge : EdgeKind::PosEdge))
-                    return;
+                    return nullptr;
             } else if (clock)
-                return;
+                return nullptr;
             else
                 clock = edge;
         }
         const auto* clear = soleUnconditionalAssignment(cond->ifTrue);
         if (!clear || clear->isCompound() || clear->timingControl)
-            return;
+            return nullptr;
         const auto& value = clear->right().unwrapImplicitConversions();
         if (value.kind != ExpressionKind::IntegerLiteral && value.kind != ExpressionKind::UnbasedUnsizedIntegerLiteral)
-            return;
+            return nullptr;
         resetTarget = clockPath(clear->left());
         if (resetTarget.empty())
-            return;
+            return nullptr;
         body = cond->ifFalse;
     }
     if (!clock || clock->iffCondition || (clock->edge != EdgeKind::PosEdge && clock->edge != EdgeKind::NegEdge))
-        return;
+        return nullptr;
     const auto* write = soleUnconditionalAssignment(*body);
     if (!write || write->isCompound() || write->timingControl || write->left().type->getBitWidth() != 1)
-        return;
+        return nullptr;
     const auto inverted = oneBitInversionSource(write->right());
     if (inverted.empty() || (!resetTarget.empty() && inverted != resetTarget) || inverted != clockPath(write->left()))
-        return;
+        return nullptr;
     const auto master = clockPath(clock->expr);
     if (!master.empty() && !toggles.emplace(inverted, master).second)
         toggles[inverted].clear();
+    return &write->left();
+}
+
+// A register or latch that divides or gates a clock, as the one block that may write it sees it.
+struct ClockWriter {
+    std::string path;
+    const slang::ast::Expression* target;
+    const slang::ast::ProceduralBlockSymbol* block;
+};
+
+// The paths of those that another block writes, too. An initial value is no second writer.
+static std::set<std::string> writtenTwice(const slang::ast::RootSymbol& root, const std::vector<ClockWriter>& writers) {
+    using namespace slang::ast;
+    using Bits = std::pair<int64_t, int64_t>;
+    constexpr Bits all{0, std::numeric_limits<int64_t>::max()};
+    std::unordered_map<const ValueSymbol*, std::vector<std::pair<const ClockWriter*, Bits>>> owned;
+    for (const auto& writer : writers)
+        if (const auto* symbol = writtenVariable(*writer.target))
+            owned[symbol].emplace_back(&writer, writtenBits(*writer.target).value_or(all));
+    std::set<std::string> found;
+    if (owned.empty())
+        return found;
+    auto mark = [&](const ValueSymbol* symbol, const Symbol& block, const std::vector<Bits>& written) {
+        if (const auto it = owned.find(symbol); it != owned.end())
+            for (const auto& [writer, bits] : it->second)
+                if (writer->block != &block && std::ranges::any_of(written, [&](const Bits& part) {
+                        return part.first < bits.second && bits.first < part.second;
+                    }))
+                    found.insert(writer->path);
+    };
+    auto visitor = makeVisitor(
+        [](auto& self, const GenerateBlockSymbol& block) {
+            if (!block.isUninstantiated)
+                self.visitDefault(block);
+        },
+        [&](auto& self, const InstanceSymbol& inst) {
+            // shortcut: a module can write all that a ref port names, look into it if one that only reads matters
+            for (const auto* connection : inst.getPortConnections()) {
+                const auto* port = connection->port.as_if<PortSymbol>();
+                const auto* actual =
+                    port && port->direction == ArgumentDirection::Ref ? connection->getExpression() : nullptr;
+                if (actual)
+                    mark(writtenVariable(*actual), inst, {writtenBits(*actual).value_or(all)});
+            }
+            self.visitDefault(inst);
+        },
+        [&](auto&, const ProceduralBlockSymbol& block) {
+            if (block.procedureKind == ProceduralBlockKind::Initial ||
+                block.procedureKind == ProceduralBlockKind::Final)
+                return;
+            // Collecting the writes of every block of a chip costs much more than this test.
+            const auto& body = block.getBody();
+            bool relevant = std::ranges::any_of(writtenByCalls(body, false),
+                                                [&](const auto& write) { return owned.contains(write.symbol); });
+            body.visit(makeVisitor([&](auto&, const ValueExpressionBase& value) {
+                const auto it = relevant ? owned.end() : owned.find(writtenVariable(value));
+                relevant |= it != owned.end() && std::ranges::any_of(it->second, [&](const auto& entry) {
+                                return entry.first->block != &block;
+                            });
+            }));
+            if (!relevant)
+                return;
+            std::vector<AssignInfo> writes;
+            collectAssignments(body, writes);
+            body.visit(makeVisitor([&](auto& self, const PatternCaseStatement& stmt) { // not collected above
+                for (const auto& item : stmt.items)
+                    collectAssignments(*item.stmt, writes);
+                if (stmt.defaultCase)
+                    collectAssignments(*stmt.defaultCase, writes);
+                self.visitDefault(stmt);
+            }));
+            std::map<std::pair<const ValueSymbol*, std::string_view>, bool> followed;
+            for (const auto& write : writes) {
+                const auto* symbol = write.target ? writtenVariable(*write.target) : nullptr;
+                if (!owned.contains(symbol))
+                    continue;
+                const auto [it, added] = followed.try_emplace({symbol, write.lhs_name}, true);
+                if (added) {
+                    const auto bits = bitsWrittenAs(write.lhs_name, *write.target, body, block);
+                    it->second = bits.has_value();
+                    if (bits)
+                        mark(symbol, block, *bits);
+                }
+                if (!it->second)
+                    mark(symbol, block, {writtenBits(*write.target).value_or(all)});
+            }
+            for (const auto& write : writtenByCalls(body, true))
+                mark(write.symbol, block, {write.target ? writtenBits(*write.target).value_or(all) : all});
+        });
+    for (const auto* top : root.topInstances)
+        if (top)
+            top->visit(visitor);
+    return found;
 }
 
 void ClockTreeAnalyzer::propagateTransparentAliases() {
     GatePaths branches;
     clock_db_.output_slice_aliases.clear();
     std::map<std::string, std::string> toggles;
+    std::vector<ClockWriter> clockWriters;
     // Direct assignments and directed port connections form a clock-alias
     // graph. Compute it before the ordinary top-down walk so a clock-manager
     // output can reach a consumer declared earlier in its parent module.
@@ -1542,7 +1660,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                     const auto* timed = block.getBody().as_if<TimedStatement>();
                     if (!timed)
                         continue;
-                    recordToggle(*timed, toggles);
+                    if (const auto* target = recordToggle(*timed, toggles))
+                        clockWriters.push_back({clockPath(*target), target, &block});
                     auto event = [&](const TimingControl& control) {
                         const auto* signal = control.as_if<SignalEventControl>();
                         if (!signal || clockEvent(*signal).edge == EdgeKind::None)
@@ -1566,8 +1685,8 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                     } else
                         event(timed->timing);
                 }
-                if (const auto* test = latchTest(block))
-                    branches.latch(*test, path);
+                if (const auto latch = latchOf(block); branches.latch(latch, path))
+                    clockWriters.push_back({clockPath(*latch.target, path), latch.target, &block});
                 if (block.procedureKind == slang::ast::ProceduralBlockKind::AlwaysComb) {
                     if (const auto* assignment = soleUnconditionalAssignment(block.getBody()))
                         recordResetInversion(*assignment, path);
@@ -1600,6 +1719,11 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
     for (auto* top : root.topInstances)
         if (top)
             visitScope(visitScope, top->body, std::string(top->name), "", top);
+    clock_db_.written_twice = writtenTwice(root, clockWriters);
+    for (const auto& path : clock_db_.written_twice) {
+        toggles.erase(path);
+        branches.lowLatches.erase(path);
+    }
 
     // Expand only packed lanes that feed event controls. Keep these edges
     // separate from whole-signal aliases used by reset analysis.

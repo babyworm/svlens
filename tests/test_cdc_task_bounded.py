@@ -91,6 +91,10 @@ from bench.cdc_structural.tasks.temporary_coverage.final_value import (
 from bench.cdc_structural.tasks.temporary_coverage.parts import designs as parts
 
 
+def verdicts(rtl, args=()):
+    return sorted((r["source"], r["dest"], r["rule"], r["category"], r["sync_type"]) for r in analyze(BIN, rtl, args))
+
+
 class BoundedTasks(unittest.TestCase):
     def check_routes(self, case, expected, local=False, *, alert_pairs=None, extra=()):
         if alert_pairs is None:
@@ -158,9 +162,8 @@ class BoundedTasks(unittest.TestCase):
 
     def test_a_routine_has_the_same_findings_as_its_body_in_the_block(self):
         for site in routines.ROLES:
-            for args in ((), ("--extended-checks",), ("--sync-stages", "3")):
-                found = {form: sorted((r["source"], r["dest"], r["rule"], r["category"], r["sync_type"])
-                                      for r in analyze(BIN, routines.role(site, form), args))
+            for args in ((), ("--extended-checks",), ("--sync-stages", "3"), ("--deep-tasks",)):
+                found = {form: verdicts(routines.role(site, form), args)
                          for form in (None, *routines.FORMS)}
                 for form in routines.FORMS:
                     with self.subTest(site=site, form=form, args=args):
@@ -208,6 +211,166 @@ class BoundedTasks(unittest.TestCase):
                 endmodule""", ())
                 notice, = [r for r in rows if r["rule"] == "Setup_task"]
                 self.assertEqual(notice["dest_line"], notice["source_line"])  # the argument, not the task
+
+    def test_a_shift_register_can_be_an_argument(self):
+        for site in routines.SHIFT_ARGUMENTS:
+            for form in routines.FORMS:
+                # A tap on the first stage must keep the violation.
+                for tail in ("assign q = s[3];", "assign q = s[0];", "assign q = ^s;"):
+                    with self.subTest(site=site, form=form, tail=tail):
+                        self.assertEqual(verdicts(routines.shift(site, form, tail)), verdicts(routines.shift(tail=tail)))
+        self.assertEqual(verdicts(routines.shift()), [("top.p", "top.s", "Ac_cdc01", "INFO", "n_ff")])
+
+    def test_a_writing_function_is_never_silent(self):
+        for site in routines.WRITING_PLACES:
+            for blocking in (False, True):
+                with self.subTest(site=site, blocking=blocking):
+                    rows = analyze(BIN, routines.writing_place(site, blocking), ())
+                    notice, = [r for r in rows if r["rule"] == "Setup_task"]
+                    self.assertEqual((notice["task_limit"]["kind"], notice["source_line"]), ("unsupported", 6))
+
+    def test_a_static_local_read_from_outside_is_never_silent(self):
+        for form in ("task_static", "void_static"):
+            head, tail, _ = routines.FORMS[form]
+            for read in ("q <= step.v;", "if (step.v) q <= ~q;", "copy(step.v);"):
+                with self.subTest(form=form, read=read):
+                    rows = analyze(BIN, f"""module top(input logic src_clk, dst_clk, p_i, output logic q);
+                        logic p;
+                        always_ff @(posedge src_clk) p <= p_i;
+                        {head} step(input logic x); static logic v; v = x; {tail}
+                        task automatic copy(input logic x); q <= x; endtask
+                        always @(posedge dst_clk) begin step(p); {read} end
+                    endmodule""", ())
+                    notice, = [r for r in rows if r["rule"] == "Setup_task"]
+                    self.assertEqual((notice["task_limit"]["kind"], notice["dest"]), ("local_value", "top.step.v"))
+
+    def test_a_second_writer_ends_a_divided_or_gated_clock(self):
+        for site in ("divider", "reset_divider", "blocking_divider"):
+            for form in (None, *routines.FORMS):
+                with self.subTest(site=site, form=form):
+                    alone = verdicts(routines.second_writer(site, form))
+                    self.assertIn(("top.n", "top.q", "Ac_cdc01", "CAUTION", "none"), alone)
+                    initial = verdicts(routines.second_writer(site, form, "initial g = 0;"))
+                    self.assertEqual(initial, alone)
+                for name, writer in routines.SECOND_WRITERS.items():
+                    with self.subTest(site=site, form=form, writer=name):
+                        self.assertIn(("top.n", "top.q", "Ac_cdc01", "VIOLATION", "none"),
+                                      verdicts(routines.second_writer(site, form, writer)))
+        for form in (None, *routines.FORMS):
+            with self.subTest(form=form, site="latch_gate"):
+                self.assertIn(("top.n", "top.q", "Ac_cdc01", "INFO", "none"),
+                              verdicts(routines.second_writer("latch_gate", form)))
+                self.assertIn(("top.n", "top.q", "Ac_cdc01", "VIOLATION", "none"),
+                              verdicts(routines.second_writer("latch_gate", form,
+                                                              "always @(posedge src_clk) s1 <= p;")))
+
+    def test_only_a_writer_of_the_same_bit_ends_a_divided_clock(self):
+        for table, category in ((routines.SINGLE_WRITERS, "CAUTION"), (routines.SHARED_BITS, "VIOLATION")):
+            expected = ("top.n", "top.q", "Ac_cdc01", category, "none")
+            for site, design in table.items():
+                with self.subTest(site=site, category=category):
+                    self.assertIn(expected, verdicts(routines.shared_divider(design)))
+
+    def test_a_latch_gate_can_use_a_nonblocking_assignment(self):
+        for form in (None, *routines.FORMS):
+            with self.subTest(form=form):
+                rtl = routines.role("latch_gate", form)
+                self.assertEqual(rtl.count("s1 = "), 1)
+                self.assertIn(("top.n", "top.q", "Ac_cdc01", "INFO", "none"), verdicts(rtl.replace("s1 = ", "s1 <= ")))
+
+    def test_a_call_from_another_module_can_tap_the_first_stage(self):
+        for site in routines.OUTSIDE_TAPS:
+            with self.subTest(site=site):
+                self.assertIn(("top.p", "top.u.s", "Ac_cdc05", "VIOLATION", "two_ff"),
+                              verdicts(routines.outside_tap(site)))
+
+    def test_a_shift_routine_can_be_tapped_from_another_module(self):
+        for site in routines.OUTSIDE_SHIFTS:
+            with self.subTest(site=site):
+                rows = verdicts(routines.outside_shift(site), ("--sync-stages", "3"))
+                self.assertIn("VIOLATION", [row[3] for row in rows if row[:2] == ("top.p", "top.u.s")])
+
+    def test_printing_a_stage_does_not_end_a_synchronizer(self):
+        for shift in ("{q, s} <= {s, p};", "s = {s[0], p}; q <= s[1];"):
+            alone = verdicts(routines.observed_shift(shift))
+            self.assertEqual({row[3] for row in alone}, {"INFO"})
+            for observer in routines.OBSERVERS:
+                with self.subTest(shift=shift, observer=observer):
+                    rows = verdicts(routines.observed_shift(shift, observer))
+                    self.assertEqual([row[:4] for row in rows if row[1] == "top.s"], [row[:4] for row in alone])
+
+    def test_a_write_by_reference_is_never_silent(self):
+        for value in ("peek(u) & step(crc, t)", "step(crc, t) & peek(u)", "step(crc, t)"):
+            with self.subTest(value=value):
+                rows = analyze(BIN, routines.ref_argument(value), ())
+                found = {(r["source"], r["dest"]) for r in rows}
+                self.assertTrue(("top.t", "top.crc") in found or ("top.cap", "task expansion") in found, found)
+
+    def test_a_second_writer_of_a_gate_latch_can_glitch_the_clock(self):
+        for form in (None, *routines.FORMS):
+            with self.subTest(form=form):
+                rows = verdicts(routines.second_writer("latch_gate", form, "always @(posedge src_clk) s1 <= p;"))
+                self.assertIn(("top.g", "top.q", "Ac_cdc05", "VIOLATION", "none"), rows)
+
+    def test_a_loss_in_one_instance_does_not_hide_another(self):
+        rows = analyze(BIN, """interface ifc(input logic clk, d); logic s; always_ff @(posedge clk) s <= d;
+                function automatic logic get(); return s; endfunction endinterface
+            module cap #(parameter H = 0) (input logic clk, ifc b, output logic q);
+                if (H) begin : g task automatic take(output logic o); while (b.s) o = b.get(); q <= 0; endtask end
+                else begin : g task automatic take(output logic o); o = b.get(); endtask end
+                logic v; always @(posedge clk) g.take(v);
+            endmodule
+            module top(input logic src_clk, dst_clk, d, output logic q, r);
+                ifc i(src_clk, d); cap #(1) u0(dst_clk, i, q); cap #(0) u1(dst_clk, i, r);
+            endmodule""", ())
+        self.assertLessEqual({"top.u0.g.take", "top.u1.g.take"}, {r["source"] for r in rows})
+
+    def test_a_call_beside_a_blocking_shift_can_read_the_first_stage(self):
+        rtl = """module top(input logic src_clk, dst_clk, p_i, output logic q);
+            logic p; logic [3:0] s; int c;
+            always_ff @(posedge src_clk) p <= p_i;
+            task automatic count(input logic a); if (a) c++; endtask
+            always @(posedge dst_clk) begin count(s[0]); s = {s[2:0], p}; end
+            assign q = s[3];
+        endmodule"""
+        self.assertIn(("top.p", "top.s", "Ac_cdc01", "VIOLATION", "none"), verdicts(rtl))
+
+    def test_a_nested_routine_can_get_the_shift_register(self):
+        rtl = routines.shift("register", "task_automatic").replace(
+            "always_ff @(posedge dst_clk) step(s, p);",
+            "task automatic outer(input logic d); step(s, d); endtask always_ff @(posedge dst_clk) outer(p);")
+        self.assertIn("outer(p)", rtl)
+        self.assertEqual(verdicts(rtl), verdicts(routines.shift()))
+
+    def test_a_static_local_can_hold_the_first_stage(self):
+        rtl = routines.shift(tail="""assign q = s[3]; logic h, z;
+            task static keep(); logic v; h <= p; v = s[0]; endtask
+            always @(posedge dst_clk) keep();
+            always @(posedge dst_clk) z <= keep.v;""")
+        self.assertIn(("top.p", "top.s", "Ac_cdc01", "VIOLATION", "two_ff"), verdicts(rtl, ("--sync-stages", "3")))
+
+    def test_a_loss_outside_the_module_or_routine_has_one_notice(self):
+        for site, (declared, run, kind) in routines.LOST_OUTSIDE.items():
+            with self.subTest(site=site):
+                rows = analyze(BIN, routines.outside(declared, run), ())
+                self.assertEqual([r["task_limit"]["kind"] for r in rows if r["rule"] == "Setup_task"], [kind])
+
+    def test_no_notice_when_nothing_is_lost(self):
+        for site, run in routines.NOTHING_LOST.items():
+            with self.subTest(site=site):
+                rows = analyze(BIN, routines.outside("", run), ())
+                self.assertEqual([r for r in rows if r["rule"] == "Setup_task"], [])
+
+    def test_one_static_read_in_many_instances_has_one_notice(self):
+        rows = analyze(BIN, """module reader(input logic c); logic q; always @(posedge c) q <= top.step.v; endmodule
+            module top(input logic src_clk, dst_clk, t_i);
+                logic t;
+                always_ff @(posedge src_clk) t <= t_i;
+                task step(input logic x); static logic v; v = x; endtask
+                always @(posedge dst_clk) step(t);
+                reader u[3:0](.c(dst_clk));
+            endmodule""", ())
+        self.assertEqual(len([r for r in rows if r["rule"] == "Setup_task"]), 1)
 
     def test_an_initial_block_needs_no_expansion_notice(self):
         rows = analyze(BIN, """module sub; logic z; function void store(input logic x); z = x; endfunction endmodule

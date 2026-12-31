@@ -27,6 +27,14 @@ std::vector<const slang::ast::Expression*> indicesOf(const slang::ast::Expressio
 // picks from.
 std::optional<std::pair<int64_t, int64_t>> writtenBits(const slang::ast::Expression& target);
 
+// The bits of its variable that the statement of `block` can set by `name`, the one that collectAssignments()
+// gives `target`. Loops that count between constants run. None for a statement that svlens cannot follow,
+// except for a call: see writtenByCalls().
+std::optional<std::vector<std::pair<int64_t, int64_t>>> bitsWrittenAs(const std::string& name,
+                                                                      const slang::ast::Expression& target,
+                                                                      const slang::ast::Statement& body,
+                                                                      const slang::ast::Symbol& block);
+
 // Keep disjoint fields in different rows separate when packing an FF's local bits.
 std::vector<std::pair<int64_t, int64_t>> writtenParts(const slang::ast::Expression& target);
 

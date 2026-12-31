@@ -774,7 +774,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     compilation.getRoot();
     compilation.getAllDiagnostics();
     // Function bodies are summarized once for the whole analysis.
-    const sv_cdccheck::SubroutineReadsCache subroutineReads(opts.deepTasks);
+    sv_cdccheck::SubroutineReadsCache subroutineReads(opts.deepTasks);
 
     if (!opts.quiet)
         std::cout << "svlens cdc: Design elaborated successfully.\n";
@@ -1039,6 +1039,7 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     for (auto& report : boundaries)
         crossings.push_back(std::move(report));
 
+    subroutineReads.noteLostEffects(compilation.getRoot());
     // An initial or final block has no FF whose paths a skipped call could hide.
     std::set<slang::SourceLocation> unclocked;
     if (!subroutineReads.taskLimits().empty())

@@ -976,15 +976,16 @@ private:
 // stateable()).
 class CaptureWalk {
 public:
-    // `loaded` gets the bits of the variable, as writtenBits() counts them, that the flop loads on some pass.
+    // `loaded` gets the bits of the variable, as writtenBits() counts them, that the flop loads on some pass,
+    // with `constants` also those that it only sets to a constant.
     CaptureWalk(const std::string& var, const slang::ast::Expression& target, bool whole, const AsyncReset* reset,
                 const std::vector<std::string>& unstated, StatementWrites& writes, const slang::ast::Symbol& block,
-                BitIntervals* loaded = nullptr)
+                BitIntervals* loaded = nullptr, bool constants = false)
         : var_(var), root_(var_.substr(0, var_.find_first_of(".["))), member_(root_ != var_), whole_(whole),
-          reset_(reset), unstated_(unstated), writes_(writes), eval_(block), loaded_(loaded) {
-        if (const auto* signal = namedByPath(target) ? targetSignal(target) : nullptr) {
-            root_ = signal->name;
-            member_ = var_ != signal->getHierarchicalPath();
+          reset_(reset), unstated_(unstated), writes_(writes), eval_(block), loaded_(loaded), constants_(constants) {
+        if (const auto* signal = targetSignal(target)) {
+            root_ = signal->name; // can have a dot or bracket
+            member_ = var_ != (namedByPath(target) ? signal->getHierarchicalPath() : root_);
         }
         eval_.pushEmptyFrame();
     }
@@ -1012,8 +1013,15 @@ private:
             return true;
         case SK::ExpressionStatement: {
             const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
-            if (const auto* body = taskRegisterWrites(expr))
-                return walk(*body, passes);
+            if (const auto* body = taskRegisterWrites(expr)) {
+                const bool outer = std::exchange(expanded_, true);
+                const bool followed = walk(*body, passes);
+                expanded_ = outer;
+                return followed;
+            }
+            // bitsWrittenAs() leaves the writes of such a call to writtenByCalls().
+            if (constants_ && expr.kind == slang::ast::ExpressionKind::Call)
+                return true;
             const auto writes = assignmentsIn(expr);
             if (writes.size() != 1 || expr.kind != slang::ast::ExpressionKind::Assignment)
                 return opaque(stmt);
@@ -1045,7 +1053,7 @@ private:
         case SK::Continue:
         case SK::Return:
         case SK::Disable:
-            return false;
+            return constants_; // bitsWrittenAs() may have the bits that such a statement skips
         default:
             return opaque(stmt);
         }
@@ -1066,14 +1074,19 @@ private:
                     assignMember(target, rhs ? *rhs : assignment.right(), assignment.isCompound(), passes);
                 return;
             }
-            if (loaded_ && !rhs_signals.empty()) {
+            if (loaded_ && (constants_ || !rhs_signals.empty())) {
                 std::vector<FixedIndex> fixed;
                 for (const auto* index : indicesOf(target))
                     if (const auto value = index->eval(eval_); value.isInteger())
                         fixed.emplace_back(index, value.integer().as<int32_t>().value_or(-1));
                 const FixedIndices scope(fixed);
-                if (const auto row = writtenBits(target))
+                const auto row = writtenBits(target);
+                if (row && constants_ && expanded_ && !assignment.isNonBlocking())
+                    addChanged(target, rhs ? *rhs : assignment.right(), row->first);
+                else if (row)
                     *loaded_ = uniteBits(std::move(*loaded_), {*row});
+                else if (constants_)
+                    *loaded_ = {{0, kAllBits}};
             }
             const auto bits = whole_ ? BitIntervals{{0, kAllBits}} : targetBits(target, eval_);
             if (bits.empty()) {
@@ -1093,6 +1106,33 @@ private:
             for (auto& pass : passes)
                 writeBits(pass.bits, bits, kind);
         });
+    }
+
+    // An expanded routine that writes a part of the flop gives the other bits their own value again.
+    void addChanged(const slang::ast::Expression& target, const slang::ast::Expression& value, int64_t lo) {
+        auto widthOf = [](const slang::ast::Expression& expr) { return int64_t(expr.type->getSelectableWidth()); };
+        const std::pair bits{lo, lo + widthOf(value)};
+        const auto* from = &value;
+        // A narrower type in between, such as that of an argument, cuts bits off, and a real one rounds.
+        while (const auto* conversion = from->as_if<slang::ast::ConversionExpression>()) {
+            if (!conversion->isImplicit() || !conversion->operand().type->isIntegral() ||
+                widthOf(conversion->operand()) < widthOf(value))
+                break;
+            from = &conversion->operand();
+        }
+        const bool same = widthOf(*from) == widthOf(value) && from->kind != slang::ast::ExpressionKind::Conversion;
+        if (const auto* choice = from->as_if<slang::ast::ConditionalExpression>(); same && choice) {
+            addChanged(target, choice->left(), lo);
+            addChanged(target, choice->right(), lo);
+        } else if (const auto* parts = from->as_if<slang::ast::ConcatenationExpression>(); same && parts) {
+            int64_t end = bits.second;
+            for (const auto* part : parts->operands()) {
+                end -= widthOf(*part);
+                addChanged(target, *part, end);
+            }
+        } else if (!same || targetSignal(*from) != targetSignal(target) || writtenBits(*from) != bits ||
+                   !constantBitSpan(*from, &eval_)) // an index that moves has all bits that it can pick
+            *loaded_ = uniteBits(std::move(*loaded_), {bits});
     }
 
     // A write to a member of the flop (`s3.a <= 1'b0` after `s3 <= s2`)
@@ -1418,8 +1458,20 @@ private:
     StatementWrites& writes_;
     slang::ast::EvalContext eval_;
     BitIntervals* loaded_;
+    bool expanded_ = false; // in the body of a routine
+    bool constants_;
     size_t steps_ = 0;
 };
+
+std::optional<BitIntervals> bitsWrittenAs(const std::string& name, const slang::ast::Expression& target,
+                                          const slang::ast::Statement& body, const slang::ast::Symbol& block) {
+    BitIntervals bits;
+    StatementWrites writes;
+    const std::vector<std::string> unstated;
+    if (!CaptureWalk(name, target, true, nullptr, unstated, writes, block, &bits, true).run(body))
+        return std::nullopt;
+    return bits;
+}
 
 // How one flop is written, from every pass through its always block.
 struct CaptureShape {
@@ -1491,10 +1543,11 @@ struct RegisterReads {
 class ShiftRegisterReads : public slang::ast::ASTVisitor<ShiftRegisterReads, true, true> {
 public:
     using Blocks = std::map<const slang::ast::ProceduralBlockSymbol*, std::set<int64_t>>;
-    /// Skips the statements of the `modelled` blocks.
+    using Routines = std::unordered_set<const slang::ast::SubroutineSymbol*>;
+    /// Skips the statements of the `modelled` blocks. Other modules use the routines in `outside`.
     explicit ShiftRegisterReads(const slang::ast::ValueSymbol& reg, bool lanes = false,
-                                const Blocks* modelled = nullptr)
-        : reg_(reg), lanes_(lanes), modelled_(modelled) {}
+                                const Blocks* modelled = nullptr, Routines outside = {})
+        : reg_(reg), lanes_(lanes), modelled_(modelled), opaque_(std::move(outside)) {}
 
     RegisterReads own;
     RegisterReads other;
@@ -1508,14 +1561,62 @@ public:
     void handle(const slang::ast::ProceduralBlockSymbol& block) {
         using BK = slang::ast::ProceduralBlockKind;
         if (modelled_ && modelled_->contains(&block)) {
-            if (const auto* timed = block.getBody().as_if<slang::ast::TimedStatement>())
+            if (const auto* timed = block.getBody().as_if<slang::ast::TimedStatement>()) {
                 timed->visitExprs(*this);
+                slang::ast::EvalContext eval(block);
+                timed->stmt.visit(slang::ast::makeVisitor(
+                    [](auto&, const slang::ast::ImmediateAssertionStatement&) {},
+                    [](auto& self, const slang::ast::ConditionalStatement& stmt) {
+                        for (const auto* arm : liveArms(stmt))
+                            arm->visit(self);
+                    },
+                    [&](auto& self, const slang::ast::CaseStatement& stmt) {
+                        const auto [taken, known] = stmt.getKnownBranch(eval);
+                        if (!known)
+                            self.visitDefault(stmt);
+                        else if (taken)
+                            taken->visit(self);
+                    },
+                    [&](auto&, const slang::ast::ExpressionStatement& stmt) {
+                        // The model has no reads of a call that is not expanded. One that only prints takes no stage.
+                        if (!expand(stmt) && stmt.expr.kind == slang::ast::ExpressionKind::Call &&
+                            std::ranges::any_of(writtenByCalls(stmt, true), &keepsValue))
+                            visitDefault(stmt);
+                    }));
+            }
             return;
         }
         const bool outer =
             std::exchange(runs_once_, block.procedureKind == BK::Initial || block.procedureKind == BK::Final);
         visitDefault(block);
         runs_once_ = outer;
+    }
+    // The body with the arguments of the call tells what a routine that shifts the register reads. For any
+    // other one the declaration counts, too, because another module can call it: see finish().
+    void handle(const slang::ast::ExpressionStatement& stmt) {
+        const auto* body = expand(stmt);
+        if (body)
+            body->visit(*this);
+        const auto* call = stmt.expr.as_if<slang::ast::CallExpression>();
+        // Something outside can read the arguments that a static routine keeps.
+        if (!body || (call && !call->isSystemCall() && opaque_.contains(std::get<0>(call->subroutine))))
+            visitDefault(stmt);
+    }
+    void handle(const slang::ast::CallExpression& call) {
+        if (!call.isSystemCall())
+            opaque_.insert(std::get<0>(call.subroutine));
+        visitDefault(call);
+    }
+    void handle(const slang::ast::SubroutineSymbol& sub) { routines_.push_back(&sub); }
+    void finish() {
+        in_routine_ = true;
+        // A body can call, and so make opaque, any other routine.
+        while (std::erase_if(routines_, [&](const auto* sub) {
+            if (expanded_.contains(sub) && !opaque_.contains(sub) && useOf(*sub).writes)
+                return false;
+            visitDefault(*sub);
+            return true;
+        })) {}
     }
     void handle(const slang::ast::AssignmentExpression& assign) {
         if (!writes(assign.left())) {
@@ -1568,6 +1669,12 @@ public:
     }
     // The loop only takes the bounds of the array that it names.
     void handle(const slang::ast::ForeachLoopStatement& loop) { loop.body.visit(*this); }
+    void handle(const slang::ast::ConditionalExpression& choice) {
+        if (const auto* side = choice.knownSide())
+            side->visit(*this);
+        else
+            visitDefault(choice);
+    }
     // An assertion is no hardware that takes a stage.
     void handle(const slang::ast::ImmediateAssertionStatement&) {}
     void handle(const slang::ast::ConcurrentAssertionStatement&) {}
@@ -1596,7 +1703,80 @@ public:
             visitDefault(block);
     }
 
+    // Whether `test` holds for one of the names that `lhs` writes.
+    static bool anyTarget(const slang::ast::Expression& lhs, const auto& test) {
+        using EK = slang::ast::ExpressionKind;
+        switch (lhs.kind) {
+        case EK::NamedValue:
+        case EK::HierarchicalValue:
+            return test(lhs);
+        case EK::ElementSelect:
+            return anyTarget(lhs.as<slang::ast::ElementSelectExpression>().value(), test);
+        case EK::RangeSelect:
+            return anyTarget(lhs.as<slang::ast::RangeSelectExpression>().value(), test);
+        case EK::MemberAccess:
+            return anyTarget(lhs.as<slang::ast::MemberAccessExpression>().value(), test);
+        case EK::Concatenation: {
+            const auto operands = lhs.as<slang::ast::ConcatenationExpression>().operands();
+            return std::any_of(operands.begin(), operands.end(), [&](const slang::ast::Expression* operand) {
+                return operand && anyTarget(*operand, test);
+            });
+        }
+        default:
+            return false;
+        }
+    }
+
 private:
+    static bool keepsValue(const CallWrite& write) {
+        using SK = slang::ast::SymbolKind;
+        const auto scope = write.symbol->getParentScope()->asSymbol().kind;
+        return scope != SK::Subroutine && scope != SK::StatementBlock;
+    }
+    // What a routine and those that it calls do with the register.
+    struct Use {
+        bool names = false;
+        bool writes = false;
+    };
+    Use useIn(const auto& node) {
+        using namespace slang::ast;
+        Use use;
+        node.visit(makeVisitor(
+            [&](auto&, const ValueExpressionBase& value) { use.names |= isRegister(value) || modportValue(value); },
+            [&](auto& visitor, const AssignmentExpression& assign) {
+                use.writes |= writes(assign.left());
+                visitor.visitDefault(assign);
+            },
+            [&](auto& visitor, const CallExpression& call) {
+                if (!call.isSystemCall()) {
+                    const auto inner = useOf(*std::get<0>(call.subroutine));
+                    use.names |= inner.names;
+                    use.writes |= inner.writes;
+                }
+                visitor.visitDefault(call);
+            }));
+        return use;
+    }
+    Use useOf(const slang::ast::SubroutineSymbol& sub) {
+        if (const auto [it, added] = uses_.try_emplace(&sub); !added)
+            return it->second;
+        return uses_[&sub] = useIn(sub.getBody());
+    }
+    const slang::ast::Statement* expand(const slang::ast::ExpressionStatement& stmt) {
+        // A body can be much larger than its declaration, so read only one that matters.
+        const auto* body = !in_routine_ && useIn(stmt).names ? taskRegisterWrites(stmt.expr) : nullptr;
+        if (body)
+            markExpanded(stmt);
+        return body;
+    }
+    void markExpanded(const auto& node) {
+        node.visit(slang::ast::makeVisitor([&](auto& visitor, const slang::ast::CallExpression& call) {
+            if (!call.isSystemCall())
+                if (const auto* sub = std::get<0>(call.subroutine); expanded_.insert(sub).second)
+                    markExpanded(sub->getBody());
+            visitor.visitDefault(call);
+        }));
+    }
     bool isRegister(const slang::ast::Expression& expr) const { return namedSignal(expr) == &reg_; }
     // Whether the elements of `expr` are the stages: the register, or one of its lanes.
     bool holdsStages(const slang::ast::Expression& expr) const {
@@ -1660,25 +1840,7 @@ private:
         return at == written.size() * width;
     }
     bool writes(const slang::ast::Expression& lhs) const {
-        using EK = slang::ast::ExpressionKind;
-        switch (lhs.kind) {
-        case EK::NamedValue:
-        case EK::HierarchicalValue:
-            return isRegister(lhs);
-        case EK::ElementSelect:
-            return writes(lhs.as<slang::ast::ElementSelectExpression>().value());
-        case EK::RangeSelect:
-            return writes(lhs.as<slang::ast::RangeSelectExpression>().value());
-        case EK::MemberAccess:
-            return writes(lhs.as<slang::ast::MemberAccessExpression>().value());
-        case EK::Concatenation: {
-            const auto operands = lhs.as<slang::ast::ConcatenationExpression>().operands();
-            return std::any_of(operands.begin(), operands.end(),
-                               [&](const slang::ast::Expression* operand) { return operand && writes(*operand); });
-        }
-        default:
-            return false;
-        }
+        return anyTarget(lhs, [&](const auto& name) { return isRegister(name); });
     }
     bool writesOnly(const slang::ast::Expression& lhs) const {
         const auto* parts = lhs.as_if<slang::ast::ConcatenationExpression>();
@@ -1701,6 +1863,10 @@ private:
     const bool lanes_; // each element of the register is a shift register
     const Blocks* modelled_;
     bool runs_once_ = false;
+    bool in_routine_ = false;
+    std::vector<const slang::ast::SubroutineSymbol*> routines_;
+    Routines expanded_, opaque_;
+    std::unordered_map<const slang::ast::SubroutineSymbol*, Use> uses_;
     RegisterReads* current_ = &other;
 };
 
@@ -1712,8 +1878,36 @@ public:
         const slang::ast::Expression* read; // the largest select around the path, or null for one that is written
     };
     std::unordered_map<const slang::ast::ValueSymbol*, std::vector<Use>> found;
+    ShiftRegisterReads::Routines routines; // that another module calls, or whose static local something else reads
+    std::unordered_set<const slang::ast::ValueSymbol*> written; // by them, see follow()
 
+    void follow(const slang::ast::SubroutineSymbol& sub) {
+        if (!followed_.insert(&sub).second)
+            return;
+        sub.getBody().visit(slang::ast::makeVisitor(
+            [&](auto& visitor, const slang::ast::AssignmentExpression& assign) {
+                ShiftRegisterReads::anyTarget(assign.left(), [&](const auto& name) {
+                    written.insert(namedSignal(name));
+                    return false;
+                });
+                visitor.visitDefault(assign);
+            },
+            [&](auto& visitor, const slang::ast::CallExpression& call) {
+                if (!call.isSystemCall())
+                    follow(*std::get<0>(call.subroutine));
+                visitor.visitDefault(call);
+            }));
+    }
+
+    void handle(const slang::ast::CallExpression& call) {
+        const auto* sub = call.isSystemCall() ? nullptr : std::get<0>(call.subroutine);
+        if (const auto* scope = sub ? sub->getParentScope() : nullptr; scope && scope->getContainingInstance() != body_)
+            routines.insert(sub);
+        visitDefault(call);
+    }
     void handle(const slang::ast::HierarchicalValueExpression& e) {
+        if (const auto* owner = staticOwner(e.symbol))
+            routines.insert(owner);
         const auto* outer = std::exchange(select_, select_ ? select_ : &e);
         add(e);
         select_ = outer;
@@ -1750,6 +1944,7 @@ private:
         select_ = outer;
     }
 
+    ShiftRegisterReads::Routines followed_;
     const slang::ast::InstanceBodySymbol* body_ = nullptr;
     const slang::ast::Expression* select_ = nullptr;
     bool written_ = false;
@@ -1839,6 +2034,7 @@ static void classifyShift(FFNode& ff, const slang::ast::VariableSymbol& reg, con
         return;
     ShiftRegisterReads reads(reg);
     body->asSymbol().as<slang::ast::InstanceBodySymbol>().visit(reads);
+    reads.finish();
     if (reg.getParentScope()->getContainingInstance() != &body->asSymbol())
         reads.other.whole = true; // of an interface or another module, which can read it too: see proveShifts()
     if (packedStages) {
@@ -4584,13 +4780,19 @@ void FFClassifier::proveShifts(const std::vector<CrossingReport>& crossings, con
     std::map<std::pair<const slang::ast::ValueSymbol*, uint32_t>, std::pair<ShiftStages, RegisterReads>> shifts;
     std::optional<PathUses> outside;
     auto pathsTo = [&](const slang::ast::ValueSymbol& reg) -> const std::vector<PathUses::Use>& {
-        if (!outside)
+        if (!outside) {
             compilation_.getRoot().visit(outside.emplace());
+            for (const auto* sub : outside->routines)
+                outside->follow(*sub);
+        }
         return outside->found[&reg];
     };
     for (const auto& ff : ff_nodes_)
-        if (ff->shift_stages && ff->variable && !receivers.empty() && !pathsTo(*ff->variable).empty())
-            ff->shift_stages = 0; // the path can lead to any stage
+        if (ff->shift_stages && ff->variable && !receivers.empty()) {
+            // The path can lead to any stage, and so can what a caller in another module reads.
+            if (!pathsTo(*ff->variable).empty() || outside->written.contains(ff->variable))
+                ff->shift_stages = 0;
+        }
     std::unordered_map<const FFNode*, BitIntervals> reads;
     auto readElsewhere = [&](const FFNode& ff) { // the bits that something else reads, as the graph shows it
         if (reads.empty()) {
@@ -4643,6 +4845,7 @@ void FFClassifier::proveShifts(const std::vector<CrossingReport>& crossings, con
             module->visit(reads);
             if (owner != module)
                 owner->visit(reads);
+            reads.finish();
         };
         try {
             if (!model)
@@ -4667,15 +4870,16 @@ void FFClassifier::proveShifts(const std::vector<CrossingReport>& crossings, con
                                 if (const auto stage = stages.elements.find(bits[bit]); stage != stages.elements.end())
                                     readers.bits.insert(stage->second);
                     } else if (order.size() > 1) {
-                        ShiftRegisterReads all(*ff->variable, layout.lanes);
-                        ShiftRegisterReads others(*ff->variable, layout.lanes, &stages.writtenBy);
+                        const auto& paths = pathsTo(*ff->variable);
+                        ShiftRegisterReads all(*ff->variable, layout.lanes, nullptr, outside->routines);
+                        ShiftRegisterReads others(*ff->variable, layout.lanes, &stages.writtenBy, outside->routines);
                         visitBoth(all);
                         if (all.ordered) {
                             visitBoth(others);
                             addBlockReads(*model, *ff->variable, stages, temporaries_, others.other);
                         }
                         auto& relevant = all.ordered ? others : all;
-                        for (const auto& use : pathsTo(*ff->variable)) {
+                        for (const auto& use : paths) {
                             if (use.body == module)
                                 continue;
                             if (use.read)

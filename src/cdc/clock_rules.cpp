@@ -410,12 +410,16 @@ struct ClockRules {
                 const bool combinational =
                     block.procedureKind == ProceduralBlockKind::AlwaysComb ||
                     (block.procedureKind == ProceduralBlockKind::Always && control && levelSensitive(control->timing));
-                const Expression* latch = nullptr;
-                if (const auto* test = latchTest(block)) {
-                    latch = test->conditions.front().expr;
-                    body = &test->ifTrue;
-                } else if (block.procedureKind == ProceduralBlockKind::AlwaysFF ||
-                           (block.procedureKind == ProceduralBlockKind::Always && !combinational)) {
+                if (const auto latch = latchOf(block); latch.open) {
+                    const auto path = latch.target ? clockPath(*latch.target) : std::string();
+                    if (db.written_twice.contains(path))
+                        add(path, {});
+                    else if (latch.target)
+                        write(path, *latch.value, latch.open);
+                    return;
+                }
+                if (block.procedureKind == ProceduralBlockKind::AlwaysFF ||
+                    (block.procedureKind == ProceduralBlockKind::Always && !combinational)) {
                     const auto* timed = body->as_if<TimedStatement>();
                     if (!timed)
                         return;
@@ -450,8 +454,8 @@ struct ClockRules {
                 } else
                     return;
                 if (const auto* a = soleUnconditionalAssignment(*body); a && !a->timingControl && !a->isCompound())
-                    write(clockPath(a->left()), a->right(), latch);
-                else if (combinational && !latch) {
+                    write(clockPath(a->left()), a->right());
+                else if (combinational) {
                     // A multi-statement block can also compute an unguarded
                     // clock. Require the complete gate proof for these writes.
                     std::vector<AssignInfo> writes;

@@ -69,7 +69,13 @@ bool isOutside(const slang::ast::Expression& signal, const slang::ast::Scope& sc
 // The name of a clock that its event computes, as in `posedge (clk & en)`. Empty if `clock` is one signal.
 std::string eventLogic(const slang::ast::Expression& clock, const slang::ast::Scope& scope);
 const slang::ast::AssignmentExpression* soleUnconditionalAssignment(const slang::ast::Statement& stmt);
-// The `if` without an `else` that is all of a latch, in an always_latch or in an always block without an edge.
-const slang::ast::ConditionalStatement* latchTest(const slang::ast::ProceduralBlockSymbol& block);
+// A block that is only a latch: an `if` without an `else`, in an always_latch or in an always block without an
+// edge. `open` is null for any other block, `target` and `value` unless the latch makes one plain assignment.
+struct Latch {
+    const slang::ast::Expression* open = nullptr;
+    const slang::ast::Expression* target = nullptr;
+    const slang::ast::Expression* value = nullptr;
+};
+Latch latchOf(const slang::ast::ProceduralBlockSymbol& block);
 } // namespace clock_detail
 } // namespace sv_cdccheck

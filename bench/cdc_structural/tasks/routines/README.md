@@ -15,10 +15,27 @@ which includes a false `t` to `q` pair.
 
 `ROLES` holds blocks whose finding depends on more than the pairs, such
 as a reset, a divider or a third stage. A routine that holds the whole
-body must get the same findings as the body in the block. Two shapes do
-not yet, and are not in `ROLES`: a latch that gates a clock, and a shift
-register passed to the routine as an argument, as in `s <= {x[2:0], d}`
-with `step(s, p)`. Both get a violation instead of INFO.
+body of a role must get the same findings as the body in the block.
+`SHIFT_ARGUMENTS` does the same for a shift register that is an argument
+of its own routine, also with a tap on an early stage.
+
+`SECOND_WRITERS` adds another block that writes the register of a divider
+or the latch of a clock gate. The clock is then no longer divided or
+gated, so the crossing must get a violation. `SINGLE_WRITERS` has other
+blocks that only write other bits, or that are in a generate branch that
+is not there. `SHARED_BITS` has writers that do reach the bit, for example
+through an index, a `ref` port or a task that svlens cannot expand.
+
+`OUTSIDE_TAPS` calls a function from another module to read the first
+stage of a synchronizer. `OUTSIDE_SHIFTS` does so with the routine that
+shifts the register, or through its static local or argument. If three stages
+are required, the violation must stay.
+
+`WRITING_PLACES` uses the value of a function that also writes a register
+in conditions, loop bounds, indices and other places outside a call
+statement. svlens does not follow that write and must give a notice.
+`LOST_OUTSIDE` does the same for routines of a package or an interface and
+for static locals. `NOTHING_LOST` must not get a notice.
 
 `ARGUMENTS` passes a function that keeps static state and cannot be
 expanded as the only argument. The functions in `WRITING_ARGUMENTS` also write a

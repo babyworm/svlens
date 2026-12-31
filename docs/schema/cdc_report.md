@@ -265,7 +265,10 @@ unresolved; a selected bit does not establish timing or mode safety.
 - `task_limit` (only on `Setup_task`) identifies a call to a
   task or void function, or to a function whose value is dropped, that
   could not be expanded, or whose argument
-  calls a function that writes a register and could not be expanded.
+  calls a function that writes a register and could not be expanded. It
+  also marks two effects outside such a call: a function that writes a
+  signal and gives a value, and a read of a static local. See the end of
+  this entry.
   For `kind: "argument_order"`, `signal` names
   the shared state that one argument writes and another reads or writes.
   `dest` names that signal and `dest_*` locates a write in the function.
@@ -315,14 +318,26 @@ unresolved; a selected bit does not establish timing or mode safety.
   Absence of this row only rules out these particular stopping conditions.
   A call written in an `initial` or `final` block has no row, because
   svlens finds no FF in these blocks. A call inside the routine that such
-  a block calls can still have one. A static local read by its hierarchical
-  name has no row. Nor has a function that writes a signal when its value
-  is used outside the arguments of a call statement, for example by a
-  nonblocking assignment, a `case` selector or a loop bound, or by a
-  system task such as `$display`.
-  Nor has an unsupported task that writes only its output arguments,
+  a block calls can still have one.
+  An `unsupported` row also marks a function that writes a signal or an
+  output argument when its value is used outside a call statement, for
+  example by a nonblocking assignment, an `if` or `case` condition, a
+  loop bound or `$display`. A blocking assignment that svlens expands has
+  no row. The rows of the value itself are still reported, except for a
+  function of an interface that reads signals of that interface: svlens
+  does not follow these reads, and the row marks them, too, also below a
+  call that svlens expands.
+  A `local_value` row also marks a read of a static local or argument by
+  its hierarchical name from outside its routine, directly or in a
+  function that gives a value. In both cases `source` names the routine
+  that has the effect, and both locations point to the call or the read.
+  A value that a block only gives to an assertion or a system task has no
+  row, nor has a branch of the block that a constant turns off. Inside a
+  called routine both count, so its row can appear although nothing is
+  missing. A class method and `$cast` have no row.
+  An unsupported task that writes only its output arguments has no row,
   because those are analyzed at the call, unless a function in its
-  arguments writes a signal.
+  arguments writes a signal or it has one of the reads above.
 - `trace_issues` (only on `Setup_trace` with `--extended-checks`) lists
   the causes shared by every endpoint in `path`. Each item has a `kind`.
   `feedback` means the walk revisited an active signal. This alone cannot

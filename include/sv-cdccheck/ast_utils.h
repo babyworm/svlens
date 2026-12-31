@@ -14,8 +14,10 @@
 
 namespace slang::ast {
 class CallExpression;
+class ConditionalStatement;
 class InstanceSymbol;
 class PortConnection;
+class RootSymbol;
 class Symbol;
 class SubroutineSymbol;
 class ValueSymbol;
@@ -89,6 +91,21 @@ struct BodyRead {
 /// in a module is read; one of a package, class or interface gives none.
 std::vector<BodyRead> subroutineReads(const slang::ast::CallExpression& call);
 
+/// The arms of `stmt` that can run: one or none if its condition is constant.
+std::vector<const slang::ast::Statement*> liveArms(const slang::ast::ConditionalStatement& stmt);
+
+/// A variable that a called routine writes by its name, or as an argument: then `target` is the argument.
+struct CallWrite {
+    const slang::ast::ValueSymbol* symbol;
+    const slang::ast::Expression* target;
+};
+/// What the routines called in `stmt`, and those that they call, write. With `lost`, only for the calls that
+/// svlens does not expand, whose writes collectAssignments() does not have.
+std::vector<CallWrite> writtenByCalls(const slang::ast::Statement& stmt, bool lost);
+
+/// The routine that keeps `symbol`, a local or argument, between its calls and gives it a value.
+const slang::ast::SubroutineSymbol* staticOwner(const slang::ast::Symbol& symbol);
+
 /// While alive, the selects in selectedIndices() (and so the bits a read
 /// names) take these indices as the given constants.
 class FixedIndices {
@@ -115,6 +132,9 @@ public:
     SubroutineReadsCache(const SubroutineReadsCache&) = delete;
     SubroutineReadsCache& operator=(const SubroutineReadsCache&) = delete;
     std::span<const TaskLimit> taskLimits() const;
+    /// Adds the calls outside a call statement whose function writes a signal, and the reads of a static
+    /// local from outside its routine. No other pass sees these writes and values.
+    void noteLostEffects(const slang::ast::RootSymbol& root);
 
 private:
     std::unique_ptr<SubroutineReadsCacheData> data_;

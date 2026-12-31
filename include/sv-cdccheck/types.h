@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <optional>
+#include <set>
 #include <memory>
 #include <map>
 #include <cstdint>
@@ -899,6 +900,8 @@ struct ClockDatabase {
         bool gated;
     };
     std::unordered_map<std::string, GateBranch> gate_branches;
+    // Dividers and gate latches that a second block writes, too.
+    std::set<std::string> written_twice;
     // Exact signal levels assumed only for this clock analysis mode.
     std::map<std::string, bool> clock_case_analysis;
     // Last transparent alias before the driver of each sampled clock.

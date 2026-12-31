@@ -414,6 +414,10 @@ struct FFNode {
     // A structural reset candidate only for this flop's control edge.
     // Keep data dependencies and Gray/SVA reset assumptions separate.
     SignalLevel async_guard;
+    // The signals with a reset name that clear this flop at the clock edge and otherwise only keep it from its loads:
+    // the load conditions can read them although they are no settled flops, unless an unsettled flop has a part in
+    // them.
+    std::vector<std::string> sync_resets;
     // Sorted, disjoint half-open intervals where the second stage
     // does more than copy. A mixed result cannot prove a full chain.
     struct MaskedCopy {

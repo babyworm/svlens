@@ -575,6 +575,68 @@ always @(posedge clk_b) begin {body} end"""
                 self.assertIn(("top.raw", "top." + dest, "VIOLATION"),
                               [(c["source"], c["dest"], c["category"]) for c in self.run_cdc(case)])
 
+    def test_a_synchronous_reset_does_not_decide_a_load(self):
+        """It only clears, as an asynchronous one does. One that an unsettled flop drives still counts."""
+        load = "if (rst_i) q <= 0; else if (v2) q <= src;"
+        for reset, body, settled in (
+            ("1'b0", "if (!rst_n) q <= 0; else if (v2) q <= src;", True),
+            ("1'b0", "if (rst_n == 1'b0) q <= 0; else if (v2) q <= src;", True),
+            ("1'b0", "if (rst_n) begin if (v2) q <= src; end else q <= 0;", True),
+            ("1'b0", "if (!rst_n || w2) q <= 0; else if (v2) q <= src;", True),
+            ("1'b0", "if (!rst_n || w1) q <= 0; else if (v2) q <= src;", False),
+            ("1'b0", "if (!rst_n) q <= 0; else if (d) q <= src;", False),
+            ("1'b0", "if (!rst_n) q <= src; else if (v2) q <= src;", False),
+            ("1'b0", "if (!rst_n) q <= q; else if (v2) q <= src;", False),
+            ("1'b0", "if (!rst_n) w3 <= 0; else if (v2) q <= src;", False),
+            ("1'b0", "if (v2 && rst_n) q <= src;", False),
+            ("1'b0", "if (v2) begin if (!rst_n) q <= 0; else q <= src; end", True),
+            # A load that needs the reset signal is not only held back by it.
+            ("1'b0", "if (!rst_n) q <= 0; if (!rst_n && v2) q <= src;", False),
+            ("1'b0", "if (!rst_n) q <= 0; else if (v2 && rst_n) q <= src;", False),
+            # What the reset clears must be what the load writes.
+            ("1'b0", "if (!rst_n) st.b <= 0; else if (v2) st.a <= src;", False),
+            ("1'b0", "if (!rst_n) st.a <= 0; else if (v2) st.a <= src;", True),
+            ("1'b0", "if (!rst_n) st <= '0; else if (v2) st.a <= src;", True),
+            ("1'b0", "if (!rst_n) two[0] <= 0; else if (v2) two[1] <= src;", False),
+            ("1'b0", "if (!rst_n) two <= 0; else if (v2) two[1] <= src;", True),
+            ("1'b0", "if (!rst_n) two[w2] <= 0; else if (v2) two[1] <= src;", False),
+            ("!rs[1]", load, True),
+            ("!rs[0]", load, False),
+            ("early.a", load, False),
+            ("early_rows[0]", load, False),
+            # A clear that does not always happen leaves the reset as a part of the enable.
+            ("1'b0", "if (!rst_n) begin if (!v2) q <= 0; end else if (v2) q <= src;", False),
+            ("1'b0", "if (!rst_n) case (v2) 0: q <= 0; endcase else if (v2) q <= src;", False),
+            ("1'b0", "if (!rst_n) for (int i = 0; i < w2; i++) q <= 0; else if (v2) q <= src;", False),
+            ("1'b0", "if (!rst_n) begin : b if (v2) disable b; q <= 0; end else if (v2) q <= src;", False),
+            ("1'b0", "if (!rst_n) un.a[0] <= 0; else if (v2) un.a[1] <= src;", False),
+            ("1'b0", "if (!rst_n) for (int i = 0; i < 0; i++) q <= 0; else if (v2) q <= src;", False),
+            ("1'b0", "if (!rst_n) q <= {<<{src}}; else if (v2) q <= src;", False),
+            # The name does not tell which level resets.
+            ("1'b0", "if (rst_n) q <= 0; else if (v2) q <= src;", True),
+            ("1'b0", "if (v2) begin if (!rst_n) q <= src; else q <= 0; end", True),
+            ("1'b0", "if (d) q <= 0; else if (v2) q <= src;", False),
+            ("!rst_n", load, True),
+            ("!rst_n | w2", load, True),
+            ("!rst_n | w1", load, False),
+            ("raw", load, False),
+            ("raw", load.replace("<= src", "<= src ^ raw"), False),
+        ):
+            case = self.held("v2") + f"""
+logic w1, w2, w3, raw; logic [1:0] rs, two; struct packed {{logic a, b;}} st, early;
+logic [1:0][0:0] early_rows; union {{logic [1:0] a, b;}} un;
+always_ff @(posedge clk_b) begin early.a <= raw; early.b <= v2; early_rows <= {{early_rows[0], raw}}; end
+always_ff @(posedge clk_a) raw <= sel;
+always_ff @(posedge clk_b) begin rs<={{rs[0],rst_n}}; v1<=valid; v2<=v1; w1<=sel; w2<=w1; end
+wire rst_i = {reset};
+always_ff @(posedge clk_b) begin {body} end
+"""
+            for extended in (False, True):
+                with self.subTest(reset=reset, body=body, extended=extended):
+                    row, = (c for c in self.run_cdc(case, extended=extended) if c["source"] == "top.src")
+                    self.assertEqual(row["sync_type"], "mux_sync" if settled else "none")
+                    self.assertIn(row["category"], ("INFO", "CAUTION") if settled else ("VIOLATION",))
+
     def test_a_gated_clock_event_is_an_enable_of_the_stage(self):
         """A flop under `iff` holds its value as one under `if` does, so it is no further stage."""
         for event, held in (("iff e2", ""), ("", "if (e2)")):

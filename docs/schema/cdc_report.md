@@ -1507,7 +1507,7 @@ or a waiver handled it.
   the load conditions read, also in an `iff`, in the limits of a loop or in the
   condition of a `break`, `continue` or `disable` that can skip the load, must
   be a settled flop of the destination domain
-  (the flop's own asynchronous reset aside), found by its declaration, and not
+  (the flop's own resets aside, see below), found by its declaration, and not
   a net, a port, a flop of another domain, a crossing's capture flop, a first
   sample of a top input or a synchronizer stage before `--sync-stages`. A field
   of a struct is found if one assignment, such as a reset, writes the struct as
@@ -1517,6 +1517,16 @@ or a waiver handled it.
   loop early or skip it. Known limit: a variable that is not `automatic`
   and that a blocking assignment sets counts as a flop if the condition of
   a jump reads it.
+  A synchronous reset is a signal with a reset name whose `if` always writes
+  constants to all bits that the load writes, such as
+  `if (!rst_n || clear) q <= 0; else ...`; `clear` must be settled. The name
+  does not tell which level resets: `if (rst_n) q <= 0;` counts too. The reset
+  is set aside only if no other condition of the load reads it and no unsettled flop
+  can reach the control of this flop. A port, or a net whose driver svlens does
+  not know, such as the output of a black box, of a UDP with a state, or of a
+  task that svlens does not expand, then counts as a safe reset. Known limit: a
+  reset in a `case` or `?:`, or one that clears an array in a loop, still counts
+  as a load condition.
   The crossing is INFO only when `hold_check` proves that the source keeps the
   data until it is captured, and an `Ac_cdc15` CAUTION otherwise. A conditional
   capture that does not fit this pattern keeps its VIOLATION unless the same

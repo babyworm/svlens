@@ -2563,6 +2563,127 @@ static void addOuterConditions(const EventEnables& enables, size_t events, const
             std::ranges::copy(found->second.conditions, std::back_inserter(info.conditions));
 }
 
+// An `if` with one arm that only clears some registers while a signal with a reset name has one of its levels.
+struct SyncReset {
+    const slang::ast::Expression* condition;
+    std::vector<std::string> paths;
+    std::vector<const slang::ast::Expression*> others; // what clears as well
+    std::unordered_map<const slang::ast::ValueSymbol*, BitIntervals> cleared;
+};
+
+static bool hasConstantIndices(const slang::ast::Expression& target, const slang::ast::ValueSymbol& variable) {
+    slang::ast::EvalContext eval(variable);
+    return std::ranges::all_of(indicesOf(target), [&](const auto* index) { return bool(index->eval(eval)); });
+}
+
+static bool inUnpackedUnion(const slang::ast::Expression& target) {
+    using namespace slang::ast;
+    for (const auto* part = &target;;) {
+        if (const auto* member = part->as_if<MemberAccessExpression>())
+            part = &member->value();
+        else if (part->kind == ExpressionKind::ElementSelect || part->kind == ExpressionKind::RangeSelect)
+            part = &selectedBase(*part);
+        else
+            return false;
+        if (part->type->isUnpackedUnion())
+            return true;
+    }
+}
+
+static void collectResetTerms(const slang::ast::Expression& cond, SyncReset& reset) {
+    using BO = slang::ast::BinaryOperator;
+    const auto& e = withoutConversions(cond);
+    if (const auto* either = e.as_if<slang::ast::BinaryExpression>();
+        either && (either->op == BO::LogicalOr || either->op == BO::BinaryOr)) {
+        collectResetTerms(either->left(), reset);
+        collectResetTerms(either->right(), reset);
+    } else if (auto level = levelWhenTrue(e);
+               level && ClockTreeAnalyzer::isResetName(level->path.substr(level->path.rfind('.') + 1)))
+        reset.paths.push_back(std::move(level->path));
+    else
+        reset.others.push_back(&e);
+}
+
+static void collectSyncResets(const slang::ast::Statement& stmt, std::vector<SyncReset>& resets) {
+    using namespace slang::ast;
+    if (const auto* block = stmt.as_if<BlockStatement>())
+        return collectSyncResets(block->body, resets);
+    if (const auto* list = stmt.as_if<StatementList>()) {
+        for (const auto* child : list->list)
+            if (child)
+                collectSyncResets(*child, resets);
+        return;
+    }
+    const auto* cond = stmt.as_if<ConditionalStatement>();
+    if (!cond)
+        return;
+    collectSyncResets(cond->ifTrue, resets);
+    if (cond->ifFalse)
+        collectSyncResets(*cond->ifFalse, resets);
+    if (cond->conditions.size() != 1 || cond->conditions[0].pattern)
+        return;
+    const auto& test = *cond->conditions[0].expr;
+    SyncReset reset{&test, {}, {}, {}};
+    collectResetTerms(test, reset);
+    if (reset.paths.empty())
+        return;
+    auto clears = [&](const Statement* arm) {
+        std::vector<AssignInfo> writes;
+        if (arm)
+            collectAssignments(*arm, writes);
+        auto loads = [](const AssignInfo& write) {
+            return !write.rhs_signals.empty() || (write.value && !bitsRead(*write.value).empty());
+        };
+        for (const auto& write : writes) {
+            const auto* variable = writtenVariable(*write.target);
+            if (!variable || loads(write) || !write.guards.empty() || write.skippable || write.in_loop ||
+                !loopCounters(write).empty() || inUnpackedUnion(*write.target) ||
+                !hasConstantIndices(*write.target, *variable))
+                continue; // this write clears perhaps nothing, or not known bits
+            auto& bits = reset.cleared[variable];
+            bits = uniteBits(std::move(bits), writtenParts(*write.target));
+        }
+        for (const auto& write : writes)
+            if (loads(write))
+                if (const auto it = reset.cleared.find(writtenVariable(*write.target)); it != reset.cleared.end())
+                    it->second = subtractBits(it->second, uniteBits({}, writtenParts(*write.target)));
+        std::erase_if(reset.cleared, [](const auto& entry) { return entry.second.empty(); });
+        return !reset.cleared.empty();
+    };
+    // `if (rst_n) load else clear` tests the reset alone.
+    if (clears(&cond->ifTrue) || (levelWhenTrue(test) && clears(cond->ifFalse)))
+        resets.push_back(std::move(reset));
+}
+
+// The resets that only keep this flop from its loads: each clears all that the loads write, and no other condition of
+// a load reads it.
+static std::vector<std::string> clearingResets(const std::vector<SyncReset>& resets,
+                                               const std::vector<const FFAssignInfo*>& writes,
+                                               const std::vector<const slang::ast::Expression*>& conditions,
+                                               BlockVariables& variables) {
+    std::vector<std::string> paths;
+    auto others = conditions;
+    for (const auto& reset : resets) {
+        const bool clears = std::ranges::all_of(writes, [&](const FFAssignInfo* write) {
+            if (write->rhs_signals.empty() || write->hold)
+                return true;
+            const auto it = reset.cleared.find(writtenVariable(*write->target));
+            return it != reset.cleared.end() &&
+                   subtractBits(uniteBits({}, writtenParts(*write->target)), it->second).empty();
+        });
+        if (!clears || !std::erase(others, reset.condition))
+            continue;
+        paths.insert(paths.end(), reset.paths.begin(), reset.paths.end());
+        others.insert(others.end(), reset.others.begin(), reset.others.end());
+    }
+    std::vector<std::string> read;
+    std::vector<BitsRead> bits;
+    if (!paths.empty())
+        variables.addReads(others, read, bits);
+    std::erase_if(paths, [&](const auto& path) { return std::ranges::find(read, path) != read.end(); });
+    return paths;
+}
+
 // Keep polarity and reject partial evidence. An OR or a nested condition
 // cannot be approximated by the set of signals its expression reads.
 static bool collectEnableLevels(const slang::ast::Expression& expr, std::vector<SignalLevel>& levels) {
@@ -4244,6 +4365,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             BlockTemporaries temps;
             std::vector<AssignInfo> writes;
             std::optional<BlockVariables> variables;
+            std::vector<SyncReset> sync_resets;
             StatementWrites statementWrites;
             if (inner_stmt) {
                 collectAssignedVars(*inner_stmt, assign_infos, {});
@@ -4272,6 +4394,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     temps = blockTemporaries(all);
                 }
                 variables.emplace(*inner_stmt, temps);
+                collectSyncResets(*inner_stmt, sync_resets);
             }
             // The assignments to each variable, in order; the variables in
             // the order of their first assignment.
@@ -4477,6 +4600,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     if (variables)
                         variables->addReads(load_conditions, ff->load_condition_reads, ff->load_condition_bits);
                     std::erase(ff->load_condition_reads, ff->async_guard.path);
+                    if (variables && !sync_resets.empty())
+                        ff->sync_resets = clearingResets(sync_resets, var_infos, load_conditions, *variables);
                     // Mark that the always_ff body was walked. If
                     // fanin_signals is empty AFTER this walk, the FF
                     // genuinely has no runtime data inputs (e.g., its

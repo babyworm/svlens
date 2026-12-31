@@ -2891,6 +2891,24 @@ void SyncVerifier::detectSyncedEnableCapture() {
     for (const auto& ff : ff_nodes_)
         if (ff->variable && !ff->parts.empty())
             parts[ff->variable].push_back(ff.get());
+    // Of a shift register, the stages count that the edge reads.
+    auto feedsSettled = [&](const FFEdge& edge) {
+        const auto* ff = edge.source;
+        return isSettled({ff}) ||
+               (ff->variable && !edge.bit_mapping_missing && !edge.bit_routes.empty() &&
+                std::ranges::all_of(edge.bit_routes, [&](const BitRoute& route) {
+                    const auto stage = stageAt(ff->hier_path + BitModel::selectOf(*ff->variable, route.src_lo));
+                    return route.control && route.src_hi == route.src_lo + 1 && stage.ff == ff && isSettled(stage);
+                }));
+    };
+    // The flops with a synchronous reset that an unsettled flop can control, perhaps through that reset.
+    std::unordered_set<const FFNode*> unsafe_resets;
+    for (const auto& edge : edges_)
+        if (edge.dest && !edge.dest->sync_resets.empty() &&
+            (edge.control_only || std::ranges::any_of(edge.bit_routes, &BitRoute::control)) &&
+            !(feedsSettled(edge) && edge.source->domain && edge.dest->domain &&
+              sameCaptureDomain(edge.source->domain, edge.dest->domain)))
+            unsafe_resets.insert(edge.dest);
     auto feeds = [&](const Stage& stage, const Stage& next) {
         if (stage.ff == next.ff)
             return stage.number && !stage.select.empty() && next.number == stage.number + 1;
@@ -2921,6 +2939,8 @@ void SyncVerifier::detectSyncedEnableCapture() {
             continue;
         auto isLocal = [&](const std::string& path, const Stage& signal) {
             return (ff.reset && ff.reset->is_async && ff.reset->declared_path == path) ||
+                   (!signal.ff && !unsafe_resets.contains(&ff) &&
+                    std::ranges::find(ff.sync_resets, path) != ff.sync_resets.end()) ||
                    (signal.ff && isSettled(signal) && signal.ff->domain &&
                     sameCaptureDomain(signal.ff->domain, c.dest_domain));
         };

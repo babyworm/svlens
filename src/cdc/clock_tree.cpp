@@ -1039,18 +1039,32 @@ std::vector<std::string> expressionDependencies(const slang::ast::Expression& ex
     return dependencies;
 }
 
+static bool doesNothing(const slang::ast::Statement& stmt) {
+    using namespace slang::ast;
+    if (const auto* block = stmt.as_if<BlockStatement>())
+        return doesNothing(block->body);
+    const auto* list = stmt.as_if<StatementList>();
+    return stmt.kind == StatementKind::Empty ||
+           (list && std::ranges::all_of(list->list, [](const auto* item) { return !item || doesNothing(*item); }));
+}
+
 const slang::ast::AssignmentExpression* soleUnconditionalAssignment(const slang::ast::Statement& stmt) {
     using SK = slang::ast::StatementKind;
     if (stmt.kind == SK::ExpressionStatement) {
         const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
+        if (const auto& body = calledBody(stmt); &body != &stmt)
+            return soleUnconditionalAssignment(body);
         return expr.kind == slang::ast::ExpressionKind::Assignment ? &expr.as<slang::ast::AssignmentExpression>()
                                                                    : nullptr;
     }
     if (stmt.kind == SK::Block)
         return soleUnconditionalAssignment(stmt.as<slang::ast::BlockStatement>().body);
     if (stmt.kind == SK::List) {
-        const auto& list = stmt.as<slang::ast::StatementList>().list;
-        return list.size() == 1 && list[0] ? soleUnconditionalAssignment(*list[0]) : nullptr;
+        const slang::ast::Statement* only = nullptr;
+        for (const auto* item : stmt.as<slang::ast::StatementList>().list)
+            if (item && !doesNothing(*item) && std::exchange(only, item))
+                return nullptr;
+        return only ? soleUnconditionalAssignment(*only) : nullptr;
     }
     return nullptr;
 }
@@ -1151,7 +1165,7 @@ struct GatePaths {
 // a generate block need not own either the register or its clock.
 static void recordToggle(const slang::ast::TimedStatement& timed, std::map<std::string, std::string>& toggles) {
     using namespace slang::ast;
-    const auto* body = &timed.stmt;
+    const auto* body = &calledBody(timed.stmt);
     const auto* clock = timed.timing.as_if<SignalEventControl>();
     std::string resetTarget;
     if (const auto* list = timed.timing.as_if<EventListControl>()) {

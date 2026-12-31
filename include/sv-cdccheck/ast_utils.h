@@ -210,9 +210,12 @@ const slang::ast::Statement* loopBody(const slang::ast::Statement& stmt);
 /// slang has not made, `s = s << 1`. slang has none for `count++`: it gets one that reads the count.
 std::vector<const slang::ast::AssignmentExpression*> assignmentsIn(const slang::ast::Expression& expr);
 
-/// Register writes of an automatic task or a blocking assignment from a
-/// local automatic function. Shared blocking effects must be unconditional.
+/// Register writes of a task or void function, or of a blocking assignment
+/// from a local automatic function. Shared blocking effects must be unconditional.
 const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr);
+
+/// The register writes of the one call that `stmt` consists of, else `stmt` itself.
+const slang::ast::Statement& calledBody(const slang::ast::Statement& stmt);
 
 /// A module task consisting of one nonblocking register copy, with the actual argument substituted.
 /// Returns null if the call cannot be treated as an ordinary assignment at the call site.

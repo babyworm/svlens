@@ -3469,7 +3469,7 @@ assign r = seen;
 function automatic logic [3:0] copy(input logic x); return {{4{{x}}}}; endfunction
 function automatic logic [3:0] turn(input logic [3:0] x); return {{x[0], x[3:1]}}; endfunction
 task automatic spread(input logic x, output logic [3:0] y); y = {{4{{x}}}}; endtask
-task static opaque(input logic x, output logic [3:0] y); y = {{4{{x}}}}; endtask
+task automatic opaque(input logic x, output logic [3:0] y); y = {{4{{x}}}}; return; endtask
 logic [3:0] a, s, t, z;
 always_ff @(posedge clk_a) a <= {{a, d}};
 always_ff @(posedge clk_b) s <= a;
@@ -3544,11 +3544,11 @@ always_comb for ({start}; i < 1; i++) r = x;
 
     def test_a_single_reader_beside_another_domain(self):
         other = "always_ff @(posedge clk_c) begin m <= a; r <= m; end"
-        for lifetime in ("automatic", "static"):
-            # Static calls can carry state. Preserve the undecided fallback.
-            uncertain = lifetime == "static"
+        # A task that returns early is not expanded. Preserve the undecided fallback.
+        for lifetime, leave in (("automatic", ""), ("static", ""), ("automatic", "return;")):
+            uncertain = bool(leave)
             body = f"""
-task {lifetime} place(input logic x, output logic [3:0] y); y = {{2'b0, x, 1'b0}}; endtask
+task {lifetime} place(input logic x, output logic [3:0] y); y = {{2'b0, x, 1'b0}}; {leave} endtask
 logic a, s, m;
 logic [3:0] t, z;
 always_ff @(posedge clk_a) a <= d;
@@ -3556,7 +3556,7 @@ always_ff @(posedge clk_b) s <= a;
 always_ff @(posedge clk_b) begin place(s, t); z <= t; end
 assign q = ^z;
 """
-            with self.subTest(lifetime=lifetime):
+            with self.subTest(lifetime=lifetime, leave=leave):
                 row, = self.run_cdc(body, extended=False)
                 expected = ("CAUTION", "Ac_cdc05") if uncertain else ("INFO", "Ac_cdc01")
                 self.assertEqual((row["category"], row["rule"], row["sync_type"]), (*expected, "two_ff"))
@@ -3571,17 +3571,17 @@ assign q = ^z;
     def test_second_stage_of_a_recognized_source(self):
         """Recognition of the source cannot excuse two reads of a first-stage bit."""
         ring, wrap = "ptr <= {ptr[2:0], ~ptr[3]};", "if (ptr == depth) ptr <= 0; else ptr <= ptr + 1;"
-        for lifetime in ("automatic", "static"):
-            uncertain = lifetime == "static"
+        for lifetime, leave in (("automatic", ""), ("static", ""), ("automatic", "return;")):
+            uncertain = bool(leave)
             for count, second, rules in (
                 (ring, "z2 <= s2;", {"s": "Ac_cdc05", "s2": "Ac_cdc01"}),
                 (ring, "spread2(s2, t2); z2 <= t2;", {"s": "Ac_cdc05", "s2": "Ac_cdc05"}),
                 (wrap, "", {"s": "Ac_cdc07" if uncertain else "Ac_cdc05"}),
             ):
-                with self.subTest(lifetime=lifetime, count=count, second=second):
+                with self.subTest(lifetime=lifetime, leave=leave, count=count, second=second):
                     rows = self.run_cdc(f"""
-task {lifetime} spread(input logic [3:0] x, output logic [3:0] y); y = {{4{{x[0]}}}}; endtask
-task {lifetime} spread2(input logic [3:0] x, output logic [3:0] y); y = {{4{{x[0]}}}}; endtask
+task {lifetime} spread(input logic [3:0] x, output logic [3:0] y); y = {{4{{x[0]}}}}; {leave} endtask
+task {lifetime} spread2(input logic [3:0] x, output logic [3:0] y); y = {{4{{x[0]}}}}; {leave} endtask
 logic [3:0] ptr, s, t, z, s2, t2, z2;
 wire [3:0] depth = {{sel, 3'd1}};
 always_ff @(posedge clk_a or negedge rst_n) if (!rst_n) ptr <= 0; else {count}
@@ -3615,19 +3615,20 @@ module prim_lc_sender(input logic clk, input logic [3:0] d, output logic [3:0] q
   prim_flop flop(.clk, .d, .q);
 endmodule
 """
-        for spread, lifetime, category, sync in (
-            (0, "automatic", "INFO", "multirail"),
-            (1, "automatic", "VIOLATION", "two_ff"),
-            (1, "static", "CAUTION", "multirail"),
+        for spread, lifetime, leave, category, sync in (
+            (0, "automatic", "", "INFO", "multirail"),
+            (1, "automatic", "", "VIOLATION", "two_ff"),
+            (1, "static", "", "VIOLATION", "two_ff"),
+            (1, "automatic", "return;", "CAUTION", "multirail"),
         ):
             row, = self.run_cdc(f"""
 logic [3:0] a, z;
 prim_lc_sender sender(.clk(clk_a), .d({{4{{d}}}}), .q(a));
 prim_lc_sync #({spread}) receiver(.clk(clk_b), .d(a), .q(z));
 assign q = z == 4'b1010;
-""", extended=False, extra=flops.replace("task automatic", f"task {lifetime}"))
+""", extended=False, extra=flops.replace("task automatic", f"task {lifetime}").replace("endtask", f"{leave} endtask"))
             self.assertEqual((row["category"], row["sync_type"]), (category, sync))
-            self.assertEqual("could not tell" in row["recommendation"], lifetime == "static")
+            self.assertEqual("could not tell" in row["recommendation"], bool(leave))
 
     def test_wide_second_stage_behind_wide_logic(self):
         """The logic of a clear that all the bits share is not searched again for each of them."""

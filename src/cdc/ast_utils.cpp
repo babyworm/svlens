@@ -546,12 +546,57 @@ bool writesSignals(const slang::ast::SubroutineSymbol& sub, std::set<const slang
     BodySummary uncached;
     const auto& summary = summaryOf(sub, uncached);
     auto escapes = [](const slang::ast::ValueSymbol* symbol) {
+        using SK = slang::ast::SymbolKind;
         const auto* port = symbol->as_if<slang::ast::FormalArgumentSymbol>();
-        return instanceSignal(*symbol) || (port && port->direction == slang::ast::ArgumentDirection::Ref);
+        const auto scope = symbol->getParentScope()->asSymbol().kind;
+        return instanceSignal(*symbol) || scope == SK::Package || scope == SK::CompilationUnit ||
+               (port && port->direction == slang::ast::ArgumentDirection::Ref);
     };
     return std::ranges::any_of(summary.written, escapes) || std::ranges::any_of(summary.calls, [&](const auto* call) {
                return writesSignals(*std::get<0>(call->subroutine), seen);
            });
+}
+
+// Whether a function that `expr` calls writes signals.
+bool callsWriter(const slang::ast::Expression& expr) {
+    std::set<const slang::ast::SubroutineSymbol*> seen;
+    bool found = false;
+    expr.visit(slang::ast::makeVisitor([&](auto& visitor, const slang::ast::CallExpression& call) {
+        if (!call.isSystemCall()) {
+            found |= writesSignals(*std::get<0>(call.subroutine), seen);
+            for (const auto* arg : call.arguments())
+                if (const auto* output = arg->as_if<slang::ast::AssignmentExpression>())
+                    found |= output->isLValueArg();
+        }
+        visitor.visitDefault(call);
+    }));
+    return found;
+}
+
+// Whether a function that `expr` calls can keep a value from one call to the next.
+bool keepsState(const slang::ast::Expression& expr) {
+    using namespace slang::ast;
+    std::set<const SubroutineSymbol*> seen;
+    bool found = false;
+    auto enter = [&](auto& self, const CallExpression& call) -> void {
+        const auto* sub = moduleCallee(call);
+        if (!sub || !seen.insert(sub).second)
+            return;
+        BodySummary uncached;
+        const auto& summary = summaryOf(*sub, uncached);
+        found |= sub->defaultLifetime == VariableLifetime::Static ||
+                 std::ranges::any_of(summary.written, [&](const ValueSymbol* symbol) {
+                     const auto* local = symbol->as_if<VariableSymbol>();
+                     return local && local->lifetime == VariableLifetime::Static && declaredIn(*local, *sub);
+                 });
+        for (const auto* inner : summary.calls)
+            self(self, *inner);
+    };
+    expr.visit(makeVisitor([&](auto& visitor, const CallExpression& call) {
+        enter(enter, call);
+        visitor.visitDefault(call);
+    }));
+    return found;
 }
 
 // The input arguments of a call whose values are constant there.
@@ -1063,6 +1108,12 @@ private:
         state_[&symbol] = std::move(writes);
     }
 
+    bool writes(const slang::ast::ValueSymbol& symbol) const {
+        BodySummary uncached;
+        const auto& written = summaryOf(sub_, uncached).written;
+        return std::ranges::find(written, &symbol) != written.end();
+    }
+
     // After branches that each started from `prior`, a variable any of them
     // changed can hold any of their values, each also depending on `guards`.
     void merge(const BodyState& prior, const std::vector<BodyState>& branches,
@@ -1143,7 +1194,9 @@ private:
             return Flow::Next;
         case StatementKind::VariableDeclaration: {
             const auto& symbol = stmt.as<VariableDeclStatement>().symbol;
-            if (const auto* init = symbol.getInitializer())
+            // A static variable that the body writes keeps the last value instead.
+            const bool kept = symbol.lifetime == VariableLifetime::Static && writes(symbol);
+            if (const auto* init = symbol.getInitializer(); init && !kept)
                 assign(symbol, *init);
             return Flow::Next;
         }
@@ -1277,12 +1330,10 @@ const slang::ast::Expression* selectedOperand(const slang::ast::Expression& sele
     return part;
 }
 
-const slang::ast::SubroutineSymbol* localAutomaticRoutine(const slang::ast::CallExpression& call,
-                                                          slang::ast::SubroutineKind kind) {
+const slang::ast::SubroutineSymbol* localRoutine(const slang::ast::CallExpression& call) {
     using namespace slang::ast;
     const auto* sub = moduleCallee(call);
-    if (!sub || sub->subroutineKind != kind || call.thisClass() ||
-        sub->defaultLifetime != VariableLifetime::Automatic || (sub->flags & ~MethodFlags::Static))
+    if (!sub || call.thisClass() || (sub->flags & ~MethodFlags::Static))
         return nullptr;
     // A hierarchical call would bind the callee's register in the caller's instance.
     const auto* invocation = call.syntax ? call.syntax->as_if<slang::syntax::InvocationExpressionSyntax>() : nullptr;
@@ -1290,8 +1341,29 @@ const slang::ast::SubroutineSymbol* localAutomaticRoutine(const slang::ast::Call
     return name && name->kind == slang::syntax::SyntaxKind::IdentifierName ? sub : nullptr;
 }
 
+// A task or a void function. Both run in the caller's process.
+const slang::ast::SubroutineSymbol* localTask(const slang::ast::CallExpression& call) {
+    const auto* sub = localRoutine(call);
+    return sub && sub->getReturnType().isVoid() ? sub : nullptr;
+}
+
+const slang::ast::SubroutineSymbol* localFunction(const slang::ast::CallExpression& call) {
+    const auto* sub = localRoutine(call);
+    return sub && !sub->getReturnType().isVoid() ? sub : nullptr;
+}
+
 const slang::ast::SubroutineSymbol* localAutomaticTask(const slang::ast::CallExpression& call) {
-    return localAutomaticRoutine(call, slang::ast::SubroutineKind::Task);
+    const auto* sub = localTask(call);
+    return sub && sub->defaultLifetime == slang::ast::VariableLifetime::Automatic ? sub : nullptr;
+}
+
+// The routine that a register write runs: a call of its own, or the value of
+// a destination. A static function there keeps the plain argument reads.
+const slang::ast::SubroutineSymbol* writingRoutine(const slang::ast::CallExpression& call, bool destination) {
+    if (!destination)
+        return localTask(call);
+    const auto* sub = localFunction(call);
+    return sub && sub->defaultLifetime == slang::ast::VariableLifetime::Automatic ? sub : nullptr;
 }
 
 // The output actual is an lvalue assignment in slang. Do not skip a
@@ -1494,8 +1566,7 @@ private:
         if (expr.getConstant())
             return &expr;
         if (const auto* base = packedTaskBase(expr);
-            base && sub_->subroutineKind == slang::ast::SubroutineKind::Task &&
-            sub_->defaultLifetime == slang::ast::VariableLifetime::Automatic && input(base->symbol) &&
+            base && sub_->getReturnType().isVoid() && input(base->symbol) &&
             (!output || expr.type->getBitWidth() <= output->getType().getBitWidth())) {
             if (const auto* actual = caller(*base, nullptr))
                 return selectedOperand(expr, *actual);
@@ -1884,6 +1955,7 @@ struct TaskExpansion {
     std::unordered_set<const slang::ast::NamedValueExpression*> targets;
     slang::ast::EvalContext* iteration = nullptr;
     std::optional<TaskLimit::Context> unresolvedFunction;
+    const slang::ast::Expression* opaque = nullptr; // argument kept whole although its function writes signals
 
     bool functionFailure(const char* cause, slang::SourceLocation location) {
         if (!kind && !unresolvedFunction)
@@ -2171,7 +2243,7 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
                                                              const slang::ast::AssignmentExpression* write,
                                                              TaskExpansion& expansion) {
     using namespace slang::ast;
-    if (!write || sub.subroutineKind != SubroutineKind::Function)
+    if (!write || sub.getReturnType().isVoid())
         return write;
     auto unresolved = [&](const Expression& index) {
         expansion.functionFailure("indexed_write", index.sourceRange.start());
@@ -2429,7 +2501,7 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
         if (!writable(alt))
             return nullptr;
         const bool distinct = &alt->symbol != &ref->symbol;
-        if (distinct && sub.subroutineKind != SubroutineKind::Task)
+        if (distinct && !sub.getReturnType().isVoid())
             return nullptr;
         auto keep = [&](const AssignmentExpression& other) {
             auto& lhs = const_cast<Expression&>(other.left());
@@ -2622,8 +2694,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                                         const slang::ast::Expression* destination = nullptr) {
     using namespace slang::ast;
     const auto* call = expr.as_if<CallExpression>();
-    const auto* sub =
-        call ? localAutomaticRoutine(*call, destination ? SubroutineKind::Function : SubroutineKind::Task) : nullptr;
+    const auto* sub = call ? writingRoutine(*call, destination) : nullptr;
     if (!sub)
         return nullptr;
     if (level >= taskBudget().calls)
@@ -2711,7 +2782,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             break;
         const auto* stmt = (block ? block->body : body).as_if<ExpressionStatement>();
         const auto* nested = stmt ? stmt->expr.as_if<CallExpression>() : nullptr;
-        const auto* inner = nested ? localAutomaticTask(*nested) : nullptr;
+        const auto* inner = nested ? localTask(*nested) : nullptr;
         if (!inner || inner->getArguments().size() != args.size() || nested->arguments().size() != args.size())
             break;
         std::unordered_map<const ValueSymbol*, const Expression*> bindings;
@@ -2774,10 +2845,13 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     };
     std::unordered_map<const ValueSymbol*, Local> locals;
     // An automatic output starts at its type default, even if the caller
-    // initialized the actual. Only inout copies the incoming value.
+    // initialized the actual. Only inout copies the incoming value. A static
+    // output still holds what the previous call left, so it has no value yet.
     for (const auto& [port, actual] : results) {
         Expression* initial = const_cast<NamedValueExpression*>(actual);
-        if (port->direction == ArgumentDirection::Out) {
+        if (port->direction == ArgumentDirection::Out && port->lifetime == VariableLifetime::Static) {
+            initial = nullptr;
+        } else if (port->direction == ArgumentDirection::Out) {
             const auto& type = port->getType();
             initial =
                 nodes.emplace<IntegerLiteral>(nodes, type, type.getDefaultValue().integer(), false, expr.sourceRange);
@@ -2809,7 +2883,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     };
     auto initialLocal = [&](const Expression& lhs, slang::SourceRange range) -> Expression* {
         const auto* name = lhs.as_if<NamedValueExpression>();
-        if (!name || name->symbol.kind != SymbolKind::Variable || !lhs.type->isSimpleBitVector() ||
+        if (!name || name->symbol.kind != SymbolKind::Variable ||
+            name->symbol.as<VariableSymbol>().lifetime == VariableLifetime::Static || !lhs.type->isSimpleBitVector() ||
             lhs.type->getBitWidth() > taskBudget().expressions)
             return nullptr;
         const auto it = locals.find(&name->symbol);
@@ -3071,7 +3146,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nullptr;
         }
         if (const auto* fn = e.as_if<CallExpression>(); fn && !singleUse) {
-            const auto* callee = localAutomaticRoutine(*fn, SubroutineKind::Function);
+            const auto* callee = localFunction(*fn);
             if (!callee || !callee->returnValVar || !e.type->isSimpleBitVector())
                 return nullptr;
             const auto ports = callee->getArguments();
@@ -3116,8 +3191,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 }
                 if (const auto* decl = stmt.as_if<VariableDeclStatement>()) {
                     const auto& local = decl->symbol;
-                    if (last || local.lifetime != VariableLifetime::Automatic || !declaredIn(local, *callee) ||
-                        !local.getType().isSimpleBitVector() || local.getInitializer())
+                    if (last || !declaredIn(local, *callee) || !local.getType().isSimpleBitVector() ||
+                        local.getInitializer())
                         return false;
                     frame.push_back(&local);
                     return locals.try_emplace(&local).second;
@@ -3253,16 +3328,24 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     // A lone opaque expression can retain its original evaluation point
     // on one unconditional use, provided no effects have been substituted.
     Accesses siblings;
+    auto keepWhole = [&](const Expression& arg, const TaskExpansion& saved) {
+        singleUse = true;
+        expansion = saved;
+        if (callsWriter(arg))
+            expansion.opaque = &arg;
+    };
     for (const auto i : pending) {
         const auto saved = expansion;
         auto* value = bindActual(bind, *args[i], 0, siblings, !level);
         if (value && value->type->isEquivalent(formals[i]->getType()))
             locals.emplace(formals[i], Local{value, saved.expressions - expansion.expressions - 1});
-        else if (expansion.unresolvedFunction)
+        else if (!level && args.size() == 1 && effects.empty() && keepsState(*args[i])) {
+            // The function hides a register. Its arguments still decide the value.
+            keepWhole(*args[i], saved);
+        } else if (expansion.unresolvedFunction)
             return expansion.unknownWrite(args[i]->sourceRange.start(), formals[i], "argument");
         else if (!expansion.kind && !level && args.size() == 1 && effects.empty()) {
-            singleUse = true;
-            expansion = saved;
+            keepWhole(*args[i], saved);
         } else {
             return nullptr;
         }
@@ -3462,8 +3545,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         if (const auto* decl = stmt.as_if<VariableDeclStatement>()) {
             const auto& local = decl->symbol;
-            if (guarded || local.lifetime != VariableLifetime::Automatic || !declaredIn(local, *sub) ||
-                !local.getType().isSimpleBitVector() || local.getInitializer())
+            if (guarded || !declaredIn(local, *sub) || !local.getType().isSimpleBitVector() || local.getInitializer())
                 return nullptr;
             locals.try_emplace(&local);
             return nodes.emplace<EmptyStatement>(expr.sourceRange);
@@ -3692,9 +3774,21 @@ static BoundTask boundTask(const slang::ast::Expression& expr) {
         if (!base || !instanceSignal(base->symbol) || !destination->type->isSimpleBitVector())
             return {};
     }
-    const auto* entry =
-        call ? localAutomaticRoutine(*call, destination ? SubroutineKind::Function : SubroutineKind::Task) : nullptr;
-    if (!entry)
+    const auto* entry = call ? writingRoutine(*call, destination) : nullptr;
+    // A call that names another scope is not expanded. Nor is a function
+    // whose value is dropped.
+    const auto* skipped =
+        entry || !call || destination || call->isSystemCall() ? nullptr : std::get<0>(call->subroutine);
+    auto writes = [](const SubroutineSymbol& sub) {
+        std::set<const SubroutineSymbol*> seen;
+        return writesSignals(sub, seen);
+    };
+    auto writingArgument = [&]() -> const Expression* {
+        const auto args = call->arguments();
+        const auto it = std::ranges::find_if(args, [](const auto* arg) { return callsWriter(*arg); });
+        return it == args.end() ? nullptr : *it;
+    };
+    if (!entry && (!skipped || ((call->thisClass() || !writes(*skipped)) && !writingArgument())))
         return {};
     // Nested substitutions depend on the caller's bindings and remaining budget.
     if (g_subroutine_cache)
@@ -3703,17 +3797,27 @@ static BoundTask boundTask(const slang::ast::Expression& expr) {
 
     TaskExpansion expansion;
     BoundTask result;
-    result.body = expandTask(*call, expansion, 0, destination);
+    if (entry)
+        result.body = expandTask(*call, expansion, 0, destination);
+    else
+        entry = skipped;
     // Any other stop has already recorded its cause.
-    if (std::set<const SubroutineSymbol*> seen; !result.body && writesSignals(*entry, seen))
-        expansion.stop("unsupported", 0, expansion.visiting ? expansion.visiting : entry->location);
+    if (!result.body) {
+        if (writes(*entry))
+            expansion.stop("unsupported", 0, expansion.visiting ? expansion.visiting : entry->location);
+        else if (const auto* arg = writingArgument())
+            expansion.stop("unsupported", 0, arg->sourceRange.start());
+    }
+    // The paths of the task are complete, but not those of the function in its argument.
+    if (result.body && expansion.opaque)
+        expansion.stop("unsupported", 0, expansion.opaque->sourceRange.start());
     if (result.body && !expansion.substituted.empty()) {
         auto& nodes = entry->getParentScope()->getCompilation();
         result.used = nodes.copyFrom<const ValueSymbol*>(expansion.substituted);
     }
     if (g_subroutine_cache) {
         g_subroutine_cache->task_writes.emplace(&expr, result);
-        if (!destination && !result.body && expansion.kind)
+        if (!destination && (!result.body || expansion.opaque) && expansion.kind)
             g_subroutine_cache->task_limits.push_back(
                 {entry->getHierarchicalPath(), expansion.kind, expansion.limit, expr.sourceRange.start(),
                  expansion.stopped_at, expansion.stopped_signal ? expansion.stopped_signal->getHierarchicalPath() : "",
@@ -3724,6 +3828,16 @@ static BoundTask boundTask(const slang::ast::Expression& expr) {
 
 const slang::ast::Statement* taskRegisterWrites(const slang::ast::Expression& expr) {
     return boundTask(expr).body;
+}
+
+const slang::ast::Statement& calledBody(const slang::ast::Statement& stmt) {
+    using namespace slang::ast;
+    const auto* inner = &stmt;
+    while (const auto* block = inner->as_if<BlockStatement>())
+        inner = &block->body;
+    const auto* run = inner->as_if<ExpressionStatement>();
+    const auto* body = run && run->expr.kind == ExpressionKind::Call ? taskRegisterWrites(run->expr) : nullptr;
+    return body ? *body : stmt;
 }
 
 const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expression& expr) {

@@ -2388,7 +2388,7 @@ TEST_CASE("BitModel: what is not modelled can take any value", "[cdc][bit_model]
             localparam logic [1:0] KEYS [2] = '{2'd1, 2'd2};
             assign in_list = d inside {KEYS};
             always @(d[0] iff en) gated = d[0];
-            task set(input logic x); tasked <= x; endtask
+            task set(input logic x); tasked <= x; return; endtask
             always_ff @(posedge clk) set(d[0]);
             // Multiple writes in one arm cannot be collapsed to a single choice.
             function automatic logic g(logic x);

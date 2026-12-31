@@ -292,7 +292,7 @@ struct ResetGraph {
     // Split the outer guard only. A second use of the same signal inside
     // the functional branch is a genuine enable or data dependency.
     void sequential(const TimedStatement& timed, const Scope& scope, DynamicWriters& dynamic) {
-        const auto* body = &timed.stmt;
+        const auto* body = &calledBody(timed.stmt);
         while (const auto* block = body->as_if<BlockStatement>())
             body = &block->body;
         const auto* branch = body->as_if<ConditionalStatement>();

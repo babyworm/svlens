@@ -81,6 +81,7 @@ from bench.cdc_structural.tasks.guard_domains import designs as guard_domains
 from bench.cdc_structural.tasks.guard_domains.logic import designs as guard_logic
 from bench.cdc_structural.tasks.guarded_capture import designs as guarded
 from bench.cdc_structural.tasks.priority.check_labels import cases as priority
+from bench.cdc_structural.tasks.routines import designs as routines
 from bench.cdc_structural.tasks.stage_order import designs as order
 from bench.cdc_structural.tasks.stage_order import readers
 from bench.cdc_structural.tasks.temporary_coverage import designs as coverage
@@ -134,6 +135,125 @@ class BoundedTasks(unittest.TestCase):
                     self.assertEqual({(r["source"][4:], r["dest"][4:]) for r in rows if r["rule"] == "Ac_cdc01"},
                                      case.expected)
                     self.assertFalse([r for r in rows if r["rule"] == "Setup_task"])
+
+    def test_a_routine_keeps_its_register_writes_in_every_form(self):
+        for case in routines.cases():
+            with self.subTest(name=case.name):
+                rows = analyze(BIN, case.rtl, ())
+                self.assertFalse([r for r in rows if r["rule"] == "Setup_task"])
+                self.assertEqual({(r["source"][4:], r["dest"][4:]) for r in rows}, case.expected)
+
+    def test_a_value_from_the_previous_call_is_never_silent(self):
+        for case in routines.state_cases():
+            with self.subTest(name=case.name):
+                rows = analyze(BIN, case.rtl, ())
+                notices = [r["task_limit"]["kind"] for r in rows if r["rule"] == "Setup_task"]
+                found = {(r["source"][4:], r["dest"][4:]) for r in rows if r["rule"] != "Setup_task"}
+                if case.site == "held_initial":  # Only an output argument, which is analyzed at the call.
+                    self.assertEqual(notices, [])
+                    self.assertLessEqual(case.expected, found)
+                    continue
+                self.assertEqual(notices, ["local_value"])
+                self.assertLessEqual(found, case.expected)
+
+    def test_a_routine_has_the_same_findings_as_its_body_in_the_block(self):
+        for site in routines.ROLES:
+            for args in ((), ("--extended-checks",), ("--sync-stages", "3")):
+                found = {form: sorted((r["source"], r["dest"], r["rule"], r["category"], r["sync_type"])
+                                      for r in analyze(BIN, routines.role(site, form), args))
+                         for form in (None, *routines.FORMS)}
+                for form in routines.FORMS:
+                    with self.subTest(site=site, form=form, args=args):
+                        self.assertEqual(found[form], found[None])
+
+    def test_a_static_function_argument_keeps_its_inputs(self):
+        for site, function in routines.ARGUMENTS.items():
+            with self.subTest(site=site):
+                rows = analyze(BIN, routines.argument(function), ())
+                self.assertEqual({(r["source"], r["dest"]) for r in rows}, {("top.p", "top.q"), ("top.t", "top.q")})
+
+    def test_a_register_write_in_an_argument_is_never_silent(self):
+        for site, function in routines.WRITING_ARGUMENTS.items():
+            with self.subTest(site=site):
+                rows = analyze(BIN, routines.argument(function), ())
+                self.assertEqual(len([r for r in rows if r["rule"] == "Setup_task"]), 1)
+                self.assertLessEqual({(r["source"], r["dest"]) for r in rows if r["rule"] != "Setup_task"},
+                                     {("top.p", "top.q"), ("top.t", "top.q"), ("top.t", "top.m")})
+
+    def test_a_function_write_beside_any_task_is_never_silent(self):
+        body = "function automatic logic f(input a, b); m <= b; return a; endfunction"
+        output = "function automatic logic f(input a, b, output logic o); o = b; return a; endfunction"
+        for function, task, call in (
+            (output, "input logic x); q <= x;", "step(f(p, t, m));"),
+            (body, "input logic x, output logic o); o = x;", "step(f(p, t), q);"),
+            (body, "input logic x);", "step(f(p, t));"),
+            (body, "input logic x);", "pkg::copy(f(p, t), q);"),
+            (body, "input logic x);", "pkg::none(f(p, t));"),
+            (output, "input logic x);", "pkg::none(f(p, t, m));"),
+            (body, "input logic x);", "void'(pkg::same(f(p, t)));"),
+        ):
+            with self.subTest(call=call, task=task):
+                rows = analyze(BIN, f"""package pkg;
+                    task automatic copy(input logic x, output logic o); o = x; endtask
+                    task automatic none(input logic x); endtask
+                    function automatic logic same(input logic x); return x; endfunction
+                endpackage
+                module top(input logic src_clk, dst_clk, p_i, t_i, output logic q, r);
+                    logic p, t, m;
+                    always_ff @(posedge src_clk) begin p <= p_i; t <= t_i; end
+                    {function}
+                    task automatic step({task} endtask
+                    always @(posedge dst_clk) {call}
+                    always @(posedge dst_clk) r <= m;
+                endmodule""", ())
+                notice, = [r for r in rows if r["rule"] == "Setup_task"]
+                self.assertEqual(notice["dest_line"], notice["source_line"])  # the argument, not the task
+
+    def test_an_initial_block_needs_no_expansion_notice(self):
+        rows = analyze(BIN, """module sub; logic z; function void store(input logic x); z = x; endfunction endmodule
+            module top(input logic src_clk, dst_clk, p_i, output logic q);
+                logic p; sub u();
+                always_ff @(posedge src_clk) p <= p_i;
+                always_ff @(posedge dst_clk) q <= p;
+                initial begin u.store(0); #5 u.store(1); end
+                final u.store(0);
+            endmodule""", ())
+        self.assertEqual([(r["source"], r["dest"]) for r in rows], [("top.p", "top.q")])
+
+    def test_an_output_only_depends_on_the_selected_input_bit(self):
+        for head, tail, _ in routines.FORMS.values():
+            with self.subTest(head=head):
+                rows = analyze(BIN, f"""module top(input logic src_clk, dst_clk, p_i, t_i, output logic [1:0] z);
+                    logic p, t;
+                    always_ff @(posedge src_clk) begin p <= p_i; t <= t_i; end
+                    {head} pick(input logic [1:0] d, output logic o); o = d[1]; {tail}
+                    always_ff @(posedge dst_clk) pick({{p, t}}, z[0]);
+                endmodule""", ())
+                self.assertEqual([(r["source"], r["dest"]) for r in rows], [("top.p", "top.z[0]")])
+
+    def test_a_routine_outside_the_module_is_never_silent(self):
+        store = "function automatic void store(ref logic o, input logic x); o = x; endfunction"
+        for outside, call in (
+            (store, "store(q, p);"),
+            (f"package pkg; {store} endpackage", "pkg::store(q, p);"),
+            ("module sub; logic z; task store(input logic x); z <= x; endtask endmodule", "u.store(p);"),
+            ("interface bus; logic z; function void store(input logic x); z <= x; endfunction endinterface",
+             "u.store(p);"),
+            ("", "void'(value(p));"),
+            ("package pkg; logic z; task store(input logic x); z <= x; endtask endpackage", "pkg::store(p);"),
+            ("logic z; task store(input logic x); z <= x; endtask", "store(p);"),
+        ):
+            with self.subTest(call=call, outside=outside[:9]):
+                inst = {"mod": "sub u();", "int": "bus u();"}.get(outside[:3], "")
+                rows = analyze(BIN, f"""{outside}
+                    module top(input logic src_clk, dst_clk, p_i, output logic q);
+                        logic p; {inst}
+                        always_ff @(posedge src_clk) p <= p_i;
+                        function automatic logic value(input logic x); q <= x; return x; endfunction
+                        always @(posedge dst_clk) {call}
+                    endmodule""", ())
+                self.assertEqual([r["task_limit"]["kind"] for r in rows if r["rule"] == "Setup_task"],
+                                 ["unsupported"])
 
     def test_an_unwritten_lane_costs_no_extra_depth(self):
         rtl = """module top(input logic src_clk, dst_clk, t_i, u_i, output logic q, output logic [3:0] a);
@@ -1464,8 +1584,11 @@ endmodule"""
             for options in ((), ("--extended-checks",)):
                 with self.subTest(case=case.name, options=options):
                     rows, net = analyze(BIN, case.rtl, options, graph=True)
+                    constant = [r for r in rows if r["rule"] == "Clock_data_constant"]
+                    self.assertEqual(bool(constant), bool(options) and not pairs)
                     self.assertCountEqual(
-                        [(r["source"], r["dest"], r["rule"], r["category"], r["sync_type"]) for r in rows],
+                        [(r["source"], r["dest"], r["rule"], r["category"], r["sync_type"]) for r in rows
+                         if r not in constant],
                         [(*pair, rule, category, "two_ff" if case.second else "none") for pair in pairs],
                     )
                     graph = observe(net)

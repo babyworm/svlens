@@ -2526,7 +2526,7 @@ struct BitModel::Impl {
             for (const auto* event : timed.timing.as<EventListControl>().events)
                 events.push_back(event->as_if<SignalEventControl>());
         std::vector<Target> read;
-        eachPart(timed.stmt, [&](const Target& t) { read.push_back(t); });
+        eachPart(calledBody(timed.stmt), [&](const Target& t) { read.push_back(t); });
         std::vector<const SignalEventControl*> clocks;
         for (const auto* event : events) {
             // The event of a clocking block comes after the updates of its clock edge.

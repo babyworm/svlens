@@ -20,6 +20,7 @@
 #include "sv-cdccheck/clock_yaml_parser.h"
 #include "sv-cdccheck/declaration.h"
 
+#include <slang/ast/ASTVisitor.h>
 #include <slang/ast/symbols/BlockSymbols.h>
 #include <slang/ast/symbols/CompilationUnitSymbols.h>
 #include <slang/ast/symbols/InstanceSymbols.h>
@@ -37,6 +38,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <unordered_map>
@@ -1037,8 +1039,22 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
     for (auto& report : boundaries)
         crossings.push_back(std::move(report));
 
+    // An initial or final block has no FF whose paths a skipped call could hide.
+    std::set<slang::SourceLocation> unclocked;
+    if (!subroutineReads.taskLimits().empty())
+        compilation.getRoot().visit(slang::ast::makeVisitor([&](auto&, const slang::ast::ProceduralBlockSymbol& block) {
+            if (block.procedureKind == slang::ast::ProceduralBlockKind::Initial ||
+                block.procedureKind == slang::ast::ProceduralBlockKind::Final)
+                block.getBody().visit(
+                    slang::ast::makeVisitor([&](auto& visitor, const slang::ast::CallExpression& call) {
+                        unclocked.insert(call.sourceRange.start());
+                        visitor.visitDefault(call);
+                    }));
+        }));
     // A skipped task can leave no FF edge at all, even in the default report.
     for (const auto& stop : subroutineReads.taskLimits()) {
+        if (unclocked.contains(stop.call))
+            continue;
         auto& row = crossings.emplace_back();
         row.id = "INFO-SETUP-0";
         row.rule = "Setup_task";

@@ -107,8 +107,8 @@ finding key. These data-hold groups expose `hold_status` and separate
 each outcome from the others and from ordinary INFO.
 
 A `Setup_task` INFO row with a `task_limit` kind also gets
-`review_level: "warning"` by default. Expansion of an automatic task
-stopped. Register writes and CDC paths can be missing even when the
+`review_level: "warning"` by default. Expansion of a task or
+void function stopped. Register writes and CDC paths can be missing even when the
 analyzer exits with status zero. This warning preserves the original
 category, counts, finding key and analyzer exit status.
 

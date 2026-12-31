@@ -102,7 +102,7 @@ void cdccli::printCdcUsage() {
         "  --group-by-source       Print counts per source instead of individual findings\n"
         "                          on stdout. Reports and exit codes still count crossings\n"
         "  --extended-checks       Check reset domains, gate controls, bit-level joins and input ports.\n"
-        "  --deep-tasks            Raise automatic task expansion limits (more time and memory)\n"
+        "  --deep-tasks            Raise task expansion limits (more time and memory)\n"
         "  --ignore-gated          Leave low-severity gated-clock crossings out of the report\n"
         "  --auto-clocks           No-op flag (auto-detection is always on); kept\n"
         "                          for backward compatibility with older invocations\n"

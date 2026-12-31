@@ -262,15 +262,19 @@ Dynamic selectors, duplicate FF paths, and nontransparent reset logic stay
 unresolved; a selected bit does not establish timing or mode safety.
 
 ## `crossings[*]`
-- `task_limit` (only on `Setup_task`) identifies an automatic task call
-  that could not be expanded. For `kind: "argument_order"`, `signal` names
+- `task_limit` (only on `Setup_task`) identifies a call to a
+  task or void function, or to a function whose value is dropped, that
+  could not be expanded, or whose argument
+  calls a function that writes a register and could not be expanded.
+  For `kind: "argument_order"`, `signal` names
   the shared state that one argument writes and another reads or writes.
   `dest` names that signal and `dest_*` locates a write in the function.
   The analysis cannot choose a unique sampling order.
   For `kind: "local_value"`, `signal` and `dest` identify the local whose
   required bits do not all have a known prior assignment. The destination
   location points to the read or to an update that implicitly keeps the
-  previous value on its untaken branch.
+  previous value on its untaken branch. In a static task or function that
+  value comes from an earlier call, so the local behaves as a register.
   For `kind: "write_value"`, `signal` and `dest` name the task input,
   local or register whose value could not be resolved. The destination
   location points to the expression supplying that value.
@@ -285,7 +289,9 @@ unresolved; a selected bit does not establish timing or mode safety.
   Optional `file`, `line` and `column` fields locate that cause separately
   from the task call and the expression that consumes the result.
   For `kind: "unsupported"`, the destination location points to the last
-  statement that the expansion entered. It has neither `signal` nor
+  statement that the expansion entered, to the declaration of a routine
+  that svlens does not enter, or to the argument if only its
+  function could not be expanded. It has neither `signal` nor
   `limit`, and `--deep-tasks` does not help. The missing construct can
   be in that statement or in a function that it calls.
   These signal-based notices omit `limit`. Budget failures include a numeric `limit` and one
@@ -307,9 +313,16 @@ unresolved; a selected bit does not establish timing or mode safety.
   The INFO row appears in both modes because the register writes and FF
   paths for the call can be missing. It does not increase the exit count.
   Absence of this row only rules out these particular stopping conditions.
-  A static task is not expanded and has no row.
+  A call written in an `initial` or `final` block has no row, because
+  svlens finds no FF in these blocks. A call inside the routine that such
+  a block calls can still have one. A static local read by its hierarchical
+  name has no row. Nor has a function that writes a signal when its value
+  is used outside the arguments of a call statement, for example by a
+  nonblocking assignment, a `case` selector or a loop bound, or by a
+  system task such as `$display`.
   Nor has an unsupported task that writes only its output arguments,
-  because those are analyzed at the call.
+  because those are analyzed at the call, unless a function in its
+  arguments writes a signal.
 - `trace_issues` (only on `Setup_trace` with `--extended-checks`) lists
   the causes shared by every endpoint in `path`. Each item has a `kind`.
   `feedback` means the walk revisited an active signal. This alone cannot
@@ -1798,7 +1811,8 @@ model or that is too large to search:
 - functions that write an output argument or a signal of the module or
   that keep a value from an earlier call, `while` and `repeat` loops, `break`,
   `continue` and `disable`
-- tasks outside a limited register update. A local automatic module task can
+- tasks outside a limited register update. A task or void function of the
+  same module, with automatic or static storage, can
   use sequential blocks and simple `if` statements to schedule untimed,
   nonblocking writes to whole registers. The checker substitutes input
   arguments and keeps the order of writes and the conditions around each.

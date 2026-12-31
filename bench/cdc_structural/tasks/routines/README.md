@@ -1,0 +1,35 @@
+# Register writes in every kind of routine
+
+A void function and a static task write registers just as an automatic
+task does. Each of the fifteen bodies in [designs.py](designs.py) appears
+in four forms: automatic and static, as a task and as a void function.
+The launch FFs of `q` and `r` are the same in all four.
+
+Six more circuits read a local, an output or a function result before
+writing it. In a static routine that value is what the previous call
+left, so `p` or `t` reaches the register one call later. svlens does not
+model this hidden register. It must give a `local_value` notice and must
+not report a pair outside the labels. `held_initial` writes only an
+output argument. There svlens reports every input of the call instead,
+which includes a false `t` to `q` pair.
+
+`ROLES` holds blocks whose finding depends on more than the pairs, such
+as a reset, a divider or a third stage. A routine that holds the whole
+body must get the same findings as the body in the block. Two shapes do
+not yet, and are not in `ROLES`: a latch that gates a clock, and a shift
+register passed to the routine as an argument, as in `s <= {x[2:0], d}`
+with `step(s, p)`. Both get a violation instead of INFO.
+
+`ARGUMENTS` passes a function that keeps static state and cannot be
+expanded as the only argument. The functions in `WRITING_ARGUMENTS` also write a
+register. svlens must give a notice for that lost write.
+
+The [test](test_routines.py) builds the labeled circuits (the fifteen
+bodies and the six with kept values) in Verilator, changes
+one launch FF at a time and requires exactly the labeled registers to
+change. It calls no CDC tool. Icarus is not used, because it rejects a
+nonblocking assignment in a function.
+
+```sh
+python3 -B bench/cdc_structural/tasks/routines/test_routines.py
+```

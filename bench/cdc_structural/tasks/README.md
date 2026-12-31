@@ -51,7 +51,8 @@ order, through a temporary, across three calls, or in a packed pair.
 packed-input cases. [named.sv](named.sv) and [named.csv](named.csv)
 exercise named arguments written out of declaration order.
 
-The task model expands input-only automatic tasks in the same module.
+The task model expands tasks and void functions of the same module, with
+automatic or static storage ([routines](routines/README.md)).
 An expansion can have up to eight active calls and 128 statement visits,
 including the pass that substitutes each caller's arguments. Expression
 substitution stops beyond depth eight. Recursive calls and side-effecting

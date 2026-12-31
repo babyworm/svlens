@@ -898,6 +898,11 @@ private:
             visitDefault(loop);
             --loops_;
         }
+        void handle(const slang::ast::ExpressionStatement& stmt) {
+            if (const auto* body = taskRegisterWrites(stmt.expr))
+                return body->visit(*this);
+            visitDefault(stmt);
+        }
         void handle(const slang::ast::BreakStatement&) { any |= loops_ == 0; }
         void handle(const slang::ast::ContinueStatement&) { any |= loops_ == 0; }
 
@@ -1007,6 +1012,8 @@ private:
             return true;
         case SK::ExpressionStatement: {
             const auto& expr = stmt.as<slang::ast::ExpressionStatement>().expr;
+            if (const auto* body = taskRegisterWrites(expr))
+                return walk(*body, passes);
             const auto writes = assignmentsIn(expr);
             if (writes.size() != 1 || expr.kind != slang::ast::ExpressionKind::Assignment)
                 return opaque(stmt);
@@ -1765,8 +1772,7 @@ public:
         // A module routine declaration is not a separate process. Examine
         // reads where each call runs. Keep other scopes conservative.
         const auto* inst = sub.getParentScope()->asSymbol().as_if<InstanceBodySymbol>();
-        if (!inst || inst->getDefinition().definitionKind != DefinitionKind::Module ||
-            sub.defaultLifetime != VariableLifetime::Automatic)
+        if (!inst || inst->getDefinition().definitionKind != DefinitionKind::Module)
             visitDefault(sub);
     }
     void handle(const slang::ast::ExpressionStatement& stmt) {
@@ -3628,7 +3634,7 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             if (body.kind == slang::ast::StatementKind::Timed) {
                 auto& timed = body.as<slang::ast::TimedStatement>();
                 timing = &timed.timing;
-                inner_stmt = &timed.stmt;
+                inner_stmt = &calledBody(timed.stmt);
             }
 
             if (!timing) continue;
@@ -3811,7 +3817,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 unstated = blockingWriteRoots(*inner_stmt);
                 if (!unstated.empty()) {
                     std::vector<AssignInfo> writes;
-                    collectAssignments(*inner_stmt, writes);
+                    // The call itself tells which writes only it reads.
+                    collectAssignments(body, writes);
                     temps = blockTemporaries(writes);
                 }
             }

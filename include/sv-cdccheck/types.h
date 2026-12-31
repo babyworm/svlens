@@ -502,7 +502,7 @@ struct FFEdge {
     enum class ScalarPath { Unknown, Wire, Inverter };
     ScalarPath scalar_path = ScalarPath::Unknown;
     bool display_partial = false; // this FF pair may lack routes, only for HTML
-    uint32_t display_path = 0; // representative live route, only for HTML
+    uint32_t display_path = 0;    // representative live route, only for HTML
 };
 
 /// Crossing severity
@@ -584,14 +584,14 @@ inline constexpr size_t DefaultHoldMaxSteps = size_t(1) << 24;
 // Whether the source holds a payload captured under a synchronized enable.
 struct HoldCheck {
     enum class Status { Unproven, Violated, Proven, Conditional } status = Status::Unproven;
-    std::string reason;                   // what stopped the search, or how the payload changes
-    std::vector<std::string> assumptions; // conditions the verdict depends on
-    std::vector<std::string> trace;       // shortest clock-edge sequence to a changed capture
+    std::string reason;                            // what stopped the search, or how the payload changes
+    std::vector<std::string> assumptions;          // conditions the verdict depends on
+    std::vector<std::string> trace;                // shortest clock-edge sequence to a changed capture
     std::shared_ptr<struct HoldWaveform> waveform; // only for requested violation traces
     struct StepLimit {
         const char* phase;
         size_t budget, spent, requested, tracked_bits;
-        std::optional<size_t> peak_rings = {}; // absent on auxiliary probes
+        std::optional<size_t> peak_rings = {};  // absent on auxiliary probes
         size_t max_steps = DefaultHoldMaxSteps; // before sharing the pass budget
     };
     std::shared_ptr<const StepLimit> step_limit;
@@ -684,7 +684,7 @@ struct HoldCheck {
     // A hypothetical split sample leaves the ordinary hold verdict open.
     struct FanoutCheck {
         std::string source, stage, delayed_sampler, other_sampler;
-        size_t split_edge = 0; // one-based position in the operating trace
+        size_t split_edge = 0;  // one-based position in the operating trace
         bool old_value = false; // first-stage value before the transition
         std::optional<bool> delayed_value, other_value;
         // Without an explicit encoding, both readers copy the stage directly.
@@ -698,20 +698,20 @@ struct HoldCheck {
         std::string source_select, dest_select;
         bool guarded;
     };
-    std::vector<CopyLane> copy_lanes;        // structural data arms, independent of temporal proof
+    std::vector<CopyLane> copy_lanes;          // structural data arms, independent of temporal proof
     std::vector<std::string> unsettled_inputs; // capture or clock gate inputs still requiring review
-    std::vector<std::string> invariant_bits; // sender subset when other lanes may change
-    bool async_control_cut = false;          // no independent D or clock route at fixed FF outputs
-    bool mode_masked = false;        // an independent SGDC selection blocks the sender's data
-    bool receiver_invariant = false; // every destination bit retains its reset value despite a live source
-    bool reset_masked = false;       // reset-stable guards block every data path
-    bool reset_held = false;         // asynchronous control keeps all source bits at constant values
-    bool reset_invariant = false;    // holds the declared asynchronous reset value after release
-    bool completion_invariant = false; // receiver can depend on the sender only after completion
-    bool settled_invariant = false;  // sender reaches its steady value before the observed mode
-    bool source_invariant = false; // retains any starting value throughout the declared mode
-    bool capture_interval = false; // temporal search closed the interval before capture
-    bool settled_data_independent = false; // stable logic only, reconverging paths may still glitch
+    std::vector<std::string> invariant_bits;   // sender subset when other lanes may change
+    bool async_control_cut = false;            // no independent D or clock route at fixed FF outputs
+    bool mode_masked = false;                  // an independent SGDC selection blocks the sender's data
+    bool receiver_invariant = false;           // every destination bit retains its reset value despite a live source
+    bool reset_masked = false;                 // reset-stable guards block every data path
+    bool reset_held = false;                   // asynchronous control keeps all source bits at constant values
+    bool reset_invariant = false;              // holds the declared asynchronous reset value after release
+    bool completion_invariant = false;         // receiver can depend on the sender only after completion
+    bool settled_invariant = false;            // sender reaches its steady value before the observed mode
+    bool source_invariant = false;             // retains any starting value throughout the declared mode
+    bool capture_interval = false;             // temporal search closed the interval before capture
+    bool settled_data_independent = false;     // stable logic only, reconverging paths may still glitch
     // A split arrival in the reduced Boolean cone does not establish
     // physical delay, a reachable launch state or a data-hold violation.
     struct ArrivalProbe {
@@ -726,7 +726,7 @@ struct HoldCheck {
         const char* role() const { return flipped_d.empty() ? "trigger" : "condition"; }
     };
     std::shared_ptr<const ArrivalProbe> arrival_probe;
-    const char* path_exclusion = nullptr;  // proven absence in this model, no transfer to time
+    const char* path_exclusion = nullptr; // proven absence in this model, no transfer to time
 };
 
 struct PhaseControl {
@@ -859,8 +859,8 @@ struct CrossingReport {
     std::shared_ptr<const CaptureSelector> capture_selector;
     std::shared_ptr<const BlockingRead> blocking_read;
     std::shared_ptr<const TaskLimit> task_limit;
-    uint8_t trace_issues = 0;            // Setup_trace only, grouped by cause
-    bool direct_capture = false;         // all readers copy the source on passing edges outside reset
+    uint8_t trace_issues = 0;    // Setup_trace only, grouped by cause
+    bool direct_capture = false; // all readers copy the source on passing edges outside reset
     std::shared_ptr<const DeliveryCheck> delivery_check;
     std::optional<HoldCheck> hold_check; // on mux_sync rows, and on violations that were searched
 };

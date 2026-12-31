@@ -439,7 +439,8 @@ TEST_CASE("CDC SdcParser: SGDC quasi_static rejects invalid or duplicate entries
     }
 }
 
-TEST_CASE("CDC SdcParser: SGDC quasi_static and set_case_analysis are accepted in connectivity mode", "[cdc][sdc][sgdc]") {
+TEST_CASE("CDC SdcParser: SGDC quasi_static and set_case_analysis are accepted in connectivity mode",
+          "[cdc][sdc][sgdc]") {
     auto path = writeTempSdc("current_design top\n"
                              "clock -name top.clk_a -domain A -period 10\n"
                              "reset -name top.rst_n -value 0 -sync\n"

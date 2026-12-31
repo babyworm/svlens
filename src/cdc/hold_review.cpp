@@ -291,8 +291,7 @@ ResetPins resetPins(BitModel& model, slang::ast::Compilation& compilation, const
         resets.insert(db->sgdc_resets.begin(), db->sgdc_resets.end());
     for (const auto& [path, high] : resets) {
         const auto resolved = resolveSignalBits(model, compilation, path);
-        const bool synchronous =
-            db && db->sgdc_reset_sync.contains(path) ? db->sgdc_reset_sync.at(path) : false;
+        const bool synchronous = db && db->sgdc_reset_sync.contains(path) ? db->sgdc_reset_sync.at(path) : false;
         for (const Bit x : resolved.bits) {
             if (model.graph.node(x).kind == BitGraph::Kind::Input) {
                 const auto& pin = model.graph.leafOf(x);
@@ -381,8 +380,8 @@ struct Logic {
                         model->bindInputBits(clock_db->sgdc_case_analysis, input_case_names);
                     declared_resets.clear();
                     case_assumptions.clear();
-                    is_reset = resetPins(*model, compilation, clock_db, &declared_resets, &case_assumptions,
-                                         &scalar_levels);
+                    is_reset =
+                        resetPins(*model, compilation, clock_db, &declared_resets, &case_assumptions, &scalar_levels);
                     for (const auto& r : declared_resets)
                         bound_nodes.insert(r.bit >> 1);
                     for (const auto& c : case_assumptions)

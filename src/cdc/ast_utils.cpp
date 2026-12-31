@@ -3186,7 +3186,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     return const_cast<Expression*>(part);
             // Equivalent packed arguments can have different index ranges.
             if (!base->type->isMatching(*arg->type))
-                arg = nodes.emplace<ConversionExpression>(*base->type, ConversionKind::Implicit, *arg, arg->sourceRange);
+                arg =
+                    nodes.emplace<ConversionExpression>(*base->type, ConversionKind::Implicit, *arg, arg->sourceRange);
             if (const auto* bit = e.as_if<ElementSelectExpression>())
                 return nodes.emplace<ElementSelectExpression>(*e.type, *arg, bit->selector(), e.sourceRange);
             const auto& slice = e.as<RangeSelectExpression>();

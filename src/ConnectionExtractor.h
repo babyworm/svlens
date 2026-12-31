@@ -135,7 +135,7 @@ private:
         bool positionalCoverage = false; // approximate data, but each lane still requires its source
         bool control = false;            // a scalar guard can affect the entire destination
         WidthLoss loss = WidthLoss::None;
-        size_t outputPort = 0;           // allPorts index for an output copy
+        size_t outputPort = 0; // allPorts index for an output copy
     };
     struct Influence {
         const slang::ast::Expression* source;

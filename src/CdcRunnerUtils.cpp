@@ -1286,8 +1286,8 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
         result.unused_declarations.push_back(
             sv_cdccheck::DeclarationRecord{d.id, d.kind, d.signal, d.crossing, d.pattern, d.reason, d.owner, d.date});
         if (!d.source_file.empty()) {
-            std::cerr << "svlens cdc: warning: --sgdc '" << d.source_file << "':" << d.source_line
-                      << ": quasi_static '" << d.signal << "' (" << d.id
+            std::cerr << "svlens cdc: warning: --sgdc '" << d.source_file << "':" << d.source_line << ": quasi_static '"
+                      << d.signal << "' (" << d.id
                       << ") matched no eligible asynchronous VIOLATION/CAUTION crossing; remove it or update its "
                          "-name pattern\n";
         } else {

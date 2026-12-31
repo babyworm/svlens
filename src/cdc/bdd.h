@@ -19,7 +19,7 @@ namespace sv_cdccheck {
 // Ends a search without a verdict.
 struct GiveUp {
     std::string reason;
-    bool final = false; // for the whole payload, not only for the bits that were searched
+    bool final = false;   // for the whole payload, not only for the bits that were searched
     size_t requested = 0; // nonzero only when the next operation exceeded the step budget
     const char* resource = nullptr;
     size_t limit = 0;

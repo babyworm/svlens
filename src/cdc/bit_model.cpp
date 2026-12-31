@@ -301,7 +301,7 @@ struct BitModel::Impl {
         const Env* outer = nullptr;
         Vars now, later;  // blocking values, and nonblocking ones that wait for the end of the step
         Bit returned = 0; // when a `return` has ended the function
-        const Word* find(Vars Env::*part, const ValueSymbol& s) const {
+        const Word* find(Vars Env::* part, const ValueSymbol& s) const {
             for (const auto* env = this; env; env = env->outer)
                 if (const auto* w = (env->*part).find(s))
                     return w;
@@ -464,9 +464,9 @@ struct BitModel::Impl {
         auto it = first ? list.end() : std::ranges::find(list, driver.owner, &Driver::owner);
         // `assign {v, v} = w` and a port that is connected like that are two drivers of v.
         if (it == list.end() ||
-            (driver.kind < Driver::Combinational && std::ranges::any_of(it->ranges, [&](const Range& r) {
-                 return r.covers(target.range.lo) || target.range.covers(r.lo);
-             })))
+            (driver.kind < Driver::Combinational &&
+             std::ranges::any_of(
+                 it->ranges, [&](const Range& r) { return r.covers(target.range.lo) || target.range.covers(r.lo); })))
             it = list.insert(it, std::move(driver));
         if (std::ranges::find(it->ranges, target.range) == it->ranges.end())
             it->ranges.push_back(target.range);
@@ -1276,7 +1276,7 @@ struct BitModel::Impl {
             env.later.set(*s, w);
     }
 
-    Word current(const Env& env, Vars Env::*part, const ValueSymbol& s) {
+    Word current(const Env& env, Vars Env::* part, const ValueSymbol& s) {
         const auto* w = env.find(part, s);
         return w ? *w : idle(s);
     }
@@ -1311,7 +1311,7 @@ struct BitModel::Impl {
 
     // Frees the bits that an arm writes and `rest` leaves to a latch, except where one of the `others` runs.
     // The value of such a bit still comes from what the block reads.
-    void loosen(const Env& arm, Env& rest, Vars Env::*part, Bit others) {
+    void loosen(const Env& arm, Env& rest, Vars Env::* part, Bit others) {
         for (const auto& [s, w] : (arm.*part).all()) {
             const auto hold = holds.find(s);
             auto left = current(rest, part, *s);

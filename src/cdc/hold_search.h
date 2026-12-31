@@ -72,9 +72,9 @@ struct HoldQuery {
     bool collect_order = false;
     std::optional<HoldSchedule> schedule;
     bool collect_waveform = false;
-    bool classify_direct = false; // only for structural findings without a claimed hold
-    bool diagnose_direct = false; // explicit diagnostic on an otherwise skipped direct copy
-    size_t max_depth = 4096;      // main reachability rings and startup replay
+    bool classify_direct = false;         // only for structural findings without a claimed hold
+    bool diagnose_direct = false;         // explicit diagnostic on an otherwise skipped direct copy
+    size_t max_depth = 4096;              // main reachability rings and startup replay
     size_t bdd_nodes = size_t(1) << 20;   // per diagram, including the terminal
     const FFEdge* witness_edge = nullptr; // explain a replay, never constrain the search
     std::function<const FFNode*(const slang::ast::ValueSymbol&, uint32_t)> clock_driver;
@@ -99,8 +99,8 @@ struct HoldResult {
     bool no_condition = false; // the payload is captured at each edge of the other clock, or at none
     std::string caveat;        // Proven: why the capture can still be unsafe
     bool direct_copy = false;
-    bool word_probe = false;   // a single-bit reader triggered a word-level invariant check
-    bool masked = false;       // incompatible conditions block every path at this edge
+    bool word_probe = false; // a single-bit reader triggered a word-level invariant check
+    bool masked = false;     // incompatible conditions block every path at this edge
 };
 
 // Scratch space for one bit model. A different payload, clock or reset

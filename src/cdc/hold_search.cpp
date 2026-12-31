@@ -2825,8 +2825,8 @@ private:
                 throw GiveUp{NoTrace, true};
             running_[pin] = held[pin >> 1] = true;
         }
-        const bool hasInputReset = !std::ranges::all_of(
-            running_, [&](const auto& pin) { return held.at(pin.first >> 1) == pin.second; });
+        const bool hasInputReset =
+            !std::ranges::all_of(running_, [&](const auto& pin) { return held.at(pin.first >> 1) == pin.second; });
         if (!hasInputReset && !hasInternalReset)
             held.clear(); // only test pins or mode assumptions, which define no reset phase
         if (held != held_in_reset_ || selects_ != selected) {
@@ -7751,8 +7751,8 @@ private:
     std::set<Bit> early_;               // read by it as well, after fewer stages than required
     std::map<Bit, std::string> unsafe_; // why a flop that copies another clock is no synchronizer
     bool allow_delay_ = true, tried_delay_ = false;
-    bool nested_ = false;               // deciding one of the others
-    bool in_time_ = false;              // looking for a trace that does not need a late change to be missed
+    bool nested_ = false;  // deciding one of the others
+    bool in_time_ = false; // looking for a trace that does not need a late change to be missed
 
     // The registers followed exactly, in the order they were added.
     Word tracked_;

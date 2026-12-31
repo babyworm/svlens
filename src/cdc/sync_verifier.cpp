@@ -332,7 +332,8 @@ bool SyncVerifier::isNextStage(const FFEdge& edge, const FFEdge* incoming) const
 
 const FFNode* SyncVerifier::findNextFF(const FFNode* ff, const FFEdge* incoming) const {
     auto it = edges_from_.find(ff);
-    if (it == edges_from_.end()) return nullptr;
+    if (it == edges_from_.end())
+        return nullptr;
     const auto next =
         std::ranges::find_if(it->second, [&](const FFEdge* edge) { return isNextStage(*edge, incoming); });
     return next == it->second.end() ? nullptr : (*next)->dest;
@@ -510,9 +511,11 @@ void SyncVerifier::reviewSgdc(std::vector<CrossingReport>& boundaries) const {
             continue;
         const auto* edge = findEdge(c.source_signal, c.dest_signal);
         if (!edge || edge->source->width < 2 || edge->dest->bitSpan() < 2 ||
-            !std::ranges::any_of(edge->bit_routes, [](const BitRoute& route) {
-                return !route.control && route.src_hi - route.src_lo > 1 && route.dst_hi - route.dst_lo > 1;
-            }))
+            !std::ranges::any_of(
+                edge->bit_routes,
+                [](const BitRoute& route) {
+                    return !route.control && route.src_hi - route.src_lo > 1 && route.dst_hi - route.dst_lo > 1;
+                }))
             continue;
         if (const auto it = overlapping_enables_.find(edge); it != overlapping_enables_.end() &&
                                                              c.category == ViolationCategory::Violation &&

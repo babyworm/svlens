@@ -603,8 +603,7 @@ TEST_CASE("taskRegisterWrites: local copies bind each call in statement order", 
                     CHECK(write.isNonBlocking());
                     CHECK(&write.right() == call.arguments()[i]);
                 }
-            }
-            else {
+            } else {
                 CHECK_FALSE(body);
             }
             ++checked;

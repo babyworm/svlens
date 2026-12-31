@@ -2680,8 +2680,7 @@ ConnectionGraph ConnectionExtractor::extract() {
     return graph_;
 }
 
-void ConnectionExtractor::visitInstance(const slang::ast::InstanceSymbol& instance,
-                                        const std::string& parentPath) {
+void ConnectionExtractor::visitInstance(const slang::ast::InstanceSymbol& instance, const std::string& parentPath) {
     // Respect maxDepth: instanceDepth is 0-based for top
     if (maxDepth_ >= 0 && static_cast<int>(instance.instanceDepth) > maxDepth_)
         return;

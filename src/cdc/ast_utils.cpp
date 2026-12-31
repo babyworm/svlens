@@ -4183,15 +4183,26 @@ static bool runsOnce(const slang::ast::Statement& stmt, std::span<const AssignIn
            loop->stopExpr->eval(eval).isFalse();
 }
 
-// The conditions of the jump at `jump` decide whether the writes from `first` on happen.
-static void skipAfter(std::vector<AssignInfo>& writes, size_t jump, size_t first) {
-    const auto conditions = writes[jump].guards;
-    for (; first < writes.size(); ++first)
-        for (const auto* condition : writes[first].target ? conditions : decltype(conditions){})
-            if (auto& known = writes[first].guards; std::ranges::find(known, condition) == known.end()) {
-                known.push_back(condition);
-                writes[first].jumps.push_back(condition);
-            }
+// The conditions of a jump decide whether the writes and jumps after it happen. One that leaves the loop with
+// these entries also skips the later passes, so it and the jumps that can skip it decide about the whole loop.
+static void applyJumps(std::span<AssignInfo> entries, bool loop) {
+    std::vector<std::pair<size_t, std::vector<const slang::ast::Expression*>>> jumps;
+    size_t whole = 0; // so many of the jumps decide about the whole loop
+    for (size_t i = 0; i < entries.size(); ++i)
+        if (!entries[i].target) {
+            jumps.emplace_back(i, entries[i].guards);
+            if (loop && entries[i].statement->kind != slang::ast::StatementKind::Continue)
+                whole = jumps.size();
+        }
+    for (size_t i = 0; !jumps.empty() && i < entries.size(); ++i) {
+        std::unordered_set<const slang::ast::Expression*> known(entries[i].guards.begin(), entries[i].guards.end());
+        for (size_t j = 0; j < jumps.size() && (j < whole || jumps[j].first < i); ++j)
+            for (const auto* condition : jumps[j].second)
+                if (known.insert(condition).second) {
+                    entries[i].guards.push_back(condition);
+                    entries[i].jumps.push_back(condition);
+                }
+    }
 }
 
 // Adds a `break` or a similar statement as an entry without a target, so that it gets a path and conditions.
@@ -4364,11 +4375,7 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     default:
         if (const auto* body = loopBody(stmt)) {
             collect(*body, assignments);
-            // Leaving the loop also skips the passes that would follow.
-            for (size_t i = start; i < assignments.size(); ++i)
-                if (!assignments[i].target)
-                    skipAfter(assignments, i,
-                              assignments[i].statement->kind == slang::ast::StatementKind::Continue ? i : start);
+            applyJumps(std::span(assignments).subspan(start), true);
             // Those before this loop leave the loop around it.
             const auto own = std::ranges::remove_if(assignments.begin() + start, assignments.end(), [](const auto& e) {
                 return !e.target && e.statement->kind != slang::ast::StatementKind::Disable;
@@ -4390,9 +4397,7 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
 void collectAssignments(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments) {
     const auto start = assignments.size();
     collect(stmt, assignments);
-    for (size_t i = start; i < assignments.size(); ++i)
-        if (!assignments[i].target)
-            skipAfter(assignments, i, i);
+    applyJumps(std::span(assignments).subspan(start), false);
     std::erase_if(assignments, [](const AssignInfo& entry) { return !entry.target; });
 }
 

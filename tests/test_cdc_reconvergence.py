@@ -2051,8 +2051,15 @@ assign q = m[2] & n[2];
             ("t = 0; for (int i = 0; i < 2; i++) begin if (a) continue; t = ~t; end q <= t;", direct),
             ("for (int i = 0; i < 2; i++) begin if (a) break; for (int j = 0; j < 2; j++) q <= ~q; end", direct),
             ("for (int i = 0; i < 2; i++) begin if (a) continue; for (int j = 0; j < 2; j++) q <= ~q; end", direct),
-            ("for (int i = 0; i < 3; i++) case (i) 1: begin break; continue; end "
-             "default: for (int j = 0; j < 2; j++) q <= a; endcase", direct),
+            (("for (int i = 0; i < 3; i++) case (i) 1: begin break; continue; end "
+              "default: for (int j = 0; j < 2; j++) q <= a; endcase"), direct),
+            # A jump that an earlier one can skip passes on what decides the earlier one.
+            ("t = 0; for (int i = 0; i < 2; i++) begin t = ~t; if (a) continue; if (e) break; end q <= t;", direct),
+            ("t = 0; for (int i = 0; i < 2; i++) begin t = ~t; if (a) continue; break; end q <= t;", direct),
+            (("t = 0; begin : part for (int i = 0; i < 2; i++) begin if (a) continue; if (e) disable part; end "
+              "t = 1; end q <= t;"), direct),
+            (("begin : part for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) begin if (a) break; "
+              "if (e) disable part; end q <= ~q; end"), direct),
             ("begin : part if (a) disable part; q <= ~q; end", direct),
             ("forever begin q <= a; break; end", direct),
             # Each pass has its own lane.

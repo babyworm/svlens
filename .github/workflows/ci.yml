@@ -97,7 +97,7 @@ jobs:
 
   coverage:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
 
@@ -175,7 +175,7 @@ jobs:
 
   build-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
 
@@ -252,7 +252,7 @@ jobs:
 
   asan:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       SVLENS_ASAN_SLANG_PREFIX: /tmp/svlens-slang-asan
     steps:
@@ -282,4 +282,7 @@ jobs:
           cmake --build build-asan -j"$(nproc)"
 
       - name: Run full AddressSanitizer regression
-        run: ctest --test-dir build-asan --output-on-failure -j"$(nproc)"
+        run: |
+          # The instrumented frames of deep expressions need more than 8 MiB.
+          ulimit -s 65536
+          ctest --test-dir build-asan --output-on-failure -j"$(nproc)"

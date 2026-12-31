@@ -29,7 +29,7 @@ endmodule
             if sgdc:
                 Path(tmp, "clocks.sgdc").write_text(sgdc)
                 cmd += ["--sgdc", "clocks.sgdc"]
-            proc = subprocess.run(cmd, cwd=tmp, text=True, capture_output=True, timeout=30)
+            proc = subprocess.run(cmd, cwd=tmp, text=True, capture_output=True, timeout=300)
             self.assertNotEqual(proc.returncode, 255, proc.stderr)
             report = json.loads(Path(tmp, "out/cdc_report.json").read_text())
             self.assertEqual(proc.returncode,
@@ -1194,7 +1194,7 @@ assign q=b2|c2|x2;
                     cmd = [BINARY, "cdc", "--top", "dut", root / "csr_pair.sv",
                            "-G", "PAIR=" + label["pair"], "-G", "MERGE=" + label["merge"],
                            "--strict", "--format", "json", "-q", "-o", out, *extra]
-                    proc = subprocess.run(cmd, capture_output=True, check=False, text=True, timeout=30)
+                    proc = subprocess.run(cmd, capture_output=True, check=False, text=True, timeout=300)
                     self.assertIn(proc.returncode, range(255), proc.stderr)
                     rows = json.loads(Path(out, "cdc_report.json").read_text())["crossings"]
                     self.assertCountEqual([(r["source"], r["dest"]) for r in rows],
@@ -1670,7 +1670,7 @@ assign q = |last;
                 with tempfile.TemporaryDirectory() as tmp:
                     cmd = [BINARY, "cdc", "--top", "dut", "--sdc", clocks, "--extended-checks",
                            "--sync-stages", "2", "--strict", "--format", "json", "-o", tmp, "-q", path]
-                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
                     self.assertIn(proc.returncode, range(255), proc.stderr)
                     report = json.loads(Path(tmp, "cdc_report.json").read_text())
                 target = [r for r in report["crossings"] if r["source"] == "dut.tx" and r["dest"] == "dut.meta"

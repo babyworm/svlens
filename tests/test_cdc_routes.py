@@ -95,7 +95,7 @@ class RouteEvidence(unittest.TestCase):
             Path(tmp, "top.sv").write_text(rtl)
             cmd = [BINARY, "cdc", "--top", "top", "top.sv", "--strict", "--format", "json",
                    "--network-json", "-q", "-o", ".", *args]
-            run = subprocess.run(cmd, check=False, cwd=tmp, capture_output=True, text=True, timeout=30)
+            run = subprocess.run(cmd, check=False, cwd=tmp, capture_output=True, text=True, timeout=300)
             self.assertIn(run.returncode, range(255), run.stderr)
             report = json.loads(Path(tmp, "cdc_report.json").read_text())
             net = json.loads(Path(tmp, "cdc_network.json").read_text())

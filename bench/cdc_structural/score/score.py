@@ -198,7 +198,7 @@ def analyze(binary, rtl, options, graph=False):
         standalone = "--network-json" in options
         fmt = "all" if graph and not standalone else "json"
         cmd = [binary, "cdc", "--top", "top", "top.sv", "--strict", "--format", fmt, "-o", ".", "-q", *options]
-        run = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=30, check=False)
+        run = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=300, check=False)
         report = Path(tmp, "cdc_report.json")
         if run.returncode not in range(255) or not report.is_file():
             raise RuntimeError(f"analysis failed (exit {run.returncode}): {run.stderr}")

@@ -2049,6 +2049,10 @@ assign q = m[2] & n[2];
             ("for (int i = 0; i < (a ? 2 : 1); i++) q <= ~q;", direct),
             ("t = 0; for (int i = 0; i < 2; i++) begin if (a) break; t = ~t; end q <= t;", direct),
             ("t = 0; for (int i = 0; i < 2; i++) begin if (a) continue; t = ~t; end q <= t;", direct),
+            ("for (int i = 0; i < 2; i++) begin if (a) break; for (int j = 0; j < 2; j++) q <= ~q; end", direct),
+            ("for (int i = 0; i < 2; i++) begin if (a) continue; for (int j = 0; j < 2; j++) q <= ~q; end", direct),
+            ("for (int i = 0; i < 3; i++) case (i) 1: begin break; continue; end "
+             "default: for (int j = 0; j < 2; j++) q <= a; endcase", direct),
             ("begin : part if (a) disable part; q <= ~q; end", direct),
             ("forever begin q <= a; break; end", direct),
             # Each pass has its own lane.

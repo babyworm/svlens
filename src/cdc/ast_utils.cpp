@@ -4369,9 +4369,11 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
                 if (!assignments[i].target)
                     skipAfter(assignments, i,
                               assignments[i].statement->kind == slang::ast::StatementKind::Continue ? i : start);
-            std::erase_if(assignments, [](const AssignInfo& entry) {
-                return !entry.target && entry.statement->kind != slang::ast::StatementKind::Disable;
+            // Those before this loop leave the loop around it.
+            const auto own = std::ranges::remove_if(assignments.begin() + start, assignments.end(), [](const auto& e) {
+                return !e.target && e.statement->kind != slang::ast::StatementKind::Disable;
             });
+            assignments.erase(own.begin(), own.end());
             const auto limits = loopLimits(stmt);
             const bool repeats = !runsOnce(stmt, std::span(assignments).subspan(start));
             for (size_t i = start; i < assignments.size(); ++i) {

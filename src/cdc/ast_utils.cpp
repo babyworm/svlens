@@ -1830,7 +1830,7 @@ static bool replacesWrite(const AssignInfo& first, const AssignInfo& next) {
     using namespace slang::ast;
     // A single statement at the call site can expand to a guarded write.
     // The earlier value still reaches the receiver when the task skips it.
-    if (!next.guards.empty() || !next.path.empty() || !next.jumps.empty() || next.assignment->timingControl ||
+    if (!next.guards.empty() || !next.path.empty() || next.skippable || next.assignment->timingControl ||
         first.assignment->timingControl)
         return false;
     const auto* written = namedSignal(*first.target);
@@ -4183,25 +4183,59 @@ static bool runsOnce(const slang::ast::Statement& stmt, std::span<const AssignIn
            loop->stopExpr->eval(eval).isFalse();
 }
 
-// The conditions of a jump decide whether the writes and jumps after it happen. One that leaves the loop with
-// these entries also skips the later passes, so it and the jumps that can skip it decide about the whole loop.
-static void applyJumps(std::span<AssignInfo> entries, bool loop) {
-    std::vector<std::pair<size_t, std::vector<const slang::ast::Expression*>>> jumps;
-    size_t whole = 0; // so many of the jumps decide about the whole loop
+// The block that a `disable` ends.
+static const slang::ast::Symbol* disabledBlock(const AssignInfo& entry) {
+    const auto* jump = entry.target ? nullptr : entry.statement->as_if<slang::ast::DisableStatement>();
+    return jump ? jump->target.getSymbolReference() : nullptr;
+}
+
+// Whether two entries of one pass exclude each other, because a choice takes another branch for each.
+static bool otherBranch(const AssignInfo& a, const AssignInfo& b) {
+    return std::ranges::any_of(a.path, [&](const BlockStep& step) {
+        return step.arm && std::ranges::any_of(b.path, [&](const BlockStep& other) {
+                   return other.statement == step.statement && other.arm != step.arm;
+               });
+    });
+}
+
+// The conditions of the jumps in these entries of a loop or block decide whether the writes and jumps after them
+// happen. If the loop repeats, one that leaves it also skips the later passes, so that it and the jumps that can
+// skip it decide about the whole loop. For a block, only the jumps that end it count.
+static void applyJumps(std::span<AssignInfo> entries, bool repeats, const slang::ast::Symbol* block = nullptr) {
+    struct Jump {
+        size_t at;
+        std::vector<const slang::ast::Expression*> conditions;
+        bool whole;
+    };
+    std::vector<Jump> jumps;
     for (size_t i = 0; i < entries.size(); ++i)
-        if (!entries[i].target) {
-            jumps.emplace_back(i, entries[i].guards);
-            if (loop && entries[i].statement->kind != slang::ast::StatementKind::Continue)
-                whole = jumps.size();
+        if (!entries[i].target && (!block || disabledBlock(entries[i]) == block)) {
+            auto conditions = entries[i].guards;
+            // Those of the jump before it go to the same entries already.
+            if (const auto* last = jumps.empty() ? nullptr : &entries[jumps.back().at];
+                last && !otherBranch(*last, entries[i])) {
+                const std::unordered_set<const slang::ast::Expression*> known(last->guards.begin(), last->guards.end());
+                std::erase_if(conditions, [&](const auto* condition) { return known.contains(condition); });
+            }
+            jumps.emplace_back(i, std::move(conditions),
+                               repeats && entries[i].statement->kind != slang::ast::StatementKind::Continue);
         }
+    for (size_t j = jumps.size(); repeats && j-- > 0;)
+        jumps[j].whole = std::any_of(jumps.begin() + j, jumps.end(), [&](const Jump& later) {
+            return later.whole && !otherBranch(entries[jumps[j].at], entries[later.at]);
+        });
     for (size_t i = 0; !jumps.empty() && i < entries.size(); ++i) {
         std::unordered_set<const slang::ast::Expression*> known(entries[i].guards.begin(), entries[i].guards.end());
-        for (size_t j = 0; j < jumps.size() && (j < whole || jumps[j].first < i); ++j)
-            for (const auto* condition : jumps[j].second)
-                if (known.insert(condition).second) {
-                    entries[i].guards.push_back(condition);
-                    entries[i].jumps.push_back(condition);
-                }
+        for (const auto& jump : jumps)
+            if (const bool after = jump.at < i && !otherBranch(entries[jump.at], entries[i]); after || jump.whole) {
+                entries[i].skippable |= after;
+                for (const auto* condition : jump.conditions)
+                    if (known.insert(condition).second) {
+                        entries[i].guards.push_back(condition);
+                        entries[i].jumps.push_back(condition);
+                        entries[i].skippable = true;
+                    }
+            }
     }
 }
 
@@ -4283,6 +4317,11 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     case slang::ast::StatementKind::Block: {
         auto& block = stmt.as<slang::ast::BlockStatement>();
         collect(block.body, assignments);
+        if (const slang::ast::Symbol* name = block.blockSymbol) {
+            applyJumps(std::span(assignments).subspan(start), false, name);
+            const auto own = std::ranges::remove(assignments.begin() + start, assignments.end(), name, disabledBlock);
+            assignments.erase(own.begin(), own.end());
+        }
         break;
     }
     case slang::ast::StatementKind::List: {
@@ -4375,14 +4414,14 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     default:
         if (const auto* body = loopBody(stmt)) {
             collect(*body, assignments);
-            applyJumps(std::span(assignments).subspan(start), true);
+            const bool repeats = !runsOnce(stmt, std::span(assignments).subspan(start));
+            applyJumps(std::span(assignments).subspan(start), repeats);
             // Those before this loop leave the loop around it.
             const auto own = std::ranges::remove_if(assignments.begin() + start, assignments.end(), [](const auto& e) {
                 return !e.target && e.statement->kind != slang::ast::StatementKind::Disable;
             });
             assignments.erase(own.begin(), own.end());
             const auto limits = loopLimits(stmt);
-            const bool repeats = !runsOnce(stmt, std::span(assignments).subspan(start));
             for (size_t i = start; i < assignments.size(); ++i) {
                 auto& write = assignments[i];
                 write.in_loop |= repeats;
@@ -4511,7 +4550,7 @@ Reach reaches(const AssignInfo& write, const BlockRead& read) {
     }
     // `t ^= a` keeps the old value too. A call lists every value that it can leave in an output,
     // with its conditions.
-    if (write.assignment->isCompound() || write.body_guards || !write.jumps.empty())
+    if (write.assignment->isCompound() || write.body_guards || write.skippable)
         return Reach::Some;
     // A modport can name a part of a signal, which is then not the variable itself.
     const auto* named = namedSignal(*write.target);
@@ -4523,7 +4562,7 @@ bool fillsPart(const AssignInfo& write, const BlockRead& read) {
         if (write.path[i].arm ? std::ranges::find(read.path, write.path[i]) == read.path.end()
                               : !conditionsOf(write, i).expressions.empty())
             return false;
-    return !write.assignment->isCompound() && !write.body_guards && write.jumps.empty() && takesKnownPart(write) &&
+    return !write.assignment->isCompound() && !write.body_guards && !write.skippable && takesKnownPart(write) &&
            takesOwnPart(write);
 }
 

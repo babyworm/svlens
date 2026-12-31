@@ -2061,6 +2061,29 @@ assign q = m[2] & n[2];
             (("begin : part for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) begin if (a) break; "
               "if (e) disable part; end q <= ~q; end"), direct),
             ("begin : part if (a) disable part; q <= ~q; end", direct),
+            # What follows a jump without a condition may never happen, so it replaces no earlier write.
+            ("q <= a; begin : part disable part; q <= 0; end", direct),
+            ("q <= a; for (int i = 0; i < 1; i++) begin break; q <= 0; end", direct),
+            ("begin : part begin : inner for (int i = 0; i < 2; i++) disable inner; disable part; end q <= a; end", direct),
+            ("begin begin : part q <= ~q; end disable part; q <= a; end", direct),
+            ("q <= a; begin : part begin : inner if (e) disable inner; disable part; end q <= 0; end", direct),
+            # In the other branch, or before the jump in the only pass, nothing depends on it.
+            ("for (int i = 0; i < 2; i++) if (e) begin if (a) continue; end else for (int j = 0; j < 2; j++) q <= ~q;", []),
+            ("for (int i = 0; i < 2; i++) case (e) 0: if (a) continue; default: q <= ~q; endcase", []),
+            ("for (int i = 0; i < 2; i++) if (i == 0) begin if (a) break; end else q <= ~q;", direct),
+            ("for (int i = 0; i < 2; i++) if (i == 0) begin if (a) continue; end else q <= ~q;", []),
+            ("for (int i = 0; i < 1; i++) begin q <= ~q; if (a) break; end", []),
+            ("for (int i = 0; i < 1; i++) begin if (a) break; q <= ~q; end", direct),
+            # `disable` of a block goes on after the block, as `continue` does if it is the loop body.
+            ("begin begin : part if (a) disable part; end q <= ~q; end", []),
+            ("for (int i = 0; i < 2; i++) begin : part q <= ~q; if (a) disable part; end", []),
+            ("for (int i = 0; i < 2; i++) begin : part if (a) disable part; q <= ~q; end", direct),
+            (("t = 0; for (int i = 0; i < 2; i++) begin : part t = ~t; if (a) disable part; if (e) break; end "
+              "q <= t;"), direct),
+            (("t = 0; for (int i = 0; i < 2; i++) begin t = ~t; begin : part if (a) disable part; "
+              "if (e) break; end end q <= t;"), direct),
+            (("begin : part for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) if (j == 0) begin "
+              "if (a) disable part; end else q <= ~q; end"), direct),
             ("forever begin q <= a; break; end", direct),
             # Each pass has its own lane.
             ("for (int i = 0; i < 4; i++) begin m[i] <= n[i]; n[i] = w[i]; end", [("n", "CAUTION", "two_ff")]),

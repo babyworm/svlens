@@ -180,6 +180,7 @@ struct AssignInfo {
     std::vector<const slang::ast::Expression*> guards;
     size_t body_guards = 0; // how many of them, the first ones, are conditions in a called task
     std::vector<const slang::ast::Expression*> jumps; // those of the jumps (break, ...) that can skip the write
+    bool skippable = false;                           // such a jump exists, perhaps without a condition
     // Only a true if-arm proves its predicate at the point of a write.
     std::vector<const slang::ast::Expression*> required;
     const slang::ast::Statement* outer_choice = nullptr;

@@ -1324,7 +1324,7 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
                         TraceGap* gap = nullptr, int uniformDepth = 0) {
     const bool capture = use != LoopTarget::Driver;
     using namespace slang::ast;
-    if (write.path.empty() || !write.jumps.empty() || write.target != &write.assignment->left() ||
+    if (write.path.empty() || write.skippable || write.target != &write.assignment->left() ||
         write.assignment->isLValueArg())
         return {};
     const auto step = std::ranges::find_if(write.path, [](const BlockStep& s) { return !s.arm; });
@@ -1512,8 +1512,8 @@ void recordLocalReads(const slang::ast::Statement& block, const std::vector<Assi
             return true;
         return std::ranges::any_of(entry.second, [&](const AssignInfo* w) {
             const auto& assignment = *w->assignment;
-            if (w->in_loop || w->body_guards || !w->jumps.empty() || assignment.isNonBlocking() ||
-                assignment.isCompound() || assignment.isLValueArg() || assignment.timingControl)
+            if (w->in_loop || w->body_guards || w->skippable || assignment.isNonBlocking() || assignment.isCompound() ||
+                assignment.isLValueArg() || assignment.timingControl)
                 return true;
             if (namedSignal(assignment.left()) == entry.first)
                 return false;
@@ -1711,7 +1711,7 @@ void collectScopeFacts(const slang::ast::Scope& scope, const std::string& rel_pa
                         source.choice = write.outer_choice;
                         source.arm = write.outer_arm;
                         source.loop = write.in_loop;
-                        source.unconditional = write.path.empty() && write.guards.empty() && write.jumps.empty() &&
+                        source.unconditional = write.path.empty() && write.guards.empty() && !write.skippable &&
                                                !write.in_loop && !write.assignment->isLValueArg() &&
                                                !write.assignment->timingControl;
                     }
@@ -2635,8 +2635,8 @@ public:
                     continue;
                 const auto* symbol = namedSignal(*write.target);
                 if (!symbol || !writes_.contains(symbol) || whole_.contains(symbol) ||
-                    !symbol->getType().isSimpleBitVector() || write.in_loop || write.body_guards ||
-                    !write.jumps.empty() || write.assignment->timingControl || write.assignment->isCompound() ||
+                    !symbol->getType().isSimpleBitVector() || write.in_loop || write.body_guards || write.skippable ||
+                    write.assignment->timingControl || write.assignment->isCompound() ||
                     write.assignment->isLValueArg())
                     continue;
                 if (write.path.empty() ? write.guards.empty() : covered[symbol].add(write, {}))
@@ -2867,7 +2867,7 @@ private:
             if (reach == Reach::None)
                 continue;
             const auto& write = *store->write;
-            const bool direct = store->fixed && write.path.empty() && write.guards.empty() && write.jumps.empty() &&
+            const bool direct = store->fixed && write.path.empty() && write.guards.empty() && !write.skippable &&
                                 !write.assignment->isCompound();
             const bool fillsSlice = at.statement && (direct || fillsPart(write, at));
             // Any later store can invalidate an earlier constant bit.
@@ -2944,7 +2944,7 @@ private:
         // Constant opposite arms are allowed but two data sites are ambiguous.
         if (last && sources.size() == 1 && passed.empty() && !full()) {
             const auto& write = *sources.front()->write;
-            if (!write.in_loop && write.jumps.empty() && !write.assignment->isCompound() &&
+            if (!write.in_loop && !write.skippable && !write.assignment->isCompound() &&
                 !write.assignment->timingControl && namedSignal(*write.target) == read.signal())
                 value.blocking_source = &write;
         }
@@ -5831,7 +5831,7 @@ std::vector<BitRange> replacedColumns(const AssignInfo& write, const FFNode& ff,
     std::vector<BitRange> columns;
     std::map<std::pair<int64_t, int64_t>, WrittenArms> covered;
     for (const auto& next : block) {
-        if (!direct(next) || next.statement == write.statement || next.body_guards || !next.jumps.empty() ||
+        if (!direct(next) || next.statement == write.statement || next.body_guards || next.skippable ||
             (!next.assignment->isNonBlocking() && (queued || &next < &write)) ||
             writtenVariable(*next.target) != symbol)
             continue;
@@ -5892,7 +5892,7 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
             dest->stored_inputs.insert(dest->stored_inputs.end(), value.data.begin(), value.data.end());
             if (dest->targets.size() == 1 && !dest->overlaps && assign.value && !assign.in_loop && assign.assignment &&
                 assign.assignment->isNonBlocking() && !assign.assignment->timingControl &&
-                !assign.assignment->isCompound() && assign.guards.empty() && assign.jumps.empty() &&
+                !assign.assignment->isCompound() && assign.guards.empty() && !assign.skippable &&
                 namedSignal(*assign.target) == dest->variable) {
                 const auto& rhs = assign.value->unwrapImplicitConversions();
                 const auto* symbol = namedSignal(rhs);

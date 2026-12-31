@@ -718,12 +718,12 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
             const auto& select = expr.as<slang::ast::ElementSelectExpression>();
             collectReads(select.value(), reads);
             if (!select.selector().getConstant())
-                collectReads(select.selector(), reads);
+                collectAddressReads(select.selector(), reads);
         } else if (expr.kind == EK::RangeSelect) {
             const auto& select = expr.as<slang::ast::RangeSelectExpression>();
             collectReads(select.value(), reads);
             if (!select.left().getConstant())
-                collectReads(select.left(), reads);
+                collectAddressReads(select.left(), reads);
         }
         return;
     case EK::UnaryOp:
@@ -2086,7 +2086,21 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
             routeReads(selectedBase(expr), shifted(want, part->lo), via, push);
             return;
         }
-        break;
+        {
+            // A runtime index into a value that is not a signal, such as a
+            // concatenation bound to a task word. Any lane can be read.
+            const auto* bit = expr.as_if<ElementSelectExpression>();
+            const auto* slice = expr.as_if<RangeSelectExpression>();
+            std::vector<SignalBits> address;
+            if (const auto& index = bit ? bit->selector() : slice->left(); !index.getConstant())
+                collectAddressReads(index, address);
+            for (auto& read : address)
+                push(std::move(read), {via.output, false, true, "index", via.inactive});
+            via.positional = false;
+            via.logic |= computedValue(expr);
+            routeReads(bit ? bit->value() : slice->value(), {}, via, push);
+            return;
+        }
     case EK::Call:
         if (const auto* arg = signednessOperand(expr.as<CallExpression>())) {
             routeReads(*arg, want, via, push);

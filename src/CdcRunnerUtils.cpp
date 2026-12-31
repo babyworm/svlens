@@ -1094,6 +1094,13 @@ sv_cdccheck::AnalysisResult analyzeCdcCompilation(slang::ast::Compilation& compi
                                  "order, then pass the saved values to the task.";
             continue;
         }
+        if (stop.kind == "unsupported") {
+            row.rationale = "Task expansion does not support a statement or expression at this location. Register "
+                            "writes and crossings through this call may be missing.";
+            row.recommendation = "[Setup_task] Inspect the statement at the reported location and trace its register "
+                                 "writes by hand, or rewrite it with separate assignments.";
+            continue;
+        }
         const auto unit = stop.kind == "expressions"        ? "expression visits"
                           : stop.kind == "forwarding"       ? "forwarding calls"
                           : stop.kind == "statements"       ? "statements"

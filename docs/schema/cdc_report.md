@@ -284,6 +284,10 @@ unresolved; a selected bit does not establish timing or mode safety.
   when analysis stopped without isolating one operation.
   Optional `file`, `line` and `column` fields locate that cause separately
   from the task call and the expression that consumes the result.
+  For `kind: "unsupported"`, the destination location points to the last
+  statement that the expansion entered. It has neither `signal` nor
+  `limit`, and `--deep-tasks` does not help. The missing construct can
+  be in that statement or in a function that it calls.
   These signal-based notices omit `limit`. Budget failures include a numeric `limit` and one
   of the kinds below. `--deep-tasks` increases all five limits for each
   expansion. The report gives the limit that actually stopped the call.
@@ -303,6 +307,9 @@ unresolved; a selected bit does not establish timing or mode safety.
   The INFO row appears in both modes because the register writes and FF
   paths for the call can be missing. It does not increase the exit count.
   Absence of this row only rules out these particular stopping conditions.
+  A static task is not expanded and has no row.
+  Nor has an unsupported task that writes only its output arguments,
+  because those are analyzed at the call.
 - `trace_issues` (only on `Setup_trace` with `--extended-checks`) lists
   the causes shared by every endpoint in `path`. Each item has a `kind`.
   `feedback` means the walk revisited an active signal. This alone cannot

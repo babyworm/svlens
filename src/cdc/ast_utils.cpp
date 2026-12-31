@@ -33,6 +33,7 @@
 #include <functional>
 #include <memory>
 #include <ranges>
+#include <set>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -419,7 +420,7 @@ private:
             return;
         }
         std::vector<const slang::ast::Expression*> indices;
-        if (const auto* ref = chainBase(target, indices).as_if<slang::ast::NamedValueExpression>())
+        if (const auto* ref = chainBase(target, indices).as_if<slang::ast::ValueExpressionBase>())
             summary.written.push_back(&ref->symbol);
     }
 
@@ -535,6 +536,22 @@ const BodySummary& summaryOf(const slang::ast::SubroutineSymbol& sub, BodySummar
     if (fresh)
         summarize(it->second);
     return it->second;
+}
+
+// Output arguments have their own analysis at the call. Only these writes
+// are lost when the body cannot be expanded.
+bool writesSignals(const slang::ast::SubroutineSymbol& sub, std::set<const slang::ast::SubroutineSymbol*>& seen) {
+    if (!seen.insert(&sub).second)
+        return false;
+    BodySummary uncached;
+    const auto& summary = summaryOf(sub, uncached);
+    auto escapes = [](const slang::ast::ValueSymbol* symbol) {
+        const auto* port = symbol->as_if<slang::ast::FormalArgumentSymbol>();
+        return instanceSignal(*symbol) || (port && port->direction == slang::ast::ArgumentDirection::Ref);
+    };
+    return std::ranges::any_of(summary.written, escapes) || std::ranges::any_of(summary.calls, [&](const auto* call) {
+               return writesSignals(*std::get<0>(call->subroutine), seen);
+           });
 }
 
 // The input arguments of a call whose values are constant there.
@@ -1859,8 +1876,12 @@ struct TaskExpansion {
     size_t limit = 0;
 
     slang::SourceLocation stopped_at;
+    slang::SourceLocation visiting; // the statement being expanded
     const slang::ast::ValueSymbol* stopped_signal = nullptr;
     std::vector<const slang::ast::ValueSymbol*> substituted;
+    // Written names of a rewritten branch or indexed store. Lanes that it
+    // leaves alone repeat this same node, which the RTL never reads.
+    std::unordered_set<const slang::ast::NamedValueExpression*> targets;
     slang::ast::EvalContext* iteration = nullptr;
     std::optional<TaskLimit::Context> unresolvedFunction;
 
@@ -2195,6 +2216,7 @@ const slang::ast::AssignmentExpression* indexedFunctionWrite(slang::ast::Compila
     const auto limit = int64_t{1} << std::min<unsigned>(32, width - unsigned(sign));
     const auto lower = std::max<int64_t>(range.lower(), sign ? -limit : 0);
     const auto upper = std::min<int64_t>(range.upper(), limit - 1);
+    expansion.targets.insert(base); // Lanes outside the index keep their value.
     if (lower > upper) {
         // No index encoding selects a bit of this vector. A self assignment
         // marks an empty write for the branch merge below.
@@ -2368,12 +2390,20 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
     const auto* first = singleArm(branch ? &branch->ifTrue : &*match->items.front().stmt, expansion, remaining);
     const auto* other = branch ? branch->ifFalse : binary ? &*match->items.back().stmt : match->defaultCase;
     const auto* last = singleArm(other, expansion, remaining);
+    auto target = [](const Expression& e) {
+        const auto* ref = e.as_if<NamedValueExpression>();
+        return ref ? ref : packedTaskBase(e);
+    };
     auto armWrite = [&](const Statement* arm) -> const AssignmentExpression* {
         if (!arm)
             return nullptr;
         const auto* ret = arm->as_if<ReturnStatement>();
-        if (!ret)
-            return indexedFunctionWrite(nodes, sub, blockingWrite(*arm), expansion);
+        if (!ret) {
+            const auto* write = blockingWrite(*arm);
+            if (write)
+                expansion.targets.insert(target(write->left()));
+            return indexedFunctionWrite(nodes, sub, write, expansion);
+        }
         // A terminal return has the same value as a final assignment to
         // the function result. Earlier returns can skip later effects.
         if (!terminal || !ret->expr || !sub.returnValVar || !sub.returnValVar->getType().isEquivalent(*ret->expr->type))
@@ -2386,10 +2416,6 @@ const slang::ast::Statement* localChoice(slang::ast::Compilation& nodes, const s
     const auto* no = armWrite(last);
     if (!yes || (other && !no))
         return nullptr;
-    auto target = [](const Expression& e) {
-        const auto* ref = e.as_if<NamedValueExpression>();
-        return ref ? ref : packedTaskBase(e);
-    };
     auto writable = [&](const NamedValueExpression* lhs) {
         return lhs && lhs->type->isSimpleBitVector() &&
                (declaredIn(lhs->symbol, sub) || (allowShared && instanceSignal(lhs->symbol)));
@@ -2758,17 +2784,29 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         }
         locals.emplace(port, Local{initial});
     }
-    std::vector<const NamedValueExpression*> effects;
-    auto save = [&](const NamedValueExpression& lhs, Local value) {
-        if (instanceSignal(lhs.symbol) && !locals.contains(&lhs.symbol))
-            effects.push_back(&lhs);
-        locals[&lhs.symbol] = value;
-    };
     struct Part {
         BitSpan span;
         Local saved;
     };
     std::unordered_map<const ValueSymbol*, std::vector<Part>> parts;
+    std::vector<const NamedValueExpression*> effects;
+    auto noteEffect = [&](const NamedValueExpression& lhs) {
+        if (instanceSignal(lhs.symbol) &&
+            std::ranges::none_of(effects, [&](const auto* seen) { return &seen->symbol == &lhs.symbol; }))
+            effects.push_back(&lhs);
+    };
+    auto save = [&](const NamedValueExpression& lhs, Local value) {
+        noteEffect(lhs);
+        parts.erase(&lhs.symbol);
+        locals[&lhs.symbol] = value;
+    };
+    // A read of a value written in this call never sees the previous Q.
+    auto noteRead = [&](const NamedValueExpression& name) {
+        const auto& symbol = name.symbol;
+        if (instanceSignal(symbol) && !expansion.targets.contains(&name) &&
+            std::ranges::find(expansion.substituted, &symbol) == expansion.substituted.end())
+            expansion.substituted.push_back(&symbol);
+    };
     auto initialLocal = [&](const Expression& lhs, slang::SourceRange range) -> Expression* {
         const auto* name = lhs.as_if<NamedValueExpression>();
         if (!name || name->symbol.kind != SymbolKind::Variable || !lhs.type->isSimpleBitVector() ||
@@ -2789,7 +2827,9 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
     // call see the updated lanes, while earlier scheduled writes keep
     // their call-entry expressions.
     auto reassemble = [&](auto&& read, const NamedValueExpression& base, unsigned depth) -> Expression* {
+        const auto reads = expansion.substituted.size();
         auto* word = read(read, base, depth);
+        expansion.substituted.resize(reads); // Joining lanes is not a read in the RTL.
         parts.erase(&base.symbol);
         return word && base.type->isEquivalent(*word->type) ? word : nullptr;
     };
@@ -2882,7 +2922,12 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     }
                     if (!source && pieces.empty() && lo == read->lsb)
                         break; // No overlap. Bind the original expression below.
-                    auto* piece = source ? reuse(source->saved, e) : self(self, *base, depth + 1, true);
+                    if (source) {
+                        noteRead(*base);
+                        if (current && instanceSignal(base->symbol))
+                            current->try_emplace(&base->symbol);
+                    }
+                    auto* piece = source ? reuse(source->saved, e) : self(self, *base, depth, true);
                     if (!piece || !piece->type->isIntegral())
                         return nullptr;
                     const auto start = source ? source->span.lsb : 0;
@@ -2901,8 +2946,12 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     pieces.push_back(piece);
                     hi = lo;
                 }
+                // A slice of {1'b0, x} can be the literal, which is two-state.
                 if (pieces.size() == 1)
-                    return pieces.front()->type->isEquivalent(*e.type) ? pieces.front() : nullptr;
+                    return pieces.front()->type->isEquivalent(*e.type)
+                               ? pieces.front()
+                               : nodes.emplace<ConversionExpression>(*e.type, ConversionKind::Implicit, *pieces.front(),
+                                                                     e.sourceRange);
                 if (!pieces.empty())
                     return nodes.emplace<ConcatenationExpression>(*e.type, nodes.copyFrom<Expression*>(pieces),
                                                                   e.sourceRange);
@@ -2917,16 +2966,18 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                 // frame. The block's normal reaching-write pass binds it.
                 if (!level && isBlockLocal(alias->second->symbol) && !locals.contains(&alias->second->symbol))
                     return const_cast<NamedValueExpression*>(alias->second);
-                return self(self, *alias->second, depth + 1);
+                const auto reads = expansion.substituted.size();
+                auto* value = self(self, *alias->second, depth + 1);
+                if (expansion.targets.contains(ref))
+                    expansion.substituted.resize(reads);
+                return value;
             }
             if (current && instanceSignal(ref->symbol))
                 current->try_emplace(&ref->symbol);
             if (const auto it = locals.find(&ref->symbol); it != locals.end()) {
                 if (!it->second.value)
                     return expansion.stop("local_value", 0, e.sourceRange.start(), &ref->symbol);
-                if (instanceSignal(ref->symbol) &&
-                    std::ranges::find(expansion.substituted, &ref->symbol) == expansion.substituted.end())
-                    expansion.substituted.push_back(&ref->symbol);
+                noteRead(*ref);
                 return reuse(it->second, e);
             }
             for (size_t i = 0; i < formals.size(); ++i)
@@ -2973,6 +3024,31 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return nodes.emplace<RangeSelectExpression>(slice.getSelectionKind(), *e.type, *arg, slice.left(),
                                                         slice.right(), e.sourceRange);
         }
+        // A runtime index can read any lane, so bind the whole word.
+        const auto* bit = e.as_if<ElementSelectExpression>();
+        const auto* slice = e.as_if<RangeSelectExpression>();
+        if ((bit || slice) && !singleUse) {
+            const auto* word = (bit ? bit->value() : slice->value()).as_if<NamedValueExpression>();
+            if (!word || !word->type->isSimpleBitVector())
+                return nullptr;
+            auto* value = self(self, *word, depth + 1);
+            auto* index = value ? self(self, bit ? bit->selector() : slice->left(), depth + 1) : nullptr;
+            if (!index)
+                return nullptr;
+            // An actual such as a parameter can fix the lane at this call.
+            // Test it first, because slang also caches a failed evaluation.
+            if (!index->getConstant() && constantValue(*index, {}, *sub)) {
+                EvalContext cache(ASTContext(*sub, LookupLocation::max), EvalFlags::CacheResults);
+                index->eval(cache);
+            }
+            if (!word->type->isMatching(*value->type))
+                value = nodes.emplace<ConversionExpression>(*word->type, ConversionKind::Implicit, *value,
+                                                            value->sourceRange);
+            if (bit)
+                return nodes.emplace<ElementSelectExpression>(*e.type, *value, *index, e.sourceRange);
+            return nodes.emplace<RangeSelectExpression>(slice->getSelectionKind(), *e.type, *value, *index,
+                                                        slice->right(), e.sourceRange);
+        }
         // Preserve slang's constant value on unchanged mask expressions.
         // Rebuilding even the implicit bit-to-logic cast loses that value.
         if (const auto* conv = e.as_if<ConversionExpression>();
@@ -3010,7 +3086,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     (ports[i]->direction != ArgumentDirection::In && ports[i]->direction != ArgumentDirection::Ref))
                     return nullptr;
                 const auto before = expansion.expressions;
+                const auto reads = expansion.substituted.size();
                 auto* arg = bindActual(self, *inputs[i], depth + 1, siblings, allowWrites);
+                if (ports[i]->direction == ArgumentDirection::Ref)
+                    expansion.substituted.resize(reads); // The callee's own reads count, not the binding.
                 if (!arg || !ports[i]->getType().isEquivalent(*arg->type))
                     return nullptr;
                 copies.push_back({arg, before - expansion.expressions - 1});
@@ -3255,25 +3334,17 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         return write ? localChoice(nodes, b, *sub, expansion, initialLocal, &write->right()) : nullptr;
     };
 
-    bool stagingArm = false;
     auto store = [&](const NamedValueExpression& base, const AssignmentExpression& update, Local saved,
                      const AssignmentExpression* paired = nullptr) {
         if (update.left().kind == ExpressionKind::NamedValue) {
-            parts.erase(&base.symbol);
             save(base, saved);
             return true;
         }
-        const auto before = expansion.expressions;
         if (!overlay(bind, base, {*constantBitSpan(update.left()), saved}, paired, 0))
             return false;
-        // Intermediate slice reads should see just the last matching write.
-        // Rebuilding the whole shared word here would also copy its other lanes.
-        if (instanceSignal(base.symbol) && !stagingArm) {
-            auto* word = reassemble(bind, base, 0);
-            if (!word)
-                return false;
-            save(base, {word, saved.children + (before - expansion.expressions)});
-        }
+        // Join a shared word only at return. Doing it here would copy every
+        // lane again on each repeated bit write.
+        noteEffect(base);
         return true;
     };
 
@@ -3296,12 +3367,10 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         const auto count = effects.size();
         auto arm = [&](const Statement* body, std::vector<Local>& values) {
             if (body) {
-                stagingArm = true;
-                const auto* result = evaluate(*body);
-                stagingArm = false;
-                if (!result)
+                if (!evaluate(*body))
                     return false;
             }
+            const auto reads = expansion.substituted.size();
             for (const auto& target : targets) {
                 const auto before = expansion.expressions;
                 const auto& lhs = target.write->left();
@@ -3310,6 +3379,7 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
                     return false;
                 values.push_back({value, before - expansion.expressions - 1});
             }
+            expansion.substituted.resize(reads); // Joining arms is not a read in the RTL.
             locals = saved;
             parts = slices;
             effects.resize(count);
@@ -3348,6 +3418,8 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
             return expansion.stop("statements", taskBudget().statements, site ? site : sub->location);
         }
         --expansion.remaining;
+        if (const auto site = stmt.sourceRange.start())
+            expansion.visiting = site;
         if (const auto* block = stmt.as_if<BlockStatement>())
             return block->blockKind == StatementBlockKind::Sequential ? self(self, block->body, guarded) : nullptr;
         if (singleUse && stmt.kind != StatementKind::ExpressionStatement)
@@ -3577,8 +3649,11 @@ const slang::ast::Statement* expandTask(const slang::ast::Expression& expr, Task
         // copied to the same actual replaces only that write's final value.
         if (copyTargets.contains(&lhs->symbol))
             continue;
+        auto* value = parts.contains(&lhs->symbol) ? reassemble(bind, *lhs, 0) : locals.at(&lhs->symbol).value;
+        if (!value)
+            return nullptr;
         left.push_back(const_cast<NamedValueExpression*>(lhs));
-        right.push_back(locals.at(&lhs->symbol).value);
+        right.push_back(value);
         width += lhs->type->getBitWidth();
     }
     if (!width || width > slang::SVInt::MAX_BITS)
@@ -3629,6 +3704,9 @@ static BoundTask boundTask(const slang::ast::Expression& expr) {
     TaskExpansion expansion;
     BoundTask result;
     result.body = expandTask(*call, expansion, 0, destination);
+    // Any other stop has already recorded its cause.
+    if (std::set<const SubroutineSymbol*> seen; !result.body && writesSignals(*entry, seen))
+        expansion.stop("unsupported", 0, expansion.visiting ? expansion.visiting : entry->location);
     if (result.body && !expansion.substituted.empty()) {
         auto& nodes = entry->getParentScope()->getCompilation();
         result.used = nodes.copyFrom<const ValueSymbol*>(expansion.substituted);

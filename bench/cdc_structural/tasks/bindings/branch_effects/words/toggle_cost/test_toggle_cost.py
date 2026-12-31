@@ -20,9 +20,9 @@ from bench.cdc_structural.tasks.bindings.branch_effects.words.toggle_cost.design
 class ToggleCost(unittest.TestCase):
     def test_boundaries(self):
         self.assertEqual(Sample("shared", 0).rtl, Word("shared").rtl)
-        self.assertEqual(len({c.rtl for c in cases()}), 17)
+        self.assertEqual(len({c.rtl for c in cases()}), 23)
         for c in cases():
-            self.assertEqual(c.rtl.count(" = ~a["), c.count)
+            self.assertEqual(c.rtl.count(" = ~"), c.count)
             self.assertEqual(c.expected("1", "1", "0"), "10")
             self.assertEqual(c.pin_roles["q"]["u"] == "data", c.site == "live")
             self.assertEqual(c.pin_roles["snapshot"]["t"], "absent")
@@ -46,6 +46,10 @@ class ToggleCost(unittest.TestCase):
 
     def test_adjacent_bit(self):
         self.reject(Sample("neighbor", 10), "q <= a[1]", "q <= a[0]")
+
+    def test_swapped_literal(self):
+        for site in ("pair", "local"):
+            self.reject(Sample(site, 10), "{1'b0, y}", "{y, 1'b0}")
 
     def test_dropped_clear(self):
         self.reject(Sample("shadow", 10), "a[1] = 1'b0;", "")

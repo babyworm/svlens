@@ -101,7 +101,7 @@ def verify(out, ranges=False, shared=False):
     return verify_cases(out, cases(), LABELS)
 
 
-def verify_cases(out, samples, labels, *, raw_address=True):
+def verify_cases(out, samples, labels, *, raw_address=True, pins=check_pins):
     suite = list(samples)
     with labels.open(newline="") as stream:
         if list(csv.reader(stream)) != [list(oracle.FIELDS)] + [
@@ -141,7 +141,7 @@ def verify_cases(out, samples, labels, *, raw_address=True):
                 sources=case.sources,
                 binary=binary,
                 lower=("simplemap t:$bwmux",),
-                pins=check_pins,
+                pins=pins,
             )
             if extras:
                 structural[case.name + "/" + frontend] = extras

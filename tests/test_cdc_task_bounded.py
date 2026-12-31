@@ -48,6 +48,15 @@ from bench.cdc_structural.tasks.bindings.branch_effects.words.copyout import (
 from bench.cdc_structural.tasks.bindings.branch_effects.words.mixed import (
     designs as mixed,
 )
+from bench.cdc_structural.tasks.bindings.branch_effects.words.runtime_read import (
+    designs as runtime_read,
+)
+from bench.cdc_structural.tasks.bindings.branch_effects.words.toggle_cost import (
+    designs as toggle_cost,
+)
+from bench.cdc_structural.tasks.bindings.branch_effects.words.unread import (
+    designs as unread,
+)
 from bench.cdc_structural.tasks.bindings.branches import check_labels as branches
 from bench.cdc_structural.tasks.bindings.check_labels import Task
 from bench.cdc_structural.tasks.bindings.check_labels import cases as bindings
@@ -109,6 +118,113 @@ class BoundedTasks(unittest.TestCase):
             expected = {("top." + src, "top." + dst): role for dst, pins in case.pin_roles.items()
                         for src, role in pins.items() if role != "absent"}
             self.check_routes(case, expected)
+
+    def test_repeated_task_writes_do_not_expand_untouched_lanes(self):
+        for case in toggle_cost.cases():
+            expected = {("top." + src, "top." + dst): role for dst, pins in case.pin_roles.items()
+                        for src, role in pins.items() if role != "absent"}
+            for extra in ((), ("--deep-tasks",)):
+                self.check_routes(case, expected, extra=extra)
+
+    def test_joining_branches_does_not_hide_an_unread_register(self):
+        for case in unread.cases():
+            for args in ((), ("--deep-tasks",)):
+                with self.subTest(name=case.name, args=args):
+                    rows = analyze(BIN, case.rtl, args)
+                    self.assertEqual({(r["source"][4:], r["dest"][4:]) for r in rows if r["rule"] == "Ac_cdc01"},
+                                     case.expected)
+                    self.assertFalse([r for r in rows if r["rule"] == "Setup_task"])
+
+    def test_an_unwritten_lane_costs_no_extra_depth(self):
+        rtl = """module top(input logic src_clk, dst_clk, t_i, u_i, output logic q, output logic [3:0] a);
+            logic t, u;
+            always_ff @(posedge src_clk) begin t <= t_i; u <= u_i; end
+            task automatic step(input logic x, y);
+                a[0] = x; a[2] = y; q <= (x ^ (x ^ (x ^ (x ^ (x ^ (x ^ (x ^ ^a)))))));
+            endtask
+            always_ff @(posedge dst_clk) step(t, u);
+        endmodule"""
+        rows = analyze(BIN, rtl, ())
+        self.assertEqual({(r["source"], r["dest"]) for r in rows},
+                         {("top." + s, "top." + d) for s in "tu" for d in "aq"})
+
+    def test_task_reads_a_word_through_a_runtime_index(self):
+        # The caller also writes the word, so score the two sampled outputs.
+        for case in runtime_read.cases():
+            expected = {("top." + s, "top." + d) for _, s, d, _, _, role, _ in case.labels if role != "absent"}
+            for args in ((), ("--extended-checks",)):
+                with self.subTest(name=case.name, args=args):
+                    rows, net = analyze(BIN, case.rtl, (*args, "--network-json"), graph=True)
+                    self.assertFalse([r for r in rows if r["rule"] == "Setup_task"])
+                    self.assertEqual({(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"}, expected)
+                    roles = {("top." + s, "top." + d): role for _, s, d, _, _, role, _ in case.labels}
+                    for pair, routes in observe(net).items():
+                        self.assertEqual({r["role"] for r in routes}, {roles[pair]}, pair)
+
+    def test_a_runtime_index_keeps_what_the_call_fixes(self):
+        rtl = """module top(input logic src_clk, dst_clk, input logic [5:0] d, output logic q);
+            logic p, t, u, v, i1, i0; localparam logic [1:0] P = 1;
+            always_ff @(posedge src_clk) {{p, t, u, v, i1, i0}} <= d;
+            task automatic step(input logic [1:0] n, input logic [3:0] w); q <= {read}; endtask
+            always_ff @(posedge dst_clk) step({index}, {{p, t, u, v}});
+        endmodule"""
+        for read, index, expected in (
+            ("w[n]", "P", {"u": "data"}),
+            ("w[n + 2'd1]", "P", {"t": "data"}),
+            ("|w[n +: 2]", "P", {"u": "data", "t": "data"}),
+            ("w[n]", "{i1, i0}", dict.fromkeys("ptuv", "data") | {"i1": "control", "i0": "control"}),
+        ):
+            with self.subTest(read=read, index=index):
+                _, net = analyze(BIN, rtl.format(read=read, index=index), ("--network-json",), graph=True)
+                self.assertEqual({s[4:]: {r["role"] for r in routes} for (s, _), routes in observe(net).items()},
+                                 {s: {role} for s, role in expected.items()})
+        rows, net = analyze(BIN, rtl.format(read="w[n & 2'b10]", index="{i1, i0}"), ("--network-json",), graph=True)
+        self.assertNotIn("top.i0", {s for s, _ in observe(net)})
+        self.assertIn(("top.i1", "top.q"), {(r["source"], r["dest"]) for r in rows if r["rule"] == "Ac_cdc01"})
+
+    def test_a_task_that_cannot_be_expanded_is_never_silent(self):
+        rtl = """module top(input logic src_clk, dst_clk, p_i, t_i, output logic q);
+            logic p, t; logic [1:0] a;
+            always_ff @(posedge src_clk) begin p <= p_i; t <= t_i; end
+            task automatic step(input logic c, x);
+                a[0] = x;
+                if (c) a[1] = x; else a[x] = c;
+                q <= a[0];
+            endtask
+            always_ff @(posedge dst_clk) step(p, t);
+        endmodule"""
+        for args in ((), ("--deep-tasks",)):
+            with self.subTest(args=args):
+                row, = (r for r in analyze(BIN, rtl, args) if r["rule"] == "Setup_task")
+                self.assertEqual((row["task_limit"], row["source"]), ({"kind": "unsupported"}, "top.step"))
+                self.assertEqual((row["source_line"], row["dest_line"]), (9, 6))
+                self.assertIn("may be missing", row["rationale"])
+        # The writes can also be in a task that this one calls.
+        nested = rtl.replace("task automatic step(input logic c, x);", "task automatic inner(input logic c, x);").replace(
+            "endtask", "endtask\n task automatic step(input logic c, x); inner(c, x); endtask")
+        self.assertEqual([r["source"] for r in analyze(BIN, nested, ()) if r["rule"] == "Setup_task"], ["top.step"])
+        # No call-site analysis covers a write through a ref argument.
+        by_ref = rtl.replace("input logic c, x);", "input logic c, x, ref logic [1:0] r);").replace(
+            "a[0] = x;", "logic l; r = {x, x};").replace(
+            "if (c) a[1] = x; else a[x] = c;", "case (c) 1: r = {c, c}; default: l = x; endcase").replace(
+            "q <= a[0];", "").replace("step(p, t);", "step(p, t, a);")
+        self.assertEqual([r["source"] for r in analyze(BIN, by_ref, ()) if r["rule"] == "Setup_task"], ["top.step"])
+
+    def test_an_unsupported_task_with_only_outputs_needs_no_notice(self):
+        rtl = """module top(input logic src_clk, dst_clk, p_i, t_i, output logic q);
+            logic p, t;
+            always_ff @(posedge src_clk) begin p <= p_i; t <= t_i; end
+            task automatic step(input logic c, x, output logic r);
+                logic [1:0] w;
+                w = 2'b00;
+                if (c) w[1] = x; else w[x] = c;
+                r = w[1];
+            endtask
+            always_ff @(posedge dst_clk) step(p, t, q);
+        endmodule"""
+        rows = analyze(BIN, rtl, ())
+        self.assertFalse([r for r in rows if r["rule"] == "Setup_task"])
+        self.assertEqual({(r["source"], r["dest"]) for r in rows}, {("top.p", "top.q"), ("top.t", "top.q")})
 
     def test_task_writes_distinct_words_before_the_two_captures(self):
         self.check_word_sites("shared", "full", "case", "binary", "old_guard", "old_rhs",

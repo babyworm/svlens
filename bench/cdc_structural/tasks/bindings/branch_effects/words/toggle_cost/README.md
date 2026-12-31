@@ -6,9 +6,9 @@ bit repeatedly with blocking assignments. The final branch writes
 lane from `u`. All writes finish on one destination edge. The repeat
 count measures statements within a call, with no extra clock cycles.
 
-The [17 circuits](designs.py) span six forms. The [labels](labels.csv)
+The [23 circuits](designs.py) span eight forms. The [labels](labels.csv)
 cover every pair of three launch FFs and two receiving FFs. They identify
-34 control paths, 37 data paths and 31 absent pairs. Only p, t, u, q and
+46 control paths, 49 data paths and 43 absent pairs. Only p, t, u, q and
 snapshot are scored. A task expansion limit leaves its paths unverified.
 
 ## Expected observations
@@ -28,8 +28,12 @@ u. The forms differ in what reaches q when p is zero.
 * `neighbor` seeds and toggles `a[0]`, leaving `a[1]` zero.
   `shadow` toggles a live `a[1]` and then clears it before the branch.
   In both controls u can reach snapshot alone.
+* `pair` writes `{1'b0, y}` to both lanes of a before the toggles.
+  `local` does the same in a task variable and copies its upper bit to
+  `a[1]`. Reading that bit back selects a two-state literal from a
+  four-state word. Both forms have the same captures as `shared`.
 
-All forms include counts 10 and 15. A zero-count `live` control exposes
+All forms include counts 10 and 15. `pair` and `local` add count 1. A zero-count `live` control exposes
 the four-state difference between a copy and two inversions. Inverting
 Z produces X and another inversion leaves it X. Unknown p takes the
 procedural false branch.
@@ -44,11 +48,11 @@ python3 -B "$b/test_toggle_cost.py"
 python3 -B "$b/check_labels.py" --save build/toggle-cost
 ```
 
-The [shared checker](../../check_labels.py) runs 1,088 RTL vectors over
+The [shared checker](../../check_labels.py) runs 1,472 RTL vectors over
 all four-state launch combinations. For binary vectors it checks that
 changing one input can affect exactly the labeled outputs. Native Yosys
 and Slang independently check FF clocks and data and selector roles,
-prove 272 binary transitions with SAT and replay 544 binary vectors after
+prove 368 binary transitions with SAT and replay 736 binary vectors after
 process lowering and synthesis. The checks call no CDC tool.
 
 Icarus 12 and 14 agreed on the RTL. X/Z netlist results are counted

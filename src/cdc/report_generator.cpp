@@ -2138,7 +2138,7 @@ void ReportGenerator::writeJSON(std::ostream& out, RtlContext* rtl) const {
             out << ", \"task_limit\": {\"kind\": \"" << jsonEscape(stop->kind) << "\"";
             if (!stop->signal.empty())
                 out << ", \"signal\": \"" << jsonEscape(stop->signal) << "\"";
-            else
+            else if (stop->limit)
                 out << ", \"limit\": " << stop->limit;
             out << "}";
             if (const auto& context = stop->context; context && !context->target_kind.empty()) {

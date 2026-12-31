@@ -1,5 +1,5 @@
 """Check crossings through interfaces, paths, gates, shared nets, and ports or modports that are expressions."""
-from itertools import product
+from itertools import permutations, product
 import json
 from pathlib import Path
 import re
@@ -727,6 +727,88 @@ endmodule
                 self.assertEqual(*rows)
                 self.assertIn(("u.a.req", "u.m", "VIOLATION"), rows[0])
 
+    def test_a_signal_read_by_its_path_and_through_its_getter(self):
+        extra = """interface link(input logic clk, d);
+  logic req; struct packed {logic o, en;} st; always_ff @(posedge clk) begin req <= d; st.en <= d; end
+  function automatic logic get(); return req; endfunction
+  function automatic logic field(); return st.en; endfunction
+endinterface
+module part(input logic clk_a, clk_b, d, e, output logic q);
+  logic m, s; link a(clk_a, d); link b(clk_a, e);
+  always_ff @(posedge clk_b) begin s <= ~s; LOAD q <= m; end
+endmodule
+"""
+        for load, direct in (("if (s) m <= a.req; else m <= ~a.get();", "if (s) m <= a.req; else m <= ~a.req;"),
+                             ("m <= a.get() & a.req;", "m <= a.req & a.req;"),
+                             ("m <= a.st.en ^ a.field();", "m <= a.st.en ^ a.st.en;"),
+                             ("if (s) m <= b.get(); else m <= a.get() & a.req;",
+                              "if (s) m <= b.req; else m <= a.req & a.req;")):
+            with self.subTest(load=load):
+                self.assertEqual(*[sorted(row[:3] for row in self.rows("part u(clk_a, clk_b, d, e, q);",
+                                                                       extra=extra.replace("LOAD", text)))
+                                   for text in (load, direct)])
+
+    def test_a_field_named_like_its_struct_is_another_input(self):
+        extra = """interface link(input logic clk, d, e);
+  struct packed {logic en; struct packed {logic en;} st;} st; logic [1:0] req;
+  always_ff @(posedge clk) begin st.en <= d; st.st.en <= e; req[0] <= d; req[1] <= e; end
+  function automatic logic en(); return st.en; endfunction
+  function automatic logic low(); return req[0]; endfunction
+endinterface
+module part(input logic clk_a, clk_b, d, e, output logic q);
+  logic m, s; link a(clk_a, d, e); struct packed {logic en; struct packed {logic en;} st;} st;
+  struct packed {logic valid, data;} data;
+  always_ff @(posedge clk_a) begin st.en <= d; st.st.en <= e; data.valid <= d; data.data <= e; end
+  always_ff @(posedge clk_b) begin s <= ~s; if (s) m <= ONE; else m <= OTHER; q <= m; end
+endmodule
+"""
+        for one, other in (("st.st.en", "st.en"), ("data.data", "data[1]"), ("a.en()", "a.st.st.en"),
+                           ("a.low()", "a.req[1]")):
+            for pair in ((one, other), (other, one)):
+                rows = self.rows("part u(clk_a, clk_b, d, e, q);",
+                                 extra=extra.replace("ONE", pair[0]).replace("OTHER", pair[1]))
+                with self.subTest(pair=pair):
+                    self.assertEqual({row[2] for row in rows if row[1] == "u.m"}, {"VIOLATION"})
+
+    def test_a_path_that_stands_for_two_fields_is_not_the_getter_of_one(self):
+        extra = """interface link(input logic clk, d, e);
+  struct packed {logic o, en;} ar[2]; always_ff @(posedge clk) begin ar[0].en <= d; ar[0].o <= e; ar[1] <= {d, e}; end
+  function automatic logic get(); return ar[0].en; endfunction
+endinterface
+module part(input logic clk_a, clk_b, d, e, output logic q);
+  logic m, s, t; link a(clk_a, d, e);
+  always_ff @(posedge clk_b) begin s <= ~s; t <= t ^ s; LOAD q <= m; end
+endmodule
+"""
+        reads = ("a.ar[0].en", "a.ar[0].o", "a.get()")
+        for x, y, z in permutations(reads):
+            load = f"if (s) m <= {x}; else if (t) m <= {y}; else m <= {z};"
+            rows = self.rows("part u(clk_a, clk_b, d, e, q);", extra=extra.replace("LOAD", load))
+            with self.subTest(load=load):
+                self.assertEqual({row[2] for row in rows if row[1] == "u.m"}, {"VIOLATION"})
+        rows = self.rows("part u(clk_a, clk_b, d, e, q);",
+                         extra=extra.replace("LOAD", "if (t) m <= a.ar[s].en; else m <= a.get();"))
+        self.assertEqual({row[2] for row in rows if row[1] == "u.m"}, {"VIOLATION"})
+
+    def test_a_modport_port_that_stands_for_two_signals_is_not_the_getter_of_one(self):
+        extra = """interface link(input logic clk, d, e);
+  logic req, vld; always_ff @(posedge clk) begin req <= d; vld <= e; end
+  function automatic logic get(); return req; endfunction
+  modport rx(input .req(PORT), import get);
+endinterface
+module stage(input logic clk_b, link.rx p, output logic q);
+  logic m, s; always_ff @(posedge clk_b) begin s <= ~s; if (s) m <= ONE; else m <= OTHER; q <= m; end
+endmodule
+module part(input logic clk_a, clk_b, d, e, output logic q); link i(clk_a, d, e); stage v(clk_b, i, q); endmodule
+"""
+        for port, pair in product(("{req, vld}", "{vld, req}"), permutations(("p.req", "p.get()"))):
+            if port == "{vld, req}":  # the port gives its bit 0
+                pair = [read.replace("p.req", "p.req[1]") for read in pair]
+            text = extra.replace("PORT", port).replace("ONE", pair[0]).replace("OTHER", pair[1])
+            with self.subTest(port=port, pair=pair):
+                rows = self.rows("part u(clk_a, clk_b, d, e, q);", extra=text)
+                self.assertEqual({row[2] for row in rows if row[1] == "u.v.m"}, {"VIOLATION"})
+
     def test_a_getter_of_a_signal_named_like_the_flop(self):
         extra = """interface link(input logic clk, d);
   logic NAME; always_ff @(posedge clk) NAME <= d;
@@ -743,11 +825,12 @@ endmodule
     def test_a_getter_of_a_signal_named_like_a_struct_or_an_escaped_one(self):
         """The struct `st` and its field are one input."""
         for names, load in ((("st", "other"), "m <= x.get() ^ st.en;"),
+                            (("\\st.en ", "\\s.other "), "if (s) m <= x.get(); else m <= st.en;"),
                             (("\\st.en ", "\\s.other "), "if (s) m <= x.get(); else m <= \\st.en ;")):
             rows = []
             for name in names:
-                declaration = "logic \\st.en ;" if "." in name else "struct {logic o, en;} st;"
-                target = "\\st.en " if "." in name else "st.en"
+                declaration = "logic \\st.en ;" if "\\" in load else "struct {logic o, en;} st;"
+                target = "\\st.en " if "\\" in load else "st.en"
                 extra = f"""interface link(input logic clk, d);
   logic {name}; always_ff @(posedge clk) {name} <= d;
   function automatic logic get(); return {name}; endfunction

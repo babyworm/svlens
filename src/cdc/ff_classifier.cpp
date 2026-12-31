@@ -719,36 +719,50 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
     }
 }
 
-// The names of the signals that these writes read. A second signal of one name, as in `if (s) q <= a.get(); else
+// One name for each signal that these writes read. A second signal of one name, as in `if (s) q <= a.get(); else
 // q <= b.get();` with two instances of an interface, has its path instead.
 static std::vector<std::string> inputNames(const std::vector<const FFAssignInfo*>& writes,
                                            const slang::ast::ValueSymbol* written) {
-    std::vector<std::string> names;
-    auto add = [&](std::string name) {
-        if (std::ranges::find(names, name) == names.end())
-            names.push_back(std::move(name));
+    std::vector<NameRead> inputs; // the bits of a name that is read in several ways are not known
+    auto add = [&](NameRead input) {
+        const auto known = std::ranges::find(inputs, input.name, &NameRead::name);
+        if (known == inputs.end())
+            inputs.push_back(std::move(input));
+        else if (known->signal != input.signal || known->bits != input.bits)
+            known->bits.reset();
     };
-    std::unordered_map<std::string_view, const slang::ast::ValueSymbol*> first;
-    if (written)
-        first.emplace(written->name, written);
+    std::unordered_map<std::string, const slang::ast::ValueSymbol*> first;
     for (const auto* write : writes) {
         if (write->rhs_signals.empty())
             continue;
-        const auto reads = write->value ? namesRead(*write->value) : decltype(namesRead(*write->value)){};
+        const auto reads = write->value ? namesRead(*write->value) : std::vector<NameRead>{};
         for (const auto& name : write->rhs_signals) {
             bool known = false;
-            for (const auto& [read, signal] : reads) {
-                if (read != name)
+            for (auto read : reads) {
+                if (read.name != name)
                     continue;
                 known = true;
-                add(first.emplace(signal->name, signal).first->second == signal
-                        ? name
-                        : signal->getHierarchicalPath() + name.substr(signal->name.size()));
+                const auto* signal = read.signal;
+                if (read.own && (first.emplace(name, signal).first->second != signal ||
+                                 (written && signal != written && signal->name == written->name))) {
+                    read.name = signal->getHierarchicalPath() + name.substr(signal->name.size());
+                    read.own = false;
+                }
+                add(std::move(read));
             }
             if (!known)
-                add(name);
+                add({name, nullptr, std::nullopt, false});
         }
     }
+    // `a.req` is also the `req` of `a.get()`. Another field can have such a name, but not the same bits.
+    auto same = [](const NameRead& a, const NameRead& b) {
+        return a.signal && a.signal == b.signal && a.bits && a.bits == b.bits && !(a.own && b.own) &&
+               (a.name.ends_with("." + b.name) || b.name.ends_with("." + a.name));
+    };
+    std::vector<std::string> names;
+    for (auto input = inputs.begin(); input != inputs.end(); ++input)
+        if (std::none_of(inputs.begin(), input, [&](const auto& earlier) { return same(earlier, *input); }))
+            names.push_back(input->name);
     return names;
 }
 

@@ -41,8 +41,14 @@ std::vector<std::pair<int64_t, int64_t>> writtenParts(const slang::ast::Expressi
 // What `expr` reads, in the functions that it calls as well.
 std::vector<BitsRead> bitsRead(const slang::ast::Expression& expr);
 
-// The names that it reads there and their signals, but not those of a modport expression.
-std::vector<std::pair<std::string, const slang::ast::ValueSymbol*>> namesRead(const slang::ast::Expression& expr);
+// The names that it reads there.
+struct NameRead {
+    std::string name;
+    const slang::ast::ValueSymbol* signal;
+    std::optional<std::pair<int64_t, int64_t>> bits; // none for a dynamic index and for several rows
+    bool own;                                        // the name of the signal or of a member of it, without a path
+};
+std::vector<NameRead> namesRead(const slang::ast::Expression& expr);
 
 bool levelSensitive(const slang::ast::TimingControl& timing);
 

@@ -5804,13 +5804,16 @@ std::vector<BitsRead> bitsRead(const slang::ast::Expression& expr) {
     return result;
 }
 
-std::vector<std::pair<std::string, const slang::ast::ValueSymbol*>> namesRead(const slang::ast::Expression& expr) {
+std::vector<NameRead> namesRead(const slang::ast::Expression& expr) {
     std::vector<SignalBits> reads;
     collectReads(expr, reads);
-    std::vector<std::pair<std::string, const slang::ast::ValueSymbol*>> result;
+    std::vector<NameRead> result;
     for (const auto& read : reads)
-        if (hasOwnName(read))
-            result.emplace_back(read.name, &canonicalSignal(*read.signal()));
+        if (const auto* signal = read.signal()) {
+            auto& name = result.emplace_back(read.name, &canonicalSignal(*signal), std::nullopt, hasOwnName(read));
+            if (!read.uncertainSelection())
+                name.bits.emplace(read.bits.lo, read.bits.hi);
+        }
     return result;
 }
 

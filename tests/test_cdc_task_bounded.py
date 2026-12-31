@@ -316,9 +316,9 @@ class BoundedTasks(unittest.TestCase):
         rows = analyze(BIN, """interface ifc(input logic clk, d); logic s; always_ff @(posedge clk) s <= d;
                 function automatic logic get(); return s; endfunction endinterface
             module cap #(parameter H = 0) (input logic clk, ifc b, output logic q);
-                if (H) begin : g task automatic take(output logic o); while (b.s) o = b.get(); q <= 0; endtask end
-                else begin : g task automatic take(output logic o); o = b.get(); endtask end
-                logic v; always @(posedge clk) g.take(v);
+                if (H) begin : g task automatic take(output logic o); while (b.s) o = w.get(); q <= 0; endtask end
+                else begin : g task automatic take(output logic o); o = w.get(); endtask end
+                virtual ifc w; initial w = b; logic v; always @(posedge clk) g.take(v);
             endmodule
             module top(input logic src_clk, dst_clk, d, output logic q, r);
                 ifc i(src_clk, d); cap #(1) u0(dst_clk, i, q); cap #(0) u1(dst_clk, i, r);

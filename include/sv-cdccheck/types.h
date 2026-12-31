@@ -339,7 +339,8 @@ struct FFNode {
     // signal without a known driver, such as the output of a module without a body.
     std::vector<std::pair<int, int>> outside_data;
     size_t own_inputs = 0; // how many of fanin_signals name the flop itself
-    // The signals behind the variables of fanin_signals that the block writes first.
+    // The signals behind the variables of fanin_signals that the block writes first, and the paths of those that a
+    // routine of another scope reads.
     std::vector<std::string> stored_inputs;
     std::shared_ptr<const BlockingRead> blocking_read;
     bool overlaps = false; // another flop of its block is a part of it, or it is a part of that one

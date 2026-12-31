@@ -60,11 +60,14 @@ ClockAliases clockAliases(slang::ast::Compilation& compilation, ClockDatabase& d
 std::string clockPath(const slang::ast::Expression& expr, const std::string& scope = {});
 std::string oneBitInversionSource(const slang::ast::Expression& expr, const std::string& scope = {});
 std::vector<std::string> expressionDependencies(const slang::ast::Expression& expr, const std::string& scope = {});
-// The event of the clocking block that `event` names, as in `@(cb)`, or else `event` itself.
-const slang::ast::SignalEventControl& clockEvent(const slang::ast::SignalEventControl& event);
+// The event of the clocking block that `event` names, as in `@(cb)`, or else `event` itself. `scope` gets the one
+// with that clocking block.
+const slang::ast::SignalEventControl& clockEvent(const slang::ast::SignalEventControl& event,
+                                                 const slang::ast::Scope** scope = nullptr);
 // What a clock event samples, without casts, inversions and logic with constants: `posedge (clk ^ 1'b1)` is
 // `negedge clk`. The signal can be `outside` the instance of `scope`, behind a modport or a clocking block.
-const slang::ast::Expression& eventSignal(const slang::ast::Expression& expr, bool& inverted);
+const slang::ast::Expression& eventSignal(const slang::ast::Expression& expr, bool& inverted,
+                                          const slang::ast::Scope** scope = nullptr);
 bool isOutside(const slang::ast::Expression& signal, const slang::ast::Scope& scope);
 // The name of a clock that its event computes, as in `posedge (clk & en)`. Empty if `clock` is one signal.
 std::string eventLogic(const slang::ast::Expression& clock, const slang::ast::Scope& scope);

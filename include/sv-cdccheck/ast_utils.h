@@ -38,8 +38,14 @@ const slang::ast::ValueSymbol& canonicalSignal(const slang::ast::ValueSymbol& sy
 /// `.valid(pair[1])`, and null otherwise.
 const slang::ast::Expression* modportValue(const slang::ast::Expression& expr);
 
-/// The signal that `expr` is a name or a path of (canonicalSignal), null for any other expression.
+/// The signal that `expr` is a name or a path of (canonicalSignal), also through throughGetters(), null for any
+/// other expression.
 const slang::ast::ValueSymbol* namedSignal(const slang::ast::Expression& expr);
+
+/// What a call of a function without arguments that only returns a value stands for, or `expr` itself.
+/// `scope` gets the scope of the function whose text has that value.
+const slang::ast::Expression& throughGetters(const slang::ast::Expression& expr,
+                                             const slang::ast::Scope** scope = nullptr);
 
 /// What a port of `child` is connected to: PortConnection::getExpression(), but an element of an instance array has
 /// the bits that IEEE 1800-2017 23.3.3.5 gives it. slang gives it others if the array has dimensions of different
@@ -88,7 +94,7 @@ struct BodyRead {
 /// are not module signals. A read behind a dynamic index reads the whole
 /// signal, unless the index is fixed by constant arguments (`rd(3)` with
 /// `return q[k];` reads q[3]: see FixedIndices). Only a subroutine declared
-/// in a module is read; one of a package, class or interface gives none.
+/// in a module or interface is read; one of a package or class gives none.
 std::vector<BodyRead> subroutineReads(const slang::ast::CallExpression& call);
 
 /// The arms of `stmt` that can run: one or none if its condition is constant.

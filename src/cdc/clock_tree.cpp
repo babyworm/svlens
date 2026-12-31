@@ -61,7 +61,8 @@ namespace {
 // Strip implicit conversions and conditionals whose condition is an
 // elaboration-time constant (`USE_B ? clk_b : clk_a` with a parameter): those
 // select one clock statically, so there is no runtime mux and no glitch.
-const slang::ast::Expression& runtimeDriver(const slang::ast::Expression& expr) {
+const slang::ast::Expression& runtimeDriver(const slang::ast::Expression& expr,
+                                            const slang::ast::Scope** scope = nullptr) {
     using EK = slang::ast::ExpressionKind;
     const auto* current = &expr;
     for (int depth = 0; depth < 64; ++depth) {
@@ -69,6 +70,10 @@ const slang::ast::Expression& runtimeDriver(const slang::ast::Expression& expr) 
             current = &current->as<slang::ast::ConversionExpression>().operand();
         } else if (const auto* call = current->as_if<slang::ast::CallExpression>()) {
             const auto name = call->getSubroutineName();
+            if (const auto& returned = throughGetters(*current, scope); &returned != current) {
+                current = &returned;
+                continue;
+            }
             if (!call->isSystemCall() || (name != "$signed" && name != "$unsigned") || call->arguments().size() != 1)
                 break;
             current = call->arguments()[0];
@@ -774,8 +779,9 @@ static SignalRef signalNamedBy(const slang::ast::Expression& expr, const std::st
     return {path.substr(path.rfind('.') + 1), path, true};
 }
 
-static std::string directAliasPathFromExpr(const slang::ast::Expression& expr, const std::string& scope_path) {
+static std::string directAliasPathFromExpr(const slang::ast::Expression& value, const std::string& scope_path) {
     using EK = slang::ast::ExpressionKind;
+    const auto& expr = throughGetters(value);
     if (const auto* inside = modportValue(expr))
         return directAliasPathFromExpr(*inside, scope_path);
     if (expr.kind == EK::Conversion) {
@@ -811,6 +817,8 @@ struct SelectedElementPath {
 static std::optional<SelectedElementPath> selectedIntegralElementPath(const slang::ast::Expression& expr,
                                                                       const std::string& scope_path) {
     using EK = slang::ast::ExpressionKind;
+    if (const auto& value = throughGetters(expr); &value != &expr)
+        return selectedIntegralElementPath(value, scope_path);
     if (const auto* inside = modportValue(expr))
         return selectedIntegralElementPath(*inside, scope_path);
     const slang::ast::Expression* selected = &expr;
@@ -853,6 +861,8 @@ std::string clockPath(const slang::ast::Expression& expr, const std::string& pat
 }
 std::string oneBitInversionSource(const slang::ast::Expression& expr, const std::string& scope_path) {
     using EK = slang::ast::ExpressionKind;
+    if (const auto& value = throughGetters(expr); &value != &expr)
+        return oneBitInversionSource(value, scope_path);
     if (const auto* inside = modportValue(expr))
         return oneBitInversionSource(*inside, scope_path);
     const slang::ast::Expression* inverted = &expr;
@@ -885,11 +895,14 @@ std::string oneBitInversionSource(const slang::ast::Expression& expr, const std:
     return {};
 }
 
-const slang::ast::SignalEventControl& clockEvent(const slang::ast::SignalEventControl& event) {
+const slang::ast::SignalEventControl& clockEvent(const slang::ast::SignalEventControl& event,
+                                                 const slang::ast::Scope** scope) {
     using namespace slang::ast;
     const auto* name = event.iffCondition ? nullptr : event.expr.as_if<ArbitrarySymbolExpression>();
     const auto* block = name ? name->symbol->as_if<ClockingBlockSymbol>() : nullptr;
     const auto* own = block ? block->getEvent().as_if<SignalEventControl>() : nullptr;
+    if (own && scope)
+        *scope = block->getParentScope();
     return own ? *own : event;
 }
 
@@ -925,11 +938,14 @@ static const slang::ast::Expression* onlyBit(const slang::ast::Expression& expr,
     return bit;
 }
 
-const slang::ast::Expression& eventSignal(const slang::ast::Expression& expr, bool& inverted) {
+const slang::ast::Expression& eventSignal(const slang::ast::Expression& expr, bool& inverted,
+                                          const slang::ast::Scope** scope) {
     using slang::ast::UnaryOperator;
-    const auto* clock = &runtimeDriver(expr);
+    const auto* clock = &runtimeDriver(expr, scope);
     while (true) {
         const auto* inside = modportValue(*clock);
+        if (inside && scope) // the interface with the modport
+            *scope = namedSignal(*clock)->getParentScope()->asSymbol().getParentScope();
         if (const auto* op = clock->as_if<slang::ast::UnaryExpression>();
             op && (op->op == UnaryOperator::BitwiseNot || op->op == UnaryOperator::LogicalNot) &&
             op->operand().type->getBitWidth() == 1) {
@@ -940,7 +956,7 @@ const slang::ast::Expression& eventSignal(const slang::ast::Expression& expr, bo
             inside = onlyBit(*clock, inverted);
         if (!inside)
             return *clock;
-        clock = &runtimeDriver(*inside);
+        clock = &runtimeDriver(*inside, scope);
     }
 }
 
@@ -1667,8 +1683,9 @@ void ClockTreeAnalyzer::propagateTransparentAliases() {
                         if (!signal || clockEvent(*signal).edge == EdgeKind::None)
                             return;
                         bool inverted = false;
-                        const auto& clock = eventSignal(clockEvent(*signal).expr, inverted);
-                        auto name = eventLogic(clock, scope);
+                        const Scope* home = &scope;
+                        const auto& clock = eventSignal(clockEvent(*signal, &home).expr, inverted, &home);
+                        auto name = eventLogic(clock, *home);
                         if (name.empty())
                             name = clockPath(clock, path);
                         else if (computedClocks.insert(name).second)

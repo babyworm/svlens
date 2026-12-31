@@ -38,6 +38,8 @@ using namespace slang::ast;
 using Paths = std::vector<std::string>;
 
 std::string reference(const Expression& expr) {
+    if (const auto& value = throughGetters(expr); &value != &expr)
+        return reference(value);
     if (const auto* inside = modportValue(expr))
         return reference(*inside);
     if (const auto* symbol = namedSignal(expr)) {
@@ -87,6 +89,8 @@ std::optional<bool> constantBit(const Expression& expr) {
 // Translate a level through only transparent scalar operations. In particular,
 // a runtime mux cannot be collapsed to either of the resets feeding it.
 Level level(const Expression& expr, bool high) {
+    if (const auto& value = throughGetters(expr); &value != &expr)
+        return level(value, high);
     if (const auto* inside = modportValue(expr))
         return level(*inside, high);
     if (const auto* conv = expr.as_if<ConversionExpression>()) {
@@ -130,6 +134,12 @@ void reads(const Expression& expr, Paths& paths) {
         },
         [&](auto& self, const MemberAccessExpression& e) { add(self, e); },
         [&](auto& self, const ElementSelectExpression& e) { add(self, e); },
+        [&](auto& self, const CallExpression& e) {
+            if (const auto& value = throughGetters(e); &value != &e)
+                value.visit(self);
+            else
+                self.visitDefault(e);
+        },
         [&](auto& self, const ConditionalExpression& e) {
             if (const auto* side = e.knownSide())
                 side->visit(self);

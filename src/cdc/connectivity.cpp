@@ -818,8 +818,11 @@ void collectReads(const slang::ast::Expression& expr, std::vector<SignalBits>& r
     }
 }
 
-// A signedness cast changes the interpretation of a vector, not its lanes.
-const slang::ast::Expression* signednessOperand(const slang::ast::CallExpression& call) {
+// The value behind a call that moves no lane: a signedness cast changes only the interpretation of a vector,
+// and a getter only names its value.
+const slang::ast::Expression* sameLanes(const slang::ast::CallExpression& call) {
+    if (const auto& value = throughGetters(call); &value != &call && widthOf(value) == widthOf(call))
+        return &value;
     if (call.isSystemCall() && call.arguments().size() == 1 &&
         (call.getSubroutineName() == "$signed" || call.getSubroutineName() == "$unsigned") &&
         widthOf(call) == widthOf(*call.arguments()[0]))
@@ -946,7 +949,7 @@ void feedingBits(const slang::ast::Expression& expr, BitRange want, std::vector<
         return;
     }
     case EK::Call:
-        if (const auto* arg = signednessOperand(expr.as<slang::ast::CallExpression>())) {
+        if (const auto* arg = sameLanes(expr.as<slang::ast::CallExpression>())) {
             feedingBits(*arg, want, reads, logic);
             return;
         }
@@ -1073,7 +1076,7 @@ const slang::ast::Expression& passedOn(const slang::ast::Expression& expr) {
         if (const auto* cast = value->as_if<ConversionExpression>())
             next = &cast->operand();
         else if (const auto* call = value->as_if<CallExpression>())
-            next = signednessOperand(*call);
+            next = sameLanes(*call);
         else if (const auto* mux = value->as_if<ConditionalExpression>())
             next = mux->knownSide();
         else if (const auto* copies = value->as_if<ReplicationExpression>();
@@ -2103,7 +2106,7 @@ void routeReads(const slang::ast::Expression& expr, BitRange want, Projection vi
             return;
         }
     case EK::Call:
-        if (const auto* arg = signednessOperand(expr.as<CallExpression>())) {
+        if (const auto* arg = sameLanes(expr.as<CallExpression>())) {
             routeReads(*arg, want, via, push);
             return;
         }
@@ -2575,8 +2578,45 @@ std::vector<SignalBits> readsOf(const AssignInfo& assign, size_t guards) {
     return reads;
 }
 
+// Whether a read has the name of its signal or of a member of it. That of a modport expression has the name of the port.
+static bool hasOwnName(const SignalBits& read) {
+    const auto* signal = read.signal();
+    return signal && read.name.starts_with(signal->name) &&
+           (read.name.size() == signal->name.size() || read.name[signal->name.size()] == '.');
+}
+
+// Names two signals of one name by their paths, as those of a module and of an interface whose function it calls.
+// `data` has the signals that reach the value, and whether through logic.
+static void separateNames(BlockValue& value, const std::vector<std::pair<const slang::ast::ValueSymbol*, bool>>& data) {
+    std::unordered_map<std::string, const slang::ast::ValueSymbol*> first;
+    std::set<std::string> shared;
+    for (const auto& read : value.reads)
+        if (hasOwnName(read) && first.emplace(read.name, read.signal()).first->second != read.signal())
+            shared.insert(read.name);
+    for (const auto& read : value.reads)
+        if (!hasOwnName(read))
+            shared.erase(read.name);
+    for (const auto& name : shared) {
+        const bool passes = std::erase(value.data, name), computed = std::erase(value.logic, name);
+        for (auto& read : value.reads) {
+            if (read.name != name || !hasOwnName(read))
+                continue;
+            const auto* signal = read.signal();
+            read.name = signal->getHierarchicalPath() + name.substr(signal->name.size());
+            for (const auto& [source, logic] : data)
+                if (source == signal && passes) {
+                    if (std::ranges::find(value.data, read.name) == value.data.end())
+                        value.data.push_back(read.name);
+                    if (logic && computed)
+                        value.logic.push_back(read.name);
+                }
+        }
+    }
+}
+
 BlockValue connectionReads(const AssignInfo& assign, const LocalValues& locals) {
     BlockValue value;
+    std::vector<std::pair<const slang::ast::ValueSymbol*, bool>> data;
     value.reads = readsOf(assign, assign.guards.size());
     {
         const CallOutputScope output(assign.assignment && assign.assignment->isLValueArg() ? assign.assignment
@@ -2586,6 +2626,17 @@ BlockValue connectionReads(const AssignInfo& assign, const LocalValues& locals) 
             logicParts(*assign.value, parts);
         for (const auto* part : parts)
             collectReferencedSignals(*part, value.logic);
+        auto note = [&](const slang::ast::Expression& expr, bool logic) {
+            std::vector<SignalBits> reads;
+            collectReads(expr, reads);
+            for (const auto& read : reads)
+                data.emplace_back(read.signal(), logic);
+        };
+        if (assign.value && value.reads.size() > 1)
+            note(*assign.value, false);
+        for (const auto* part : parts)
+            if (value.reads.size() > 1)
+                note(*part, true);
     }
     value.data = assign.rhs_signals;
     if (!locals.empty()) {
@@ -2597,21 +2648,25 @@ BlockValue connectionReads(const AssignInfo& assign, const LocalValues& locals) 
                 continue;
             }
             const auto& input = it->second;
-            const bool data =
+            const bool isData =
                 std::find(assign.rhs_signals.begin(), assign.rhs_signals.end(), read.name) != assign.rhs_signals.end();
             const bool logic = std::ranges::find(value.logic, read.name) != value.logic.end();
-            if (data)
+            if (isData)
                 std::erase(value.data, read.name);
             expandLocal(input, read.bits, {read.bits, true}, [&](SignalBits source, Projection via) {
-                if (data && !via.guard && !source.name.empty())
-                    for (auto* names : {&value.data, logic || via.logic || via.mux ? &value.logic : nullptr})
+                if (isData && !via.guard && !source.name.empty()) {
+                    const bool computed = logic || via.logic || via.mux;
+                    for (auto* names : {&value.data, computed ? &value.logic : nullptr})
                         if (names && std::ranges::find(*names, source.name) == names->end())
                             names->push_back(source.name);
+                    data.emplace_back(source.signal(), computed);
+                }
                 expanded.push_back(std::move(source));
             });
         }
         value.reads = std::move(expanded);
     }
+    separateNames(value, data);
     return value;
 }
 
@@ -5749,6 +5804,16 @@ std::vector<BitsRead> bitsRead(const slang::ast::Expression& expr) {
     return result;
 }
 
+std::vector<std::pair<std::string, const slang::ast::ValueSymbol*>> namesRead(const slang::ast::Expression& expr) {
+    std::vector<SignalBits> reads;
+    collectReads(expr, reads);
+    std::vector<std::pair<std::string, const slang::ast::ValueSymbol*>> result;
+    for (const auto& read : reads)
+        if (hasOwnName(read))
+            result.emplace_back(read.name, &canonicalSignal(*read.signal()));
+    return result;
+}
+
 // The flops that feed what the reads by `name` read. Two signals can have one name: that of a module and that of
 // a block in it, or `s.a` and an escaped `\s.a `. Sets has_comb when a path goes through logic.
 static std::vector<FFNode*> sourcesOf(const std::string& name, const std::vector<SignalBits>& reads,
@@ -5890,6 +5955,18 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         }
         auto value = connectionReads(assign, localValues);
         const auto dataCount = value.data.size();
+        // The body of `bus.get()` names the signals of its own scope without their path.
+        for (const auto& read : value.reads) {
+            const auto* signal = read.signal();
+            if (!signal || !dest->variable || signal->getParentScope() == dest->variable->getParentScope() ||
+                std::ranges::find(value.data, read.name) == value.data.end())
+                continue;
+            const auto full = signal->getHierarchicalPath();
+            if (hasOwnName(read))
+                dest->stored_inputs.push_back(full + read.name.substr(signal->name.size()));
+            else if (read.name.starts_with(full)) // separateNames() gave it the path
+                dest->stored_inputs.push_back(read.name);
+        }
         if (!localValues.empty()) {
             dest->stored_inputs.insert(dest->stored_inputs.end(), value.data.begin(), value.data.end());
             if (dest->targets.size() == 1 && !dest->overlaps && assign.value && !assign.in_loop && assign.assignment &&
@@ -5921,9 +5998,19 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
             const auto& name = value.data[i];
             const bool control = i >= dataCount;
             // Asynchronous reset pins have their own provenance checks.
-            if (control && dest->reset && dest->reset->is_async &&
-                (dest->reset->hier_path == path + "." + name || dest->reset->hier_path == name))
-                continue;
+            if (control && dest->reset && dest->reset->is_async) {
+                bool resets = dest->reset->hier_path == path + "." + name || dest->reset->hier_path == name ||
+                              dest->reset->declared_path == name;
+                // In the body of `bus.get()`, the name of the reset can be that of another signal.
+                const auto read = std::ranges::find(value.reads, name, &SignalBits::name);
+                const auto* signal = read == value.reads.end() ? nullptr : read->signal();
+                if (resets && signal && signal->name == name) {
+                    const auto full = signal->getHierarchicalPath();
+                    resets = full == dest->reset->hier_path || full == dest->reset->declared_path;
+                }
+                if (resets)
+                    continue;
+            }
             // Also in a stream, whose data is not among the first names.
             bool logic = std::ranges::find(value.logic, name) != value.logic.end();
             for (auto* source : sourcesOf(name, value.reads, output_map, logic)) {

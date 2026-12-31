@@ -396,16 +396,12 @@ endmodule
 LOST_OUTSIDE = {
     "package_nested": ("", "r <= pk::outer(t); q <= pk::v;", "unsupported"),
     "interface_nested": ("ifc i(src_clk, t_i);", "r <= i.outer(t); q <= i.d;", "unsupported"),
-    "interface_value": ("ifc i(src_clk, t_i);", "q <= i.get();", "unsupported"),
+    "virtual_interface": ("ifc i(src_clk, t_i); virtual ifc v; initial v = i;", "q <= v.get();", "unsupported"),
     "static_local": ("function automatic logic get(); return step.v; endfunction", "step(t); q <= get();",
                      "local_value"),
     "static_local_blocking": ("function automatic logic get(); return step.v; endfunction", "step(t); q = get();",
                               "local_value"),
     "static_formal": ("", "step(t); q <= step.x;", "local_value"),
-    "interface_argument": ("ifc i(src_clk, t_i); task automatic cap(input logic x); q <= x; endtask", "cap(i.get());",
-                           "unsupported"),
-    "interface_output": ("ifc i(src_clk, t_i); task automatic fetch(output logic o); o = i.get(); endtask",
-                         "fetch(q);", "unsupported"),
     "static_output": ("task automatic fetch(output logic o); o = step.v; endtask", "step(t); fetch(q);",
                       "local_value"),
     # Only the inner call has a row: its caller writes nothing but its own arguments.
@@ -437,6 +433,7 @@ LOST_OUTSIDE = {
 # Nothing is lost here: the statement on dst_clk.
 NOTHING_LOST = {
     "size": "r <= $bits(f(t));",
+    "interface_value": "r <= j.get();",
     "parameter": "r <= j.parity(t);",
     "interface_output": "j.take(q);",
     "dead_case": "case (1) 0: r <= f(t); default: r <= t; endcase",

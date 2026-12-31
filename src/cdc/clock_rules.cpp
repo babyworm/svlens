@@ -425,8 +425,9 @@ struct ClockRules {
                         return;
                     auto events = makeVisitor([&](auto&, const SignalEventControl& event) {
                         bool inverted = false;
-                        const auto& clock = eventSignal(clockEvent(event).expr, inverted);
-                        const auto name = eventLogic(clock, *block.getParentScope());
+                        const Scope* home = block.getParentScope();
+                        const auto& clock = eventSignal(clockEvent(event, &home).expr, inverted, &home);
+                        const auto name = eventLogic(clock, *home);
                         if (!drivers.contains(name))
                             write(name, clock);
                     });

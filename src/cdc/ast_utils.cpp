@@ -50,9 +50,23 @@ const slang::ast::ValueSymbol& canonicalSignal(const slang::ast::ValueSymbol& sy
     return *signal;
 }
 
+namespace {
+const slang::ast::Expression* returnedValue(const slang::ast::Expression& expr);
+}
+
 const slang::ast::ValueSymbol* namedSignal(const slang::ast::Expression& expr) {
-    const auto* named = expr.as_if<slang::ast::ValueExpressionBase>();
+    const auto* named = throughGetters(expr).as_if<slang::ast::ValueExpressionBase>();
     return named ? &canonicalSignal(named->symbol) : nullptr;
+}
+
+const slang::ast::Expression& throughGetters(const slang::ast::Expression& expr, const slang::ast::Scope** scope) {
+    const auto* value = &expr;
+    while (const auto* returned = returnedValue(*value)) {
+        if (scope)
+            *scope = std::get<0>(value->as<slang::ast::CallExpression>().subroutine)->getParentScope();
+        value = returned;
+    }
+    return *value;
 }
 
 const slang::ast::Expression* modportValue(const slang::ast::Expression& expr) {
@@ -282,16 +296,36 @@ bool instanceSignal(const slang::ast::Symbol& symbol) {
     return false;
 }
 
-// Declared in a module, where its body names the signals the module's
-// always blocks name. A package, class or interface subroutine sees none
-// of the caller's signals by those names, so its body is not read.
-bool moduleSubroutine(const slang::ast::SubroutineSymbol& sub) {
+// The interface of a virtual interface type is no instance of the design.
+bool virtualInstance(const slang::ast::InstanceBodySymbol& body) {
+    using namespace slang::ast;
+    const auto* instance = body.parentInstance;
+    const auto* scope = instance ? instance->getParentScope() : nullptr;
+    if (!scope || body.getDefinition().definitionKind != DefinitionKind::Interface)
+        return false;
+    const auto* array = scope->asSymbol().as_if<InstanceArraySymbol>();
+    const auto& path = instance->arrayPath;
+    // The place that its name or index gives is a short cut in a scope with many instances.
+    const bool found =
+        array ? !path.empty() && path.back() < array->elements.size() && array->elements[path.back()] == instance
+              : scope->find(instance->name) == instance;
+    if (!found &&
+        (array ? std::ranges::find(array->elements, instance) == array->elements.end()
+               : std::ranges::none_of(scope->members(), [&](const Symbol& member) { return &member == instance; })))
+        return true;
+    while (scope && scope->asSymbol().kind != SymbolKind::InstanceBody)
+        scope = scope->asSymbol().getParentScope();
+    return scope && virtualInstance(scope->asSymbol().as<InstanceBodySymbol>());
+}
+
+// Declared in a module or interface, where its body names the signals of that instance.
+// A package or class subroutine sees no signals by those names, so its body is not read.
+bool instanceSubroutine(const slang::ast::SubroutineSymbol& sub) {
     using SK = slang::ast::SymbolKind;
     for (const auto* scope = sub.getParentScope(); scope; scope = scope->asSymbol().getParentScope()) {
         const auto& symbol = scope->asSymbol();
         if (symbol.kind == SK::InstanceBody)
-            return symbol.as<slang::ast::InstanceBodySymbol>().getDefinition().definitionKind ==
-                   slang::ast::DefinitionKind::Module;
+            return !virtualInstance(symbol.as<slang::ast::InstanceBodySymbol>());
         if (symbol.kind != SK::GenerateBlock && symbol.kind != SK::GenerateBlockArray)
             return false;
     }
@@ -302,7 +336,7 @@ const slang::ast::SubroutineSymbol* moduleCallee(const slang::ast::CallExpressio
     if (call.isSystemCall())
         return nullptr;
     const auto* sub = std::get<0>(call.subroutine);
-    return sub && moduleSubroutine(*sub) ? sub : nullptr;
+    return sub && instanceSubroutine(*sub) ? sub : nullptr;
 }
 
 // A `const ref` argument is only read.
@@ -522,6 +556,7 @@ struct SubroutineReadsCacheData {
     std::unordered_map<const slang::ast::SubroutineSymbol*, std::optional<BodyState>> results;
     std::unordered_map<std::string, std::optional<BodyState>> replays;          // by subroutine and fixed arguments
     std::unordered_map<const void*, std::optional<TaskOutputReads>> task_reads; // by call, or by one output
+    std::unordered_map<const slang::ast::SubroutineSymbol*, const slang::ast::Expression*> returned;
 };
 
 namespace {
@@ -559,6 +594,42 @@ bool anySummary(const slang::ast::SubroutineSymbol& sub, std::set<const slang::a
     const auto& summary = summaryOf(sub, uncached);
     return test(sub, summary) ||
            std::ranges::any_of(summary.callees, [&](const auto* callee) { return anySummary(*callee, seen, test); });
+}
+
+// The value that a function always returns, as in `return a;`.
+static const slang::ast::Expression* onlyResult(const slang::ast::SubroutineSymbol& sub) {
+    using namespace slang::ast;
+    if (!instanceSubroutine(sub))
+        return nullptr;
+    const auto* body = &sub.getBody();
+    while (const auto* block = body->as_if<BlockStatement>())
+        body = &block->body;
+    if (const auto* list = body->as_if<StatementList>(); list && list->list.size() == 1)
+        body = list->list.front();
+    const auto* result = body->as_if<ReturnStatement>();
+    const auto* run = body->as_if<ExpressionStatement>();
+    const auto* assign = run ? run->expr.as_if<AssignmentExpression>() : nullptr;
+    const auto* target = assign && !assign->isCompound() ? assign->left().as_if<ValueExpressionBase>() : nullptr;
+    const auto* value = result                                          ? result->expr
+                        : target && &target->symbol == sub.returnValVar ? &assign->right()
+                                                                        : nullptr;
+    std::set<const SubroutineSymbol*> seen;
+    const bool recursive = value && anySummary(sub, seen, [&](const auto&, const BodySummary& summary) {
+                               return std::ranges::find(summary.callees, &sub) != summary.callees.end();
+                           });
+    return recursive ? nullptr : value;
+}
+
+const slang::ast::Expression* returnedValue(const slang::ast::Expression& expr) {
+    const auto* call = expr.as_if<slang::ast::CallExpression>();
+    if (!call || call->isSystemCall() || !call->arguments().empty() || call->thisClass())
+        return nullptr;
+    const auto& sub = *std::get<0>(call->subroutine);
+    if (!g_subroutine_cache)
+        return onlyResult(sub);
+    if (const auto known = g_subroutine_cache->returned.find(&sub); known != g_subroutine_cache->returned.end())
+        return known->second;
+    return g_subroutine_cache->returned[&sub] = onlyResult(sub);
 }
 
 // Output arguments have their own analysis at the call. Only these writes
@@ -4046,9 +4117,9 @@ private:
         }
         return any;
     }
-    // subroutineReads() does not follow the signals that a routine of an interface reads.
+    // subroutineReads() does not follow the signals that a routine of a package, class or virtual interface reads.
     static bool hiddenRead(const slang::ast::SubroutineSymbol& sub, const BodySummary& summary) {
-        return !moduleSubroutine(sub) && std::ranges::any_of(summary.reads, [](const auto& read) {
+        return !instanceSubroutine(sub) && std::ranges::any_of(summary.reads, [](const auto& read) {
             const auto* value = read.base->template as_if<slang::ast::ValueExpressionBase>();
             using SK = slang::ast::SymbolKind;
             const auto kind = value ? value->symbol.kind : SK::Parameter;

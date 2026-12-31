@@ -141,15 +141,16 @@ static EventInfo parseSignalEvent(const slang::ast::SignalEventControl& event, c
     using slang::ast::EdgeKind;
     EventInfo info;
     bool inverted = false;
-    const auto& sec = clock_detail::clockEvent(event);
-    const auto& signal = clock_detail::eventSignal(sec.expr, inverted);
+    const auto* home = &scope;
+    const auto& sec = clock_detail::clockEvent(event, &home);
+    const auto& signal = clock_detail::eventSignal(sec.expr, inverted, &home);
     info.signal = &signal;
     info.signal_path = eventSignalPath(signal);
     info.by_path = namedByPath(signal) || clock_detail::isOutside(signal, scope);
     info.signal_name =
         info.by_path ? info.signal_path.substr(info.signal_path.rfind('.') + 1) : extractSignalName(signal);
     if (info.signal_path.empty())
-        info.signal_path = clock_detail::eventLogic(signal, scope);
+        info.signal_path = clock_detail::eventLogic(signal, *home);
     info.enable = sec.iffCondition;
     info.is_posedge = sec.edge == (inverted ? EdgeKind::NegEdge : EdgeKind::PosEdge);
     info.is_negedge = sec.edge == (inverted ? EdgeKind::PosEdge : EdgeKind::NegEdge);
@@ -321,6 +322,7 @@ struct FFAssignInfo {
     const slang::ast::Expression* target = nullptr;
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
+    const slang::ast::Expression* value = nullptr;
     std::vector<std::string> guard_signals;
     std::vector<const slang::ast::Expression*> conditions; // WriteControls::conditions, plus a hold select
     std::vector<LoadGate> gates;                           // WriteControls::gates, plus a hold select's terms
@@ -475,6 +477,8 @@ private:
 static void collectLoadGates(const slang::ast::Expression& cond, std::vector<LoadGate>& gates) {
     using EK = slang::ast::ExpressionKind;
     const auto& e = withoutConversions(cond);
+    if (const auto& returned = throughGetters(e); &returned != &e)
+        return collectLoadGates(returned, gates);
     // An automatic variable is no flop, but can have the path of one (BlockVariables).
     auto signalPath = [](const slang::ast::Expression& expr) {
         const auto* symbol = writtenVariable(expr);
@@ -575,6 +579,7 @@ static void collectAssignedVars(const slang::ast::Expression& expr, std::vector<
             info.target = &leaf;
             info.lhs_name = std::move(lhs_name);
             info.rhs_signals = std::move(rhs_signals);
+            info.value = rhs ? rhs : &assignment.right();
             info.guard_signals = controls.guards;
             info.conditions = conditions;
             if (rhs && controls.guards.empty() && !assignment.isCompound() && leaf.type->isIntegral() &&
@@ -610,12 +615,13 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                 splitCallOutputs(expr.as<slang::ast::CallExpression>(),
                                  [&](const slang::ast::AssignmentExpression&, std::string lhs_name,
                                      std::vector<std::string> rhs_signals, const slang::ast::Expression& target,
-                                     const slang::ast::Expression&,
+                                     const slang::ast::Expression& value,
                                      std::span<const slang::ast::Expression* const> guards) {
                                      FFAssignInfo info;
                                      info.target = &target;
                                      info.lhs_name = std::move(lhs_name);
                                      info.rhs_signals = std::move(rhs_signals);
+                                     info.value = &value;
                                      info.guard_signals = controls.guards;
                                      info.conditions = controls.conditions;
                                      info.gates = controls.gates;
@@ -692,6 +698,39 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
     }
 }
 
+// The names of the signals that these writes read. A second signal of one name, as in `if (s) q <= a.get(); else
+// q <= b.get();` with two instances of an interface, has its path instead.
+static std::vector<std::string> inputNames(const std::vector<const FFAssignInfo*>& writes,
+                                           const slang::ast::ValueSymbol* written) {
+    std::vector<std::string> names;
+    auto add = [&](std::string name) {
+        if (std::ranges::find(names, name) == names.end())
+            names.push_back(std::move(name));
+    };
+    std::unordered_map<std::string_view, const slang::ast::ValueSymbol*> first;
+    if (written)
+        first.emplace(written->name, written);
+    for (const auto* write : writes) {
+        if (write->rhs_signals.empty())
+            continue;
+        const auto reads = write->value ? namesRead(*write->value) : decltype(namesRead(*write->value)){};
+        for (const auto& name : write->rhs_signals) {
+            bool known = false;
+            for (const auto& [read, signal] : reads) {
+                if (read != name)
+                    continue;
+                known = true;
+                add(first.emplace(signal->name, signal).first->second == signal
+                        ? name
+                        : signal->getHierarchicalPath() + name.substr(signal->name.size()));
+            }
+            if (!known)
+                add(name);
+        }
+    }
+    return names;
+}
+
 // The asynchronous reset of an always block, from its sensitivity list.
 struct AsyncReset {
     std::string path;            // eventSignalPath of the reset event
@@ -751,6 +790,10 @@ static std::optional<bool> valueWhileReset(const slang::ast::Expression& cond, c
             return std::nullopt;
         return (*value == *constant) == equal;
     }
+    case EK::Call:
+        if (const auto& value = throughGetters(cond); &value != &cond)
+            return valueWhileReset(value, reset);
+        return std::nullopt;
     default:
         return std::nullopt;
     }
@@ -4392,13 +4435,8 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     }
 
                     // Populate fanin_signals from all assignments to this variable
+                    ff->fanin_signals = inputNames(var_infos, ff->variable);
                     for (const auto* ai : var_infos) {
-                        for (auto& rhs : ai->rhs_signals) {
-                            if (std::find(ff->fanin_signals.begin(), ff->fanin_signals.end(), rhs) ==
-                                ff->fanin_signals.end()) {
-                                ff->fanin_signals.push_back(rhs);
-                            }
-                        }
                         for (const auto& guard : ai->guard_signals) {
                             if (std::find(ff->capture_conditions.begin(), ff->capture_conditions.end(), guard) ==
                                 ff->capture_conditions.end())

@@ -1,6 +1,8 @@
 """Check crossings through interfaces, paths, gates, shared nets, and ports or modports that are expressions."""
+from itertools import product
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -525,6 +527,250 @@ always_ff @(posedge clk_a or negedge rst_n)
                     self.assertEqual([row for row in self.rows(body, "--extended-checks", extra=source + form)
                                       if row[3] != "Clock_driver"], extended) # an INFO on a clock that is a bit
 
+    @staticmethod
+    def getters(kind, form):
+        """An instance `kind` with three flop stages, a toggle and functions that return them, written as `form`."""
+        functions = " ".join(f"function automatic logic {name}(); {form.format(value, name=name)} endfunction"
+                             for name, value in (("f", "a"), ("s", "s0"), ("t", "s1 ^ s2"), ("nested", "f()")))
+        return f"""{kind} source(input logic ca, cb, d, e);
+  logic a, s0, s1, s2, hold;
+  always_ff @(posedge ca) begin a <= d; hold <= e; end
+  always_ff @(posedge cb) begin s0 <= a; s1 <= s0; s2 <= s1; end
+  {functions}
+end{kind}
+"""
+
+    def test_a_function_that_returns_a_signal_is_that_signal(self):
+        """Each use of `F`, `S` and `T` gives the same rows for a call of the getter as for the signal."""
+        uses = {
+            "data": FF_B + "q <= F;",
+            "synchronizer": "logic m; " + FF_B + "begin m <= F; q <= m; end",
+            "second_stage": FF_B + "q <= S;",
+            "condition": FF_B + "if (F) q <= e;",
+            "wire": "wire w = F; " + FF_B + "q <= w;",
+            "port": "sync u(clk_b, F, q);",
+            "gated_load": FF_B + "if (T) q <= i.hold;",
+            "clock": "always_ff @(posedge F) q <= e;",
+            "clock_port": "flop u(F, e, q);",
+            "clock_wire": "wire c = F; always_ff @(posedge c) q <= e;",
+            "clock_mux": "wire c = F ? clk_a : clk_b; always_ff @(posedge c) q <= e;",
+            "reset": "wire n = F; logic m; always_ff @(posedge clk_b or negedge n) "
+                     "if (!n) begin m <= 0; q <= 0; end else begin m <= 1; q <= m; end",
+            "raw_reset": "wire n = F; always_ff @(posedge clk_b or negedge n) if (!n) q <= 0; else q <= e;",
+        }
+        for kind, form in product(("interface", "module"),
+                                  ("return {};", "{name} = {};", "begin return {}; end")):
+            for use, text in uses.items():
+                with self.subTest(kind=kind, form=form, use=use):
+                    direct, *called = (
+                        self.rows("source i(clk_a, clk_b, d, e); " + text.replace("F", first)
+                                  .replace("S;", stage + ";").replace("T)", toggle + ")"),
+                                  "--extended-checks", extra=self.getters(kind, form))
+                        for first, stage, toggle in (("i.a", "i.s0", "i.s1 ^ i.s2"), ("i.f()", "i.s()", "i.t()"),
+                                                     ("i.nested()", "i.s()", "i.t()")))
+                    self.assertTrue(direct)
+                    self.assertEqual(called, [direct, direct])
+
+    def test_a_function_reads_the_signal_of_its_own_instance(self):
+        """Neither another instance on another clock nor a signal of the caller has a part in it."""
+        extra = """interface source(input logic clk, d);
+  logic a;
+  always_ff @(posedge clk) a <= d;
+  function automatic logic get(); return a; endfunction
+  function automatic logic any(); return a | d; endfunction
+endinterface
+"""
+        for call in ("get", "any"):
+            for body, expected in (
+                (f"source i[1:0](.clk({{clk_a, clk_b}}), .d(d)); {FF_B} q <= i[0].{call}(); {FF_B} o <= i[1].{call}();",
+                 [("i[1].a", "o")]),
+                (f"source x(clk_a, d); source y(clk_b, d); {FF_B} q <= y.{call}(); {FF_B} o <= x.{call}();",
+                 [("x.a", "o")]),
+                (f"source x(clk_b, d); logic a; {FF_A} a <= d; {FF_B} q <= x.{call}();", []),
+                (f"source x(clk_a, d); logic a; {FF_B} a <= d; {FF_B} q <= x.{call}();", [("x.a", "q")]),
+            ):
+                with self.subTest(call=call, body=body):
+                    self.assertEqual([row[:2] for row in self.rows(body, extra=extra) if row[2] == "VIOLATION"
+                                      or row[3] == "Setup_task"], expected)
+
+    def test_a_getter_gives_the_rows_of_what_it_returns(self):
+        """Also as a clock with logic, a reset and a clock port, and for a clock that is sampled as data."""
+        reset = "always_ff @(posedge clk_b or negedge r) if (!r) {q, o} <= '0; else {q, o} <= {o, 1'b1};"
+        for value, body in (
+            ("ca & en", "always_ff @(posedge x.VALUE) o <= d; always_ff @(posedge y.VALUE) q <= o;"),
+            ("ca & en", ("wire ca = clk_a, en = e; always_ff @(posedge (ca & en)) o <= d; "
+                         "always_ff @(posedge y.VALUE) q <= o;")),
+            ("ca", f"{FF_B} q <= x.VALUE;"),
+            ("!a", "wire r = x.VALUE; " + reset),
+            ("v[1]", reset.replace("!r)", "!x.VALUE)").replace("negedge r", "negedge x.VALUE")),
+            ("cks[1]", f"{FF_B} o <= d; child u(x.VALUE, o, q);"),
+            ("cks[0]", f"{FF_B} o <= d; child u(x.VALUE, o, q);"),
+        ):
+            extra = f"""interface source(input logic ca, cb, en, d);
+  logic a; logic [1:0] v; wire [1:0] cks = {{cb, ca}};
+  always_ff @(posedge ca) begin a <= d; v <= {{d, a}}; end
+  function automatic logic get(); return {value}; endfunction
+endinterface
+module child(input logic clk, d, output logic q); always_ff @(posedge clk) q <= d; endmodule
+"""
+
+            rows = []
+            for direct in (False, True):
+                text = body
+                for name in "xy":
+                    path = re.sub(r"(?<![\w'.])(cks|ca|en|a|v)\b", rf"{name}.\1", value)
+                    text = text.replace(f"{name}.VALUE", f"({path})" if direct else f"{name}.get()")
+                text = "source x(clk_a, clk_b, e, d); source y(clk_b, clk_a, e, d); " + text
+                rows.append([row for row in self.rows(text, extra=extra) if "(" not in row[0]])  # not named clocks
+            with self.subTest(value=value, body=body):
+                self.assertEqual(*rows)
+                self.assertEqual(bool(rows[0]), value != "cks[1]")
+
+    def test_clock_logic_of_two_modports(self):
+        """Each has the clock of its own interface."""
+        extra = """interface clocks(input logic ck, en); modport rx(input .c(ck & en)); endinterface
+module both(clocks.rx x, y, input logic d, output logic q);
+  logic a; always_ff @(posedge x.c) a <= d; always_ff @(posedge y.c) q <= a;
+endmodule
+"""
+        for instances, expected in (("clocks x(clk_a, e); clocks y(clk_b, e); both u(x, y, d, q);",
+                                     [("u.a", "u.q", "VIOLATION")]),
+                                    ("clocks x(clk_a, e); both u(x, x, d, q);", [])):
+            with self.subTest(instances=instances):
+                self.assertEqual([row[:3] for row in self.rows(instances, extra=extra) if "(" not in row[0]], expected)
+
+    def test_clocking_blocks_with_clock_logic_of_two_interfaces(self):
+        extra = "interface clocks(input logic ck, en); clocking cb @(posedge (ck & en)); endclocking endinterface\n"
+        body = "clocks x(clk_a, e); clocks y(clk_b, e); logic a; always_ff @(x.cb) a <= d; always_ff @(y.cb) q <= a;"
+        self.assertIn(("a", "q", "VIOLATION"), [row[:3] for row in self.rows(body, extra=extra)])
+
+    def test_a_getter_of_a_reset(self):
+        """A reset synchronizer releases through its two flops, also if a function returns the reset."""
+        for value, active in (("r", "!"), ("!r", "")):
+            extra = f"""interface resets(input logic clk, d);
+  logic r; always_ff @(posedge clk) r <= d;
+  function automatic logic get(); return {value}; endfunction
+endinterface
+"""
+            body = f"""resets x(clk_a, d); logic m;
+always_ff @(posedge clk_b or {'negedge' if active else 'posedge'} x.get())
+  if ({active}x.get()) {{q, m}} <= 0; else {{q, m}} <= {{m, 1'b1}};"""
+            with self.subTest(value=value):
+                self.assertEqual([row for row in self.rows(body, "--extended-checks", extra=extra)
+                                  if row[2] == "VIOLATION"], [])
+
+    def test_a_getter_of_a_signal_named_like_the_reset(self):
+        """The flop of the interface is no reset of the module, so its use as an enable is a crossing."""
+        extra = """interface source(input logic clk, d);
+  logic rst_n; always_ff @(posedge clk) rst_n <= d;
+  function automatic logic ok(); return rst_n; endfunction
+endinterface
+"""
+        for condition in ("x.rst_n", "x.ok()", "x.ok() && rst_n"):
+            with self.subTest(condition=condition):
+                self.assertIn(("x.rst_n", "q", "VIOLATION"), [row[:3] for row in self.rows(
+                    "source x(clk_a, d); always_ff @(posedge clk_b or negedge rst_n) "
+                    f"if (!rst_n) q <= 0; else if ({condition}) q <= ~q;", extra=extra)])
+
+    def test_a_getter_beside_the_reset_of_the_same_name(self):
+        """The reset gives the rows that it gives beside a signal of another name."""
+        first = "if (!rst_n) q <= 0; else "
+        for load in (first + "q <= x.ok();", first + "if (x.ok() && rst_n) q <= e;",
+                     "begin automatic logic go; go = x.ok(); if (!rst_n) q <= 0; else if (go) q <= e; end"):
+            rows = []
+            for name in ("rst_n", "other"):
+                extra = f"""interface source(input logic clk, d);
+  logic {name}; always_ff @(posedge clk) {name} <= d;
+  function automatic logic ok(); return {name}; endfunction
+endinterface
+module part(input logic clk, d, e, rst_l, output logic q);
+  logic r, rst_n; always_ff @(posedge clk or negedge rst_l) if (!rst_l) {{rst_n, r}} <= 0; else {{rst_n, r}} <= {{r, 1'b1}};
+  source x(clk, d); always_ff @(posedge clk or negedge rst_n) {load}
+endmodule
+"""
+                rows.append(self.rows("part u(clk_b, d, e, rst_n, q);", "--extended-checks", extra=extra))
+            with self.subTest(load=load):
+                self.assertEqual(*([(row[0].replace("x.rst_n", "x.other"), *row[1:]) for row in part] for part in rows))
+
+    def test_a_raw_reset_beside_a_settled_enable_of_the_same_name(self):
+        extra = """interface source(input logic clk, d);
+  logic s, rst_n; always_ff @(posedge clk) begin s <= d; rst_n <= s; end
+  function automatic logic up(); return rst_n; endfunction
+endinterface
+module part(input logic clk_a, clk_b, d, e, output logic q);
+  logic a, f; logic [1:0] rst_n; always_ff @(posedge clk_a) begin rst_n <= {d, e}; a <= d; end
+  source x(clk_b, a); always_ff @(posedge clk_b) f <= ~f;
+  always_ff @(posedge clk_b or negedge rst_n[1]) if (!rst_n[1]) q <= 0; else if (x.up()) q <= x.up() ^ f;
+endmodule
+"""
+        self.assertIn(("u.rst_n", "u.q", "VIOLATION"),
+                      [row[:3] for row in self.rows("part u(clk_a, clk_b, d, e, q);", extra=extra)])
+
+    def test_getters_of_two_instances_before_the_first_stage(self):
+        extra = """interface link(input logic clk, d);
+  logic req; always_ff @(posedge clk) req <= d;
+  function automatic logic get(); return req; endfunction
+endinterface
+module part(input logic clk_a, clk_b, d, e, output logic q);
+  logic m, sel_a, sel_m, sel; link a(clk_a, d); link b(clk_a, e);
+  always_ff @(posedge clk_a) sel_a <= d;
+  always_ff @(posedge clk_b) begin sel_m <= sel_a; sel <= sel_m; end
+  always_ff @(posedge clk_b) begin LOAD q <= m; end
+endmodule
+"""
+        for load in ("if (sel) m <= a.get(); else m <= b.get();", "m <= a.get(); if (sel) m <= b.get();",
+                     "case (sel) 1: m <= a.get(); default: m <= b.get(); endcase"):
+            rows = [sorted(row[:3] for row in self.rows("part u(clk_a, clk_b, d, e, q);",
+                                                        extra=extra.replace("LOAD", text)))
+                    for text in (load, load.replace("get()", "req"))]
+            with self.subTest(load=load):
+                self.assertEqual(*rows)
+                self.assertIn(("u.a.req", "u.m", "VIOLATION"), rows[0])
+
+    def test_a_getter_of_a_signal_named_like_the_flop(self):
+        extra = """interface link(input logic clk, d);
+  logic NAME; always_ff @(posedge clk) NAME <= d;
+  function automatic logic get(); return NAME; endfunction
+endinterface
+module part(input logic clk_a, clk_b, d, e, output logic q);
+  logic m; link a(clk_a, d); always_ff @(posedge clk_b) begin m <= a.get(); q <= m; end
+endmodule
+"""
+        rows = [[row[1:] for row in self.rows("part u(clk_a, clk_b, d, e, q);", extra=extra.replace("NAME", name))]
+                for name in ("m", "other")]
+        self.assertEqual(*rows)
+
+    def test_a_getter_of_a_signal_named_like_a_struct_or_an_escaped_one(self):
+        """The struct `st` and its field are one input."""
+        for names, load in ((("st", "other"), "m <= x.get() ^ st.en;"),
+                            (("\\st.en ", "\\s.other "), "if (s) m <= x.get(); else m <= \\st.en ;")):
+            rows = []
+            for name in names:
+                declaration = "logic \\st.en ;" if "." in name else "struct {logic o, en;} st;"
+                target = "\\st.en " if "." in name else "st.en"
+                extra = f"""interface link(input logic clk, d);
+  logic {name}; always_ff @(posedge clk) {name} <= d;
+  function automatic logic get(); return {name}; endfunction
+endinterface
+module part(input logic clk_a, clk_b, d, e, output logic q);
+  {declaration} logic m, s; link x(clk_a, d); always_ff @(posedge clk_a) {target} <= e;
+  always_ff @(posedge clk_b) begin s <= ~s; {load} q <= m; end
+endmodule
+"""
+                rows.append(sorted(row[1:] for row in self.rows("part u(clk_a, clk_b, d, e, q);", extra=extra)))
+            with self.subTest(load=load):
+                self.assertEqual(*rows)
+
+    def test_a_getter_that_ends_nowhere(self):
+        """Functions that call each other name no signal, and a gate still needs a settled one."""
+        for body, dest in (("function automatic logic f(); return g(); endfunction "
+                            "function automatic logic g(); return logic'(f()); endfunction "
+                            "logic h; " + FF_A + "h <= d; " + FF_B + "if (f()) q <= h;", "q"),
+                           ("logic h, s; " + FF_A + "h <= d; " + FF_B + "s <= h; "
+                            "function automatic logic f(); return s; endfunction " + FF_B + "if (f()) q <= h;", "q")):
+            with self.subTest(body=body):
+                self.assertIn(("h", dest, "VIOLATION"), [row[:3] for row in self.rows(body)])
+
     def test_generated_clock(self):
         launch = "module tx(input logic d, bus_if.rx b, output logic a); always_ff @(posedge b.clk) a <= d; endmodule\n"
         for drive in ("assign b.clk = clk_a;", f"initial b.clk = 1'b0; {FF_A} b.clk <= ~b.clk;"):
@@ -568,7 +814,7 @@ logic a, c; logic [3:0] w, x; logic [1:0] y; assign q = ^{{x, y}};
 always_ff @(posedge clk_a) begin a <= d; if (!a) w <= {{4{{d}}}}; end {FF_B} c <= e;
 sys_if s(clk_b, e, rst_n, {{clk_b, clk_a}}); rx u(s, a, c, w, y, x);""", extra=rtl.replace("EVENT", event))
             # A gate in the modport has no net, so it has another name.
-            return sorted(("gate" if source in ("s.gate", "u.(clk&en)") else source, *row) for source, *row in found)
+            return sorted(("gate" if source in ("s.gate", "s.(clk&en)") else source, *row) for source, *row in found)
 
         for clock, same in (("clk", "posedge s.clk"), ("~clk", "negedge s.clk"), ("clk ^ 1'b1", "negedge s.clk"),
                             ("v[1]", "posedge s.v[1]"), ("clk & en", "posedge s.gate"), ("clk & l", "posedge s.safe"),

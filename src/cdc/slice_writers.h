@@ -41,6 +41,9 @@ std::vector<std::pair<int64_t, int64_t>> writtenParts(const slang::ast::Expressi
 // What `expr` reads, in the functions that it calls as well.
 std::vector<BitsRead> bitsRead(const slang::ast::Expression& expr);
 
+// The names that it reads there and their signals, but not those of a modport expression.
+std::vector<std::pair<std::string, const slang::ast::ValueSymbol*>> namesRead(const slang::ast::Expression& expr);
+
 bool levelSensitive(const slang::ast::TimingControl& timing);
 
 // Two memory ports may write the same array from separate clocked blocks.

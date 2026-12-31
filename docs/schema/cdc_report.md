@@ -324,9 +324,9 @@ unresolved; a selected bit does not establish timing or mode safety.
   example by a nonblocking assignment, an `if` or `case` condition, a
   loop bound or `$display`. A blocking assignment that svlens expands has
   no row. The rows of the value itself are still reported, except for a
-  function of an interface that reads signals of that interface: svlens
-  does not follow these reads, and the row marks them, too, also below a
-  call that svlens expands.
+  function of a virtual interface, or one of a package or class that reads
+  a signal by its path: svlens does not follow these reads, and the row
+  marks them, too, also below a call that svlens expands.
   A `local_value` row also marks a read of a static local or argument by
   its hierarchical name from outside its routine, directly or in a
   function that gives a value. In both cases `source` names the routine

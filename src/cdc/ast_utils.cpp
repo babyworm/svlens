@@ -4056,6 +4056,13 @@ std::vector<CallWrite> writtenByCalls(const slang::ast::Statement& stmt, bool lo
                 for (size_t i = 0; i < formals.size() && i < call.arguments().size(); ++i) {
                     if (!canWrite(*formals[i]) || !call.arguments()[i])
                         continue;
+                    // A `ref` that the body only reads. The method of a derived class could write it.
+                    BodySummary uncached;
+                    const auto& changed = summaryOf(sub, uncached).written;
+                    if (formals[i]->direction == ArgumentDirection::Ref && !sub.isVirtual() &&
+                        !sub.flags.has(MethodFlags::InterfaceExtern) &&
+                        std::ranges::find(changed, formals[i]) == changed.end())
+                        continue;
                     const auto* assign = call.arguments()[i]->template as_if<AssignmentExpression>();
                     const auto& actual = assign ? assign->left() : *call.arguments()[i];
                     const auto list = targetList(actual);

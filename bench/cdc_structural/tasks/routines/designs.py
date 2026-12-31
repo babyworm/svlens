@@ -242,6 +242,9 @@ SINGLE_WRITERS = {
                    "g[0] <= ~g[0];", "always_comb set(p);", "g[0]"),
     "continue": ("logic [3:0] g;", "g[0] <= ~g[0];",
                  "always @(posedge dst_clk) for (int i = 1; i < 4; i++) begin if (p) continue; g[i] <= p; end", "g[0]"),
+    "read_only_ref": ("logic [3:0] g; function automatic logic look(ref int k); return k[0] & p; endfunction",
+                      "g[0] <= ~g[0];",
+                      "always @(posedge src_clk) for (int i = 1; i < 4; i = i + 1) g[i] <= look(i);", "g[0]"),
     "const_ref": ("logic g, h; function automatic logic same(const ref logic a); return a; endfunction",
                   "g <= ~g;", "always @(posedge dst_clk) h <= same(g);", "g"),
     "dead_branch": ("logic g;", "g <= ~g;", "if (0) always @(posedge src_clk) g <= p;", "g"),
@@ -250,6 +253,17 @@ SINGLE_WRITERS = {
 }
 # The same with a second writer that does reach the bit.
 SHARED_BITS = {
+    # The called routine moves the counter back to the shared bit.
+    "counter_condition": (("logic [3:0] g; integer i; function automatic logic back(input logic a); i = i - 1; "
+                           "return a; endfunction"), "g[0] <= ~g[0];",
+                          "always @(posedge src_clk) for (i = 1; i < 4; i = i + 2) if (back(p)) g[i] <= p;", "g[0]"),
+    "counter_task": (("logic [3:0] g; integer i; task automatic back(input logic a); logic x; x = 1; "
+                      "while (x) begin i = i - 1; x = 0; end endtask"), "g[0] <= ~g[0];",
+                     "always @(posedge src_clk) for (i = 1; i < 4; i = i + 2) begin back(p); g[i] <= p; end", "g[0]"),
+    "counter_reference": ("logic [3:0] g; function automatic logic back(ref int k); k = k - 1; return p; endfunction",
+                          "g[0] <= ~g[0];",
+                          "always @(posedge src_clk) for (int i = 1; i < 4; i = i + 2) if (back(i)) g[i] <= p;",
+                          "g[0]"),
     "narrow_argument": ("logic [3:0] g; function automatic void low(input logic [1:0] v); g = v; endfunction",
                         "g[3] <= ~g[3];", "always @(posedge dst_clk) low(g);", "g[3]"),
     "moving_window": ("logic [3:0] g; function automatic void move(input logic [1:0] n); g = g[n +: 4]; endfunction",

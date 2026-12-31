@@ -1449,12 +1449,19 @@ private:
 
     // A body that changes its own loop variables runs iterations the loop
     // header does not predict.
-    static bool writesLoopVariable(const slang::ast::Statement& body,
-                                   const std::vector<const slang::ast::ValueSymbol*>& vars) {
-        const auto roots = blockingWriteRoots(body);
-        return std::any_of(vars.begin(), vars.end(), [&](const slang::ast::ValueSymbol* var) {
-            return std::find(roots.begin(), roots.end(), var->getHierarchicalPath()) != roots.end();
-        });
+    bool writesLoopVariable(const slang::ast::Statement& body,
+                            const std::vector<const slang::ast::ValueSymbol*>& vars) {
+        // An outer loop gets here on each of its passes.
+        const auto [found, added] = moved_counters_.try_emplace(&body);
+        if (added) {
+            const auto roots = blockingWriteRoots(body);
+            const auto called = writtenByCalls(body, false);
+            found->second = std::any_of(vars.begin(), vars.end(), [&](const slang::ast::ValueSymbol* var) {
+                return std::find(roots.begin(), roots.end(), var->getHierarchicalPath()) != roots.end() ||
+                       std::ranges::find(called, var, &CallWrite::symbol) != called.end();
+            });
+        }
+        return found->second;
     }
 
     // The loops below run `body` once per iteration with the loop variables
@@ -1559,6 +1566,7 @@ private:
     bool expanded_ = false; // in the body of a routine
     bool constants_;
     size_t steps_ = 0;
+    std::unordered_map<const slang::ast::Statement*, bool> moved_counters_; // writesLoopVariable() of a loop body
 };
 
 std::optional<BitIntervals> bitsWrittenAs(const std::string& name, const slang::ast::Expression& target,

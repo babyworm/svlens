@@ -181,7 +181,7 @@ struct BitRoute {
 struct BitsRead {
     const slang::ast::ValueSymbol* variable;
     int64_t first, last;
-    bool operator==(const BitsRead&) const = default;
+    auto operator<=>(const BitsRead&) const = default;
 };
 
 // A blocking write supplies the value read later in the same clock event.
@@ -235,13 +235,17 @@ struct FFNode {
     // The loads of this FF: its writes that read a signal other than the FF
     // itself (a constant write or a plain hold is not a load).
     // load_condition_reads: declared paths of every signal read by the
-    // if/case conditions around a load, or by the select of a `c ? a : q`
-    // hold on its right-hand side, with a constant index as in `top.s[1]`.
+    // if/case conditions around a load, by the select of a `c ? a : q`
+    // hold on its right-hand side, by the `iff` of the clock, by the limits
+    // of a loop around it or by the conditions of a jump (`break`, ...) that
+    // can skip it, with a constant index as in `top.s[1]`. A counter or
+    // temporary of the block is replaced by what it is computed from.
     // async_guard is left out. A field has the path of its struct: see
     // load_condition_bits for the flop that it is.
     // load_gates: per load, the terms that are true whenever it happens: the
-    // condition of each if whose true branch holds the load, and the select
-    // of a `c ? a : q` hold, split at `&&` / `&` (LoadGate). An else branch,
+    // condition of each if whose true branch holds the load, the select of a
+    // `c ? a : q` hold and the `iff` of the only clock, split at `&&` / `&`
+    // (LoadGate). An else branch,
     // a case item, `||` or `!` gives none. Empty when the FF has no load.
     std::vector<std::string> load_condition_reads;
     std::vector<BitsRead> load_condition_bits;

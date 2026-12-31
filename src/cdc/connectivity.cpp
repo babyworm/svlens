@@ -1,4 +1,5 @@
 #include "bit_model.h"
+#include "clock_rules.h"
 #include "instance_members.h"
 #include "logic_paths.h"
 #include "PackedOperands.h"
@@ -5854,7 +5855,8 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
     const auto& body = block.getBody();
     std::vector<const slang::ast::Expression*> enables;
     if (const auto* timed = body.as_if<slang::ast::TimedStatement>()) {
-        auto events = slang::ast::makeVisitor([&](auto&, const slang::ast::SignalEventControl& event) {
+        auto events = slang::ast::makeVisitor([&](auto&, const slang::ast::SignalEventControl& named) {
+            const auto& event = clock_detail::clockEvent(named);
             if (event.edge != slang::ast::EdgeKind::None) {
                 // Only a bare scalar names the same complete read across blocks.
                 // Each iff expression still belongs to its own assignment guards.

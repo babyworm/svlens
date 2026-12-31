@@ -521,6 +521,162 @@ end
                     self.assertEqual((row["category"], row["sync_type"]),
                                      ("INFO", "mux_sync") if settled else ("VIOLATION", "none"))
 
+    def test_all_that_decides_a_load_must_be_settled(self):
+        """The `iff` of the clock, a jump and the limit of a loop gate a load as the condition around it does."""
+        for event, load, settled in (
+            ("", "if (v2) q <= src;", True),
+            ("iff v2", "q <= src;", True),
+            ("iff w2", "if (v2) q <= src;", True),
+            ("iff sel", "if (v2) q <= src;", False),
+            ("iff w1", "if (v2) q <= src;", False),
+            ("iff v2", "if (sel) q <= src;", False),
+            ("iff v2 or negedge rst_n", "if (!rst_n) q <= 0; else q <= src;", True),
+            ("iff sel or negedge rst_n", "if (!rst_n) q <= 0; else if (v2) q <= src;", False),
+            ("", "if (v2) for (int i = 0; i < 2; i++) if (i == 1) q <= src;", True),
+            ("", "if (v2) for (int i = 0; i < 2; i++) begin if (i == 1 && w2) break; q <= src; end", True),
+            ("", "if (v2) for (int i = 0; i < 2; i++) begin if (sel) break; q <= src; end", False),
+            ("", "if (v2) for (int i = 0; i < 2; i++) begin if (w2) continue; q <= src; end", True),
+            ("", "if (v2) for (int i = 0; i < 2; i++) begin if (sel) continue; q <= src; end", False),
+            ("", "for (int i = 0; i < 2; i++) begin if (sel) break; if (v2) q <= src; end", False),
+            ("", "if (v2) for (int i = 0; i < (w2 ? 1 : 2); i++) q <= src;", True),
+            ("", "if (v2) for (int i = 0; i < (sel ? 1 : 0); i++) q <= src;", False),
+            ("", "if (v2) begin : part if (w2) disable part; q <= src; end", True),
+            ("", "if (v2) begin : part if (sel) disable part; q <= src; end", False),
+            ("", ("if (v2) begin : one if (w2) disable one; load(); end "
+                  "if (v2) begin : two if (sel) disable two; load(); end"), False),
+            ("iff sel", "if (v2) load();", False),
+            ("iff v2 or negedge arst_l", "if (!arst_l) q <= 0; else q <= src;", True),
+            ("iff sel or negedge arst_l", "if (!arst_l) q <= 0; else if (v2) q <= src;", False),
+            ("or negedge rst_n iff sel", "if (!rst_n) q <= 0; else if (v2) q <= src;", True),
+        ):
+            case = self.held("v2") + f"""
+logic w1, w2;
+always_ff @(posedge clk_b) begin v1<=valid; v2<=v1; w1<=sel; w2<=w1; end
+task load(); q <= src; endtask
+wire arst_l = rst_n;
+always_ff @(posedge clk_b {event}) begin {load} end
+"""
+            for extended in (False, True):
+                with self.subTest(event=event, load=load, extended=extended):
+                    row, = (c for c in self.run_cdc(case, extended=extended)
+                            if (c["source"], c["dest"]) == ("top.src", "top.q"))
+                    self.assertEqual(row["sync_type"], "mux_sync" if settled else "none")
+                    # The hold search does not follow every loop, which leaves a CAUTION.
+                    self.assertIn(row["category"], ("INFO", "CAUTION") if settled else ("VIOLATION",))
+
+    def test_a_gated_clock_event_is_an_enable_of_the_stage(self):
+        """A flop under `iff` holds its value as one under `if` does, so it is no further stage."""
+        for event, held in (("iff e2", ""), ("", "if (e2)")):
+            for gate in ("e", "sel"):
+                body = f"""
+logic s1, s2, s3, src, e1, e2;
+always_ff @(posedge clk_a) src <= d;
+always_ff @(posedge {'clk_b' if gate == 'e' else 'clk_a'}) begin e1 <= {gate}; e2 <= e1; end
+always_ff @(posedge clk_b {event if gate == 'sel' else ''}) {held if gate == 'sel' else ''} begin s1 <= src; s2 <= s1; end
+always_ff @(posedge clk_b {event}) {held} s3 <= s2;
+assign q = s3;
+"""
+                for depth, category in ((2, "INFO"), (3, "VIOLATION")):
+                    with self.subTest(event=event, gate=gate, depth=depth):
+                        row, = (c for c in self.run_cdc(body, "--sync-stages", str(depth))
+                                if (c["source"], c["dest"]) == ("top.src", "top.s1"))
+                        self.assertEqual((row["category"], row["sync_type"], row["sync_stages"]),
+                                         (category, "two_ff", 2))
+
+    def test_a_variable_of_the_block_stands_for_what_it_is_computed_from(self):
+        """A counter or temporary in a load condition is no signal, but one of the same name outside is."""
+        for load, settled in (
+            ("if (v2 && i) for (int i = 0; i < 2; i++) q <= src;", False),
+            ("if (v2) if (i) foreach (w[i]) q <= src;", False),
+            ("if (v2) for (int i = 0; i < 2; i++) begin if (i[0]) continue; q <= src; end", True),
+            ("if (v2) for (int i = 0; i < 2; i++) if (i[0]) q <= src;", True),
+            ("if (v2) begin automatic int k = 0; while (k < 2) begin q <= src; k++; end end", True),
+            ("if (v2) begin automatic int k = 0; do begin q <= src; k++; end while (k < 2); end", True),
+            ("if (v2) begin automatic int k = sel; while (k < 2) begin q <= src; k++; end end", False),
+            ("if (v2) begin automatic int k = 0; while (k < 2) begin q <= src; k += sel ? 1 : 2; end end", False),
+            ("if (v2) begin automatic int k = 0; while (k < 2) begin q <= src; if (w1) k++; k++; end end", False),
+            ("n = 0; if (v2) while (n < 2) begin q <= src; n = n + 1; end", True),
+            ("if (v2) for (n = 0; n < 2; n = n + 1) begin if (n == 1) break; q <= src; end", True),
+            ("if (v2) begin : part for (int j = 0; j < 2; j++) if (w[j]) disable part; q <= src; end", True),
+            ("if (v2) begin : part for (n = 0; n < 2; n = n + 1) if (w[n]) disable part; q <= src; end", True),
+            ("if (v2) begin : part for (int j = w1; j < 2; j++) if (w[j]) disable part; q <= src; end", False),
+            ("if (v2) begin : part for (int j = 0; j < 2; j++) if (raw[j]) disable part; q <= src; end", False),
+            ("for (n = 0; n < (w1 ? 1 : 2); n = n + 1); if (v2 && n == 2) q <= src;", False),
+            (("if (v2) begin automatic logic stop = w2; for (int j = 0; j < 2; j++) begin if (stop) break; "
+              "q <= src; end end"), True),
+            (("if (v2) begin automatic logic stop = w1; for (int j = 0; j < 2; j++) begin if (stop) break; "
+              "q <= src; end end"), False),
+            # After its loop a counter tells whether a jump has left the loop, and whether the loop ran at all.
+            ("for (n = 0; n < 2; n = n + 1) if (raw[n]) break; if (v2 && n == 2) q <= src;", False),
+            ("for (n = 0; n < 2; n = n + 1) if (w[n]) break; if (v2 && n == 2) q <= src;", True),
+            ("begin : part for (n = 0; n < 2; n++) if (raw[n]) disable part; end if (v2 && n == 2) q <= src;", False),
+            ("n = 0; if (w1) for (n = 0; n < 2; n = n + 1); if (v2 && n == 2) q <= src;", False),
+            ("n = 0; if (w2) for (n = 0; n < 2; n = n + 1); if (v2 && n == 2) q <= src;", True),
+            (("begin automatic logic none; for (n = 0; n < 2; n++) if (raw[n]) break; none = n == 2; "
+              "if (v2 && none) q <= src; end"), False),
+            (("for (int j = 0; j < 2; j++) begin for (n = 0; n < 2; n++) if (raw[n]) break; "
+              "if (v2 && n == 2) q <= src; end"), False),
+            # So does what else the header of a loop or a system function writes.
+            (("begin automatic int k = 0; for (int j = 0; j < 2; j++, k += raw[j]); "
+              "if (v2 && k == 0) q <= src; end"), False),
+            (("begin automatic int k = 0; for (int j = 0; j < 2; j++, k += w[j]); "
+              "if (v2 && k == 0) q <= src; end"), True),
+            (("begin automatic logic s = 0; n = 0; while ((s = w1) && n < 2) n++; "
+              "if (v2 && s) q <= src; end"), False),
+            (("begin automatic logic ok; automatic onoff_t go = OFF; ok = $cast(go, w1); "
+              "if (v2 && go == ON) q <= src; end"), False),
+            ("if (v2) begin : part foreach (w[j]) if (w[j]) disable part; q <= src; end", True),
+            ("begin automatic logic go; go = 0; if (w2) go = 1; if (v2 && go) q <= src; end", True),
+            ("begin automatic logic go; go = 0; if (w1) go = 1; if (v2 && go) q <= src; end", False),
+            ("begin automatic logic v2 = w2; if (v2) q <= src; end", False),
+            ("begin automatic logic go; go = w2; bump(go); if (v2 && go) q <= src; end", False),
+            ("begin automatic logic [1:0] go; go = 0; go[w1] = 1; if (v2 && go[0]) q <= src; end", False),
+        ):
+            case = self.held("v2") + f"""
+typedef enum logic {{OFF, ON}} onoff_t;
+logic w1, w2, i; logic [1:0] w, raw; integer n;
+always_ff @(posedge clk_b) begin v1<=valid; v2<=v1; w1<=sel; w2<=w1; w<={{2{{w2}}}}; end
+always_ff @(posedge clk_a) begin i<=d; raw<={{2{{d}}}}; end
+task automatic bump(inout logic x); x = x ^ sel; endtask
+always @(posedge clk_b) begin {load} end
+"""
+            for extended in (False, True):
+                with self.subTest(load=load, extended=extended):
+                    row, = (c for c in self.run_cdc(case, extended=extended)
+                            if (c["source"], c["dest"]) == ("top.src", "top.q"))
+                    self.assertEqual(row["sync_type"], "mux_sync" if settled else "none")
+
+    def test_an_iff_that_holds_nothing_is_no_enable(self):
+        """`iff rst_n`, a constant and the `iff` of the reset event leave a stage as it is without them."""
+        for event in ("", "iff rst_n", "iff rst_n == 1", "iff 1'b1", "iff ON", "iff ON == 1", "reset iff e"):
+            clock, reset = ("", event.removeprefix("reset ")) if event.startswith("reset") else (event, "")
+            head = f"""
+localparam bit ON = 1;
+logic s1, s2, s3, src, raw;
+always_ff @(posedge clk_a) begin src <= d; raw <= sel; end
+assign q = s3;
+always_ff @(posedge clk_b {clock} or negedge rst_n {reset}) if (!rst_n) begin s1 <= 0; s2 <= 0; s3 <= 0; end else
+"""
+            for load, expected in (("s1 <= src;", ("INFO", "three_ff", 3)),
+                                   ("if (raw) s1 <= src; else s1 <= 0;", ("VIOLATION", "none", None))):
+                with self.subTest(event=event, load=load):
+                    rows = self.run_cdc(head + f"begin {load} s2 <= s1; s3 <= s2; end", "--sync-stages", "3")
+                    row, = (c for c in rows if (c["source"], c["dest"]) == ("top.src", "top.s1"))
+                    self.assertEqual((row["category"], row["sync_type"], row.get("sync_stages")), expected)
+
+    def test_the_iff_of_a_clocking_block_is_a_crossing_of_its_own(self):
+        for event, setup in (("posedge clk_b iff raw", ""),
+                             ("cb", "clocking cb @(posedge clk_b iff raw); endclocking")):
+            with self.subTest(event=event):
+                rows = self.run_cdc(f"""
+logic raw;
+always_ff @(posedge clk_a) raw <= d;
+{setup}
+always_ff @({event}) q <= sel;
+""")
+                self.assertIn(("top.raw", "top.q", "VIOLATION"),
+                              [(c["source"], c["dest"], c["category"]) for c in rows])
+
     def test_mux_qualifier_tracks_input_through_comb_and_ports(self):
         cell = """
 module combine(input logic [1:0] x, output logic y);

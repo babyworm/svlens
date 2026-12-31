@@ -61,6 +61,7 @@ struct EventInfo {
     bool by_path = false; // the event names it by a path, such as bus.clk
     bool is_posedge = false;
     bool is_negedge = false;
+    const slang::ast::Expression* enable = nullptr; // its `iff`
 };
 
 std::string eventSignalPath(const slang::ast::Expression& expr) {
@@ -149,6 +150,7 @@ static EventInfo parseSignalEvent(const slang::ast::SignalEventControl& event, c
         info.by_path ? info.signal_path.substr(info.signal_path.rfind('.') + 1) : extractSignalName(signal);
     if (info.signal_path.empty())
         info.signal_path = clock_detail::eventLogic(signal, scope);
+    info.enable = sec.iffCondition;
     info.is_posedge = sec.edge == (inverted ? EdgeKind::NegEdge : EdgeKind::PosEdge);
     info.is_negedge = sec.edge == (inverted ? EdgeKind::PosEdge : EdgeKind::NegEdge);
     return info;
@@ -304,19 +306,12 @@ static BitIntervals targetBits(const slang::ast::Expression& target, slang::ast:
     return {};
 }
 
-// FFNode::load_condition_reads and load_condition_bits, of one write.
-struct ConditionReads {
-    std::vector<std::string> paths;
-    std::vector<BitsRead> bits;
-    void add(const slang::ast::Expression& condition);
-};
-
 // What controls a write: the signals its if/case conditions read, by name
-// (FFNode::capture_conditions) and by declared path, and the terms the
+// (FFNode::capture_conditions), these conditions, and the terms the
 // conditions whose true branch holds it imply (FFNode::load_gates).
 struct WriteControls {
     std::vector<std::string> guards;
-    ConditionReads reads;
+    std::vector<const slang::ast::Expression*> conditions;
     std::vector<LoadGate> gates;
 };
 
@@ -327,9 +322,9 @@ struct FFAssignInfo {
     std::string lhs_name;
     std::vector<std::string> rhs_signals;
     std::vector<std::string> guard_signals;
-    ConditionReads condition_reads; // WriteControls::reads, plus a hold select
-    std::vector<LoadGate> gates;    // WriteControls::gates, plus a hold select's terms
-    bool hold = false;              // `q <= q`: not a load
+    std::vector<const slang::ast::Expression*> conditions; // WriteControls::conditions, plus a hold select
+    std::vector<LoadGate> gates;                           // WriteControls::gates, plus a hold select's terms
+    bool hold = false;                                     // `q <= q`: not a load
     std::string declared_path;
 };
 
@@ -340,18 +335,17 @@ static const slang::ast::Expression& withoutConversions(const slang::ast::Expres
     return *e;
 }
 
-// Declared paths of the run-time signals `expr` reads.
-static void collectReadPaths(const slang::ast::Expression& expr, std::vector<std::string>& paths) {
-    auto add = [&paths](const slang::ast::ValueExpressionBase& named, const std::string& select) {
+// Declared paths of the run-time signals `expr` reads, except for those that `skip` takes.
+static void collectReadPaths(const slang::ast::Expression& expr, std::vector<std::string>& paths,
+                             const std::function<bool(const slang::ast::ValueSymbol&)>& skip) {
+    auto add = [&](const slang::ast::ValueExpressionBase& named, const std::string& select) {
         if (const auto* inside = modportValue(named))
-            return collectReadPaths(*inside, paths);
+            return collectReadPaths(*inside, paths, skip);
         const auto kind = named.symbol.kind;
         if (kind == slang::ast::SymbolKind::Parameter || kind == slang::ast::SymbolKind::TypeParameter ||
-            kind == slang::ast::SymbolKind::EnumValue)
+            kind == slang::ast::SymbolKind::EnumValue || skip(named.symbol))
             return;
-        auto path = canonicalSignal(named.symbol).getHierarchicalPath() + select;
-        if (std::find(paths.begin(), paths.end(), path) == paths.end())
-            paths.push_back(std::move(path));
+        paths.push_back(canonicalSignal(named.symbol).getHierarchicalPath() + select);
     };
     expr.visit(slang::ast::makeVisitor(
         [&](auto& visitor, const slang::ast::ElementSelectExpression& select) {
@@ -364,19 +358,116 @@ static void collectReadPaths(const slang::ast::Expression& expr, std::vector<std
         [&](auto& visitor, const slang::ast::CallExpression& call) {
             for (const auto& read : subroutineReads(call)) {
                 const FixedIndices fixed(read.fixed);
-                collectReadPaths(*read.expr, paths);
+                collectReadPaths(*read.expr, paths, skip);
             }
             visitor.visitDefault(call);
         },
         [&](auto&, const slang::ast::ValueExpressionBase& named) { add(named, ""); }));
 }
 
-void ConditionReads::add(const slang::ast::Expression& condition) {
-    collectReadPaths(condition, paths);
-    for (const auto& read : bitsRead(condition))
-        if (std::ranges::find(bits, read) == bits.end())
-            bits.push_back(read);
-}
+// The counters and temporaries of an always block. In a condition one stands for what it is computed from: it is no
+// flop, and one that a block without a name declares has the path of a signal of that name outside.
+class BlockVariables {
+public:
+    BlockVariables(const slang::ast::Statement& body, const BlockTemporaries& temps) {
+        using namespace slang::ast;
+        std::vector<AssignInfo> writes;
+        collectAssignments(body, writes, true);
+        std::unordered_set<const ValueSymbol*> counters;
+        std::unordered_set<const Expression*> outputs;
+        for (const auto& write : writes) {
+            auto& sources = sources_[writtenVariable(*write.target)];
+            std::ranges::copy(readBy(write).expressions, std::back_inserter(sources));
+            std::ranges::copy(write.guards, std::back_inserter(sources));
+            outputs.insert(write.assignment);
+            for (const auto* counter : loopCounters(write))
+                counters.insert(counter);
+        }
+        // `ok = $cast(t, a)` writes `t` as well.
+        body.visit(makeVisitor(
+            [&](auto& visitor, const CallExpression& call) {
+                for (const auto* argument : call.arguments())
+                    if (const auto* output = argument ? argument->template as_if<AssignmentExpression>() : nullptr;
+                        output && call.isSystemCall() && !outputs.contains(output))
+                        sources_.erase(writtenVariable(output->left()));
+                visitor.visitDefault(call);
+            },
+            [&](auto& visitor, const ForeachLoopStatement& loop) {
+                for (const auto* counter : loopCounters(loop)) {
+                    counters.insert(counter);
+                    sources_[counter]; // it depends on nothing
+                }
+                visitor.visitDefault(loop);
+            }));
+        for (const auto& write : writtenByCalls(body, true))
+            sources_.erase(write.symbol);
+        std::erase_if(sources_, [&](const auto& entry) {
+            const auto* variable = entry.first ? entry.first->template as_if<VariableSymbol>() : nullptr;
+            return !variable || !(variable->lifetime == VariableLifetime::Automatic || counters.contains(variable) ||
+                                  std::ranges::find(temps.known, variable) != temps.known.end());
+        });
+    }
+
+    // FFNode::load_condition_reads and load_condition_bits.
+    void addReads(const std::vector<const slang::ast::Expression*>& conditions, std::vector<std::string>& paths,
+                  std::vector<BitsRead>& bits) {
+        Reads reads;
+        std::unordered_set<const slang::ast::ValueSymbol*> own;
+        add(conditions, reads, own);
+        for (const auto* variable : own) {
+            const auto [known, added] = reads_.try_emplace(variable);
+            if (added) {
+                std::unordered_set<const slang::ast::ValueSymbol*> all{variable};
+                std::vector<const slang::ast::ValueSymbol*> open{variable};
+                while (!open.empty()) {
+                    std::unordered_set<const slang::ast::ValueSymbol*> next;
+                    add(sources_.at(open.back()), known->second, next);
+                    open.pop_back();
+                    std::ranges::copy_if(next, std::back_inserter(open),
+                                         [&](const auto* source) { return all.insert(source).second; });
+                }
+                known->second.sort();
+            }
+            std::ranges::copy(known->second.paths, std::back_inserter(reads.paths));
+            std::ranges::copy(known->second.bits, std::back_inserter(reads.bits));
+        }
+        reads.sort();
+        paths = std::move(reads.paths);
+        bits = std::move(reads.bits);
+    }
+
+private:
+    struct Reads {
+        std::vector<std::string> paths;
+        std::vector<BitsRead> bits;
+        void sort() {
+            auto keepOne = [](auto& reads) {
+                std::ranges::sort(reads);
+                const auto repeated = std::ranges::unique(reads);
+                reads.erase(repeated.begin(), repeated.end());
+            };
+            keepOne(paths);
+            keepOne(bits);
+        }
+    };
+
+    // Adds the reads of `expressions`, and to `own` the variables of the block among them.
+    void add(const std::vector<const slang::ast::Expression*>& expressions, Reads& reads,
+             std::unordered_set<const slang::ast::ValueSymbol*>& own) const {
+        for (const auto* expression : expressions) {
+            collectReadPaths(*expression, reads.paths, [&](const slang::ast::ValueSymbol& symbol) {
+                const auto variable = sources_.find(&canonicalSignal(symbol));
+                if (variable != sources_.end())
+                    own.insert(variable->first);
+                return variable != sources_.end();
+            });
+            std::ranges::copy(bitsRead(*expression), std::back_inserter(reads.bits));
+        }
+    }
+
+    std::unordered_map<const slang::ast::ValueSymbol*, std::vector<const slang::ast::Expression*>> sources_;
+    std::unordered_map<const slang::ast::ValueSymbol*, Reads> reads_; // with those of all that it is computed from
+};
 
 // The terms a true condition implies (LoadGate): the condition itself when
 // it is a signal or a bit of one, each side of `&&` / `&`, and `a != b` /
@@ -384,9 +475,16 @@ void ConditionReads::add(const slang::ast::Expression& condition) {
 static void collectLoadGates(const slang::ast::Expression& cond, std::vector<LoadGate>& gates) {
     using EK = slang::ast::ExpressionKind;
     const auto& e = withoutConversions(cond);
+    // An automatic variable is no flop, but can have the path of one (BlockVariables).
+    auto signalPath = [](const slang::ast::Expression& expr) {
+        const auto* symbol = writtenVariable(expr);
+        const auto* variable = symbol ? symbol->as_if<slang::ast::VariableSymbol>() : nullptr;
+        return variable && variable->lifetime == slang::ast::VariableLifetime::Automatic ? std::string{}
+                                                                                         : eventSignalPath(expr);
+    };
     if (e.kind == EK::NamedValue || e.kind == EK::HierarchicalValue || e.kind == EK::MemberAccess ||
         e.kind == EK::ElementSelect) {
-        if (auto path = eventSignalPath(e); !path.empty())
+        if (auto path = signalPath(e); !path.empty())
             gates.push_back({std::move(path), {}});
         return;
     }
@@ -398,8 +496,8 @@ static void collectLoadGates(const slang::ast::Expression& cond, std::vector<Loa
         collectLoadGates(binary.left(), gates);
         collectLoadGates(binary.right(), gates);
     } else if (binary.op == BO::Inequality || binary.op == BO::CaseInequality || binary.op == BO::BinaryXor) {
-        auto left = eventSignalPath(withoutConversions(binary.left()));
-        auto right = eventSignalPath(withoutConversions(binary.right()));
+        auto left = signalPath(withoutConversions(binary.left()));
+        auto right = signalPath(withoutConversions(binary.right()));
         if (!left.empty() && !right.empty())
             gates.push_back({std::move(left), std::move(right)});
     }
@@ -459,14 +557,14 @@ static void collectAssignedVars(const slang::ast::Expression& expr, std::vector<
         };
         const auto* value = &withoutConversions(assignment.right());
         const bool hold = isTarget(*value);
-        auto reads = controls.reads;
+        auto conditions = controls.conditions;
         auto gates = controls.gates;
         while (const auto* select = value->as_if<slang::ast::ConditionalExpression>()) {
             const bool gate = isTarget(select->right());
             if (select->conditions.size() != 1 || select->conditions[0].pattern || !(gate || isTarget(select->left())))
                 break;
             const auto& condition = *select->conditions[0].expr;
-            reads.add(condition);
+            conditions.push_back(&condition);
             if (gate)
                 collectLoadGates(condition, gates);
             value = &withoutConversions(gate ? select->left() : select->right());
@@ -478,7 +576,7 @@ static void collectAssignedVars(const slang::ast::Expression& expr, std::vector<
             info.lhs_name = std::move(lhs_name);
             info.rhs_signals = std::move(rhs_signals);
             info.guard_signals = controls.guards;
-            info.condition_reads = reads;
+            info.conditions = conditions;
             if (rhs && controls.guards.empty() && !assignment.isCompound() && leaf.type->isIntegral() &&
                 leaf.type->getBitWidth() == 1) {
                 if (const auto* mux = rhs->unwrapImplicitConversions().as_if<slang::ast::ConditionalExpression>()) {
@@ -486,7 +584,7 @@ static void collectAssignedVars(const slang::ast::Expression& expr, std::vector<
                     if (info.selected_copy.selector) {
                         const auto& select = *mux->conditions.front().expr;
                         collectReferencedSignals(select, info.guard_signals);
-                        info.condition_reads.add(select);
+                        info.conditions.push_back(&select);
                     }
                 }
             }
@@ -519,12 +617,12 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
                                      info.lhs_name = std::move(lhs_name);
                                      info.rhs_signals = std::move(rhs_signals);
                                      info.guard_signals = controls.guards;
-                                     info.condition_reads = controls.reads;
+                                     info.conditions = controls.conditions;
                                      info.gates = controls.gates;
                                      // The task body's own conditions on this output.
                                      for (const auto* guard : guards) {
                                          collectReferencedSignals(*guard, info.guard_signals);
-                                         info.condition_reads.add(*guard);
+                                         info.conditions.push_back(guard);
                                      }
                                      assign_infos.push_back(std::move(info));
                                  });
@@ -559,7 +657,7 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
             for (const auto& condition : cond.conditions) {
                 collectAssignedVars(*condition.expr, assign_infos, controls);
                 collectReferencedSignals(*condition.expr, branch.guards);
-                branch.reads.add(*condition.expr);
+                branch.conditions.push_back(condition.expr);
             }
             auto taken = branch;
             if (cond.conditions.size() == 1 && !cond.conditions[0].pattern)
@@ -574,12 +672,12 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
             collectAssignedVars(caseStmt.expr, assign_infos, controls);
             auto items = controls;
             collectReferencedSignals(caseStmt.expr, items.guards);
-            items.reads.add(caseStmt.expr);
+            items.conditions.push_back(&caseStmt.expr);
             for (const auto& item : caseStmt.items)
                 for (const auto* expr : item.expressions)
                     if (expr) {
                         collectReferencedSignals(*expr, items.guards);
-                        items.reads.add(*expr);
+                        items.conditions.push_back(expr);
                     }
             for (const auto& item : caseStmt.items)
                 collectAssignedVars(*item.stmt, assign_infos, items);
@@ -2288,8 +2386,13 @@ static void collectGuardedAssignments(const slang::ast::Statement& stmt, const s
     }
 }
 
-static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const AsyncReset* reset) {
-    ResetSplitWrites writes;
+struct ResetBranches {
+    const slang::ast::Statement* reset = nullptr;
+    const slang::ast::Statement* running = nullptr;
+    bool split = false; // the outer `if` tests the reset alone
+};
+
+static ResetBranches resetBranches(const slang::ast::Statement& body, const AsyncReset* reset) {
     const slang::ast::Statement* running = &body;
     while (running->kind == slang::ast::StatementKind::Block)
         running = &running->as<slang::ast::BlockStatement>().body;
@@ -2298,12 +2401,17 @@ static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const As
         const auto inReset = cond.conditions.size() == 1 && !cond.conditions[0].pattern
                                  ? valueWhileReset(*cond.conditions[0].expr, *reset)
                                  : std::nullopt;
-        if (inReset) {
-            if (const auto* branch = *inReset ? &cond.ifTrue : cond.ifFalse)
-                collectAssignments(*branch, writes.reset);
-            running = *inReset ? cond.ifFalse : &cond.ifTrue;
-        }
+        if (inReset)
+            return {*inReset ? &cond.ifTrue : cond.ifFalse, *inReset ? cond.ifFalse : &cond.ifTrue, true};
     }
+    return {nullptr, running};
+}
+
+static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const AsyncReset* reset) {
+    ResetSplitWrites writes;
+    const auto [branch, running, split] = resetBranches(body, reset);
+    if (branch)
+        collectAssignments(*branch, writes.reset);
     writes.runningBody = running;
     if (running)
         collectGuardedAssignments(*running, {}, writes.running, writes.runningGuard);
@@ -2312,6 +2420,75 @@ static ResetSplitWrites splitAtReset(const slang::ast::Statement& body, const As
     for (const auto& write : writes.running)
         writes.runningOf[write.lhs_name].push_back(&write);
     return writes;
+}
+
+// The `iff` conditions of an event list.
+struct EventEnables {
+    std::optional<AsyncReset> other;                   // of two events the one that is not the clock, whatever its name
+    std::vector<const slang::ast::Expression*> clock;  // those that can keep a clock edge from the block
+    std::vector<const slang::ast::Expression*> others; // of `other`
+};
+
+static EventEnables eventEnables(const std::vector<EventInfo>& events, const std::string& clock,
+                                 const slang::ast::Symbol& block) {
+    EventEnables found;
+    slang::ast::EvalContext eval(block);
+    if (events.size() == 2)
+        for (const auto& event : events)
+            if (!event.signal_path.empty() && event.signal_path != clock)
+                found.other = AsyncReset{event.signal_path, event.is_posedge};
+    for (const auto& event : events) {
+        if (!event.enable || event.enable->eval(eval).isTrue())
+            continue;
+        if (found.other && event.signal_path == found.other->path)
+            found.others.push_back(event.enable);
+        else if (!found.other || valueWhileReset(*event.enable, *found.other) != false) // `iff rst_n` holds nothing
+            found.clock.push_back(event.enable);
+    }
+    return found;
+}
+
+// Adds what decides about the writes of a block besides its if and case conditions: the `iff` of an event, the
+// jumps that can skip a write and the limits of a loop.
+static void addOuterConditions(const EventEnables& enables, size_t events, const slang::ast::Statement& stmt,
+                               std::span<const AssignInfo> writes, std::vector<FFAssignInfo>& assign_infos) {
+    using namespace slang::ast;
+    if (!enables.clock.empty() || !enables.others.empty()) {
+        // The edge of the other event only gets to the reset branch.
+        const auto branches = resetBranches(stmt, enables.other ? &*enables.other : nullptr);
+        std::vector<AssignInfo> running;
+        if (branches.running && (branches.split || events == 1))
+            collectAssignments(*branches.running, running);
+        for (auto& info : assign_infos) {
+            for (const auto* enable : enables.clock)
+                info.conditions.push_back(enable);
+            if (std::ranges::find(running, info.target, &AssignInfo::target) == running.end())
+                for (const auto* enable : enables.others)
+                    info.conditions.push_back(enable);
+            else
+                for (const auto* enable : enables.clock)
+                    collectLoadGates(*enable, info.gates);
+        }
+    }
+    struct Outer {
+        std::unordered_set<const Expression*> known;
+        std::vector<const Expression*> conditions;
+    };
+    std::unordered_map<const Expression*, Outer> outer; // by target: a task can run twice
+    for (const auto& write : writes) {
+        auto& [known, conditions] = outer[write.target];
+        auto add = [&](const Expression* condition) {
+            if (known.insert(condition).second)
+                conditions.push_back(condition);
+        };
+        std::ranges::for_each(write.jumps, add);
+        for (size_t i = 0; i < write.path.size(); ++i)
+            if (!write.path[i].arm)
+                std::ranges::for_each(conditionsOf(write, i).expressions, add);
+    }
+    for (auto& info : assign_infos)
+        if (const auto found = outer.find(info.target); found != outer.end())
+            std::ranges::copy(found->second.conditions, std::back_inserter(info.conditions));
 }
 
 // Keep polarity and reject partial evidence. An OR or a nested condition
@@ -2774,13 +2951,13 @@ static std::optional<AsyncReset> asyncGuard(const slang::ast::TimingControl& tim
     for (const auto* event : list->events) {
         const auto* control = event->as_if<SignalEventControl>();
         const auto* edge = control ? &clock_detail::clockEvent(*control) : nullptr;
-        if (!edge || edge->iffCondition || (edge->edge != EdgeKind::PosEdge && edge->edge != EdgeKind::NegEdge) ||
+        if (!edge || (edge->edge != EdgeKind::PosEdge && edge->edge != EdgeKind::NegEdge) ||
             !edge->expr.type->isScalar())
             return std::nullopt;
         auto info = parseSignalEvent(*edge, scope);
         if (info.signal_path == clockPath)
-            continue;
-        if (info.signal_path.empty() || guard)
+            continue; // an `iff` here does not hold back the other event
+        if (info.signal_path.empty() || info.enable || guard)
             return std::nullopt;
         guard = AsyncReset{std::move(info.signal_path), info.is_posedge};
     }
@@ -3991,10 +4168,15 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
             // clock, recognized as a reset or not (an unrecognized name such
             // as por_n is still an asynchronous control).
             std::vector<std::string> unstated;
+            const auto enables = eventEnables(events, sens.clock_path, block);
             BlockTemporaries temps;
+            std::vector<AssignInfo> writes;
+            std::optional<BlockVariables> variables;
             StatementWrites statementWrites;
             if (inner_stmt) {
                 collectAssignedVars(*inner_stmt, assign_infos, {});
+                collectAssignments(*inner_stmt, writes);
+                addOuterConditions(enables, events.size(), *inner_stmt, writes, assign_infos);
                 const SliceWriters writers(scope, assign_infos);
                 for (auto& info : assign_infos) {
                     const auto port = dynamic.suffix(*info.target);
@@ -4012,11 +4194,12 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                 }
                 unstated = blockingWriteRoots(*inner_stmt);
                 if (!unstated.empty()) {
-                    std::vector<AssignInfo> writes;
+                    std::vector<AssignInfo> all;
                     // The call itself tells which writes only it reads.
-                    collectAssignments(body, writes);
-                    temps = blockTemporaries(writes);
+                    collectAssignments(body, all);
+                    temps = blockTemporaries(all);
                 }
+                variables.emplace(*inner_stmt, temps);
             }
             // The assignments to each variable, in order; the variables in
             // the order of their first assignment.
@@ -4217,20 +4400,16 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                     ff->own_inputs = std::ranges::count_if(ff->fanin_signals, [&](const auto& name) {
                         return name == var_name || name.starts_with(var_name + ".");
                     });
-                    // FFNode::load_condition_reads, load_condition_bits and load_gates, over the loads.
+                    std::vector<const slang::ast::Expression*> load_conditions;
                     for (const auto* ai : var_infos) {
                         if (ai->rhs_signals.empty() || ai->hold)
                             continue;
                         ff->load_gates.push_back(ai->gates);
-                        for (const auto& path : ai->condition_reads.paths)
-                            if (path != ff->async_guard.path &&
-                                std::find(ff->load_condition_reads.begin(), ff->load_condition_reads.end(), path) ==
-                                    ff->load_condition_reads.end())
-                                ff->load_condition_reads.push_back(path);
-                        for (const auto& read : ai->condition_reads.bits)
-                            if (std::ranges::find(ff->load_condition_bits, read) == ff->load_condition_bits.end())
-                                ff->load_condition_bits.push_back(read);
+                        load_conditions.insert(load_conditions.end(), ai->conditions.begin(), ai->conditions.end());
                     }
+                    if (variables)
+                        variables->addReads(load_conditions, ff->load_condition_reads, ff->load_condition_bits);
+                    std::erase(ff->load_condition_reads, ff->async_guard.path);
                     // Mark that the always_ff body was walked. If
                     // fanin_signals is empty AFTER this walk, the FF
                     // genuinely has no runtime data inputs (e.g., its
@@ -4261,8 +4440,9 @@ static void processMembers(const slang::ast::Scope& scope, const std::string& in
                                             block, unstated, statementWrites);
                     };
                     const auto shape = inner_stmt ? shapeIn(*inner_stmt) : CaptureShape{};
-                    ff->plain_capture = shape.plain;
-                    ff->copy_conditions = shape.copy_conditions;
+                    const bool gated = !enables.clock.empty();
+                    ff->plain_capture = shape.plain && !gated;
+                    ff->copy_conditions = gated ? std::vector<std::vector<SignalLevel>>{} : shape.copy_conditions;
                     if (const auto filled = temps.if_filled.find(ff->variable); filled != temps.if_filled.end())
                         ff->temporary |= filled->second ? shapeIn(*filled->second).every_clock : shape.every_clock;
                     if (varSymbol && ff->width >= 2) {

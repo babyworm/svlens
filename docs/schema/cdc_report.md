@@ -1492,15 +1492,23 @@ or a waiver handled it.
   wider, or of one that is written as a part (`s[3:1] <= ...`) counts only
   after a flop of its own has copied it. Where a flop holds other signals
   beside the request, only a copy of the request's bits counts. The stage
-  must be the condition of an `if` whose true branch holds the load, or the
-  select of a `q <= c ? a : q` hold, or one side of `&&` / `&` in it; an `else`
+  must be the condition of an `if` whose true branch holds the load, the
+  select of a `q <= c ? a : q` hold, the `iff` condition of the clock, or one
+  side of `&&` / `&` in one of these; an `else`
   branch, a `case` item, `||` or `!` does not qualify. Every other signal
-  the load conditions read must be a settled flop of the destination domain
+  the load conditions read, also in an `iff`, in the limits of a loop or in the
+  condition of a `break`, `continue` or `disable` that can skip the load, must
+  be a settled flop of the destination domain
   (the flop's own asynchronous reset aside), found by its declaration, and not
   a net, a port, a flop of another domain, a crossing's capture flop, a first
   sample of a top input or a synchronizer stage before `--sync-stages`. A field
   of a struct is found if one assignment, such as a reset, writes the struct as
-  a whole; the flops of the fields read must then be settled, too.
+  a whole; the flops of the fields read must then be settled, too. A loop
+  counter or a temporary variable of the block stands for the signals it is
+  computed from; after its loop, a counter also stands for what can end the
+  loop early or skip it. Known limit: a variable that is not `automatic`
+  and that a blocking assignment sets counts as a flop if the condition of
+  a jump reads it.
   The crossing is INFO only when `hold_check` proves that the source keeps the
   data until it is captured, and an `Ac_cdc15` CAUTION otherwise. A conditional
   capture that does not fit this pattern keeps its VIOLATION unless the same

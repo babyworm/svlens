@@ -4111,7 +4111,7 @@ std::vector<const slang::ast::AssignmentExpression*> assignmentsIn(const slang::
 }
 
 // The variables that count the passes of a loop. An initializer of several variables at once leaves a null.
-static std::vector<const slang::ast::ValueSymbol*> loopCounters(const slang::ast::Statement& stmt) {
+std::vector<const slang::ast::ValueSymbol*> loopCounters(const slang::ast::Statement& stmt) {
     using namespace slang::ast;
     std::vector<const ValueSymbol*> counters;
     if (const auto* all = stmt.as_if<ForeachLoopStatement>()) {
@@ -4127,8 +4127,7 @@ static std::vector<const slang::ast::ValueSymbol*> loopCounters(const slang::ast
     return counters;
 }
 
-// What decides how often a loop runs, except for constants and its own counters.
-static std::vector<const slang::ast::Expression*> loopLimits(const slang::ast::Statement& stmt) {
+std::vector<const slang::ast::Expression*> loopLimits(const slang::ast::Statement& stmt) {
     using namespace slang::ast;
     std::vector<const Expression*> limits;
     if (const auto* loop = stmt.as_if<ForLoopStatement>()) {
@@ -4240,7 +4239,7 @@ static void applyJumps(std::span<AssignInfo> entries, bool repeats, const slang:
 }
 
 // Adds a `break` or a similar statement as an entry without a target, so that it gets a path and conditions.
-static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments) {
+static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments, bool headers) {
     const auto start = assignments.size();
     auto assign = [&](const slang::ast::AssignmentExpression& assignment) {
         splitAssignmentTargets(assignment,
@@ -4256,6 +4255,14 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
                                    assignments.push_back(std::move(info));
                                });
     };
+    // slang has no assignment for an initializer, and takes operands that are not const.
+    auto initialize = [&](const slang::ast::VariableSymbol& symbol, const slang::ast::Expression& init) {
+        auto& nodes = symbol.getParentScope()->getCompilation();
+        auto& target = *nodes.emplace<slang::ast::NamedValueExpression>(symbol, stmt.sourceRange);
+        assign(*nodes.emplace<slang::ast::AssignmentExpression>(std::nullopt, false, symbol.getType(), target,
+                                                                const_cast<slang::ast::Expression&>(init), nullptr,
+                                                                stmt.sourceRange));
+    };
     switch (stmt.kind) {
     case slang::ast::StatementKind::VariableDeclaration: {
         const auto& symbol = stmt.as<slang::ast::VariableDeclStatement>().symbol;
@@ -4265,19 +4272,14 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
         if (!init || symbol.lifetime != slang::ast::VariableLifetime::Automatic ||
             (parent && parent->kind == slang::syntax::SyntaxKind::ForVariableDeclaration))
             break;
-        // slang has no assignment for it, and takes operands that are not const.
-        auto& nodes = symbol.getParentScope()->getCompilation();
-        auto& target = *nodes.emplace<slang::ast::NamedValueExpression>(symbol, stmt.sourceRange);
-        assign(*nodes.emplace<slang::ast::AssignmentExpression>(std::nullopt, false, symbol.getType(), target,
-                                                                const_cast<slang::ast::Expression&>(*init), nullptr,
-                                                                stmt.sourceRange));
+        initialize(symbol, *init);
         break;
     }
     case slang::ast::StatementKind::ExpressionStatement: {
         auto& exprStmt = stmt.as<slang::ast::ExpressionStatement>();
         auto& expr = exprStmt.expr;
         if (const auto task = boundTask(expr); task.body) {
-            collect(*task.body, assignments);
+            collect(*task.body, assignments, headers);
             // A substituted read consumed the new value at this edge. It
             // must not create an additional dependency on the previous Q.
             if (!task.used.empty())
@@ -4311,12 +4313,12 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     }
     case slang::ast::StatementKind::Timed: {
         auto& timed = stmt.as<slang::ast::TimedStatement>();
-        collect(timed.stmt, assignments);
+        collect(timed.stmt, assignments, headers);
         break;
     }
     case slang::ast::StatementKind::Block: {
         auto& block = stmt.as<slang::ast::BlockStatement>();
-        collect(block.body, assignments);
+        collect(block.body, assignments, headers);
         if (const slang::ast::Symbol* name = block.blockSymbol) {
             applyJumps(std::span(assignments).subspan(start), false, name);
             const auto own = std::ranges::remove(assignments.begin() + start, assignments.end(), name, disabledBlock);
@@ -4330,7 +4332,7 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
         for (auto* child : list.list) {
             const size_t before = assignments.size();
             if (child)
-                collect(*child, assignments);
+                collect(*child, assignments, headers);
             const auto* expr = child ? child->as_if<slang::ast::ExpressionStatement>() : nullptr;
             const auto count = assignments.size() - before;
             const bool group = expr && count && count <= taskBudget().statements &&
@@ -4356,17 +4358,17 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
         const auto& cond = stmt.as<slang::ast::ConditionalStatement>();
         if (isConstantChoice(cond)) {
             for (const auto* arm : liveArms(cond))
-                collect(*arm, assignments);
+                collect(*arm, assignments, headers);
             break;
         }
         for (const auto& condition : cond.conditions)
             for (const auto* assignment : assignmentsIn(*condition.expr))
                 assign(*assignment);
         const auto first = assignments.size();
-        collect(cond.ifTrue, assignments);
+        collect(cond.ifTrue, assignments, headers);
         const auto middle = assignments.size();
         if (cond.ifFalse)
-            collect(*cond.ifFalse, assignments);
+            collect(*cond.ifFalse, assignments, headers);
         for (size_t i = first; i < assignments.size(); ++i) {
             auto& write = assignments[i];
             write.outer_choice = &stmt;
@@ -4388,7 +4390,7 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
         auto guards = caseSelectors(cs);
         auto arm = [&](const slang::ast::Statement& branch) {
             const auto first = assignments.size();
-            collect(branch, assignments);
+            collect(branch, assignments, headers);
             for (size_t i = first; i < assignments.size(); ++i) {
                 assignments[i].guards.insert(assignments[i].guards.end(), guards.begin(), guards.end());
                 assignments[i].outer_choice = &stmt;
@@ -4413,8 +4415,26 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
         break;
     default:
         if (const auto* body = loopBody(stmt)) {
-            collect(*body, assignments);
+            collect(*body, assignments, headers);
             const bool repeats = !runsOnce(stmt, std::span(assignments).subspan(start));
+            if (headers) {
+                const auto* loop = stmt.as_if<slang::ast::ForLoopStatement>();
+                if (loop)
+                    for (const auto* counter : loop->loopVars)
+                        if (const auto* init = counter->getInitializer())
+                            initialize(*counter, *init);
+                std::vector<const slang::ast::Expression*> parts;
+                if (loop) {
+                    parts.assign(loop->initializers.begin(), loop->initializers.end());
+                    parts.insert(parts.end(), loop->steps.begin(), loop->steps.end());
+                    parts.push_back(loop->stopExpr);
+                } else
+                    parts = loopLimits(stmt);
+                for (const auto* part : parts)
+                    if (part)
+                        for (const auto* assignment : assignmentsIn(*part))
+                            assign(*assignment);
+            }
             applyJumps(std::span(assignments).subspan(start), repeats);
             // Those before this loop leave the loop around it.
             const auto own = std::ranges::remove_if(assignments.begin() + start, assignments.end(), [](const auto& e) {
@@ -4433,9 +4453,9 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     }
 }
 
-void collectAssignments(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments) {
+void collectAssignments(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments, bool headers) {
     const auto start = assignments.size();
-    collect(stmt, assignments);
+    collect(stmt, assignments, headers);
     applyJumps(std::span(assignments).subspan(start), false);
     std::erase_if(assignments, [](const AssignInfo& entry) { return !entry.target; });
 }

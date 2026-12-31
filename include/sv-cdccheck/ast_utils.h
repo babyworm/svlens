@@ -220,6 +220,10 @@ bool reachesNextPass(const AssignInfo& write, const BlockRead& read);
 /// part of.
 const slang::ast::ValueSymbol* writtenVariable(const slang::ast::Expression& target);
 
+/// The variables that count the passes of a `for` or `foreach` loop.
+std::vector<const slang::ast::ValueSymbol*> loopCounters(const slang::ast::Statement& stmt);
+/// What decides how often a loop runs, except for constants and its own counters.
+std::vector<const slang::ast::Expression*> loopLimits(const slang::ast::Statement& stmt);
 /// The variables that count the passes of the loops around a write.
 std::vector<const slang::ast::ValueSymbol*> loopCounters(const AssignInfo& write);
 
@@ -246,9 +250,8 @@ const slang::ast::AssignmentExpression* taskRegisterCopy(const slang::ast::Expre
 /// records which signals the RHS references. Follows blocks, if/else, case
 /// items (and default) and loop bodies, and the initializers of automatic
 /// variables, which run each time. What limits a loop, or makes a jump skip
-/// the assignment, is one of its conditions.
-void collectAssignments(const slang::ast::Statement& stmt,
-                        std::vector<AssignInfo>& assignments);
+/// the assignment, is one of its conditions. With `headers`, also those that the header of a loop makes.
+void collectAssignments(const slang::ast::Statement& stmt, std::vector<AssignInfo>& assignments, bool headers = false);
 
 /// Whether an always block declares it. Its path can also be that of a register outside the block.
 bool isBlockLocal(const slang::ast::ValueSymbol& symbol);

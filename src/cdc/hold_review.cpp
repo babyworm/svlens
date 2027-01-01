@@ -537,8 +537,24 @@ static bool canReach(BitModel& model, const Word& source, Bit bit, Effort& effor
     return !unaffected;
 }
 
+// Whether two bits of a source that reaches the receiver bit do so.
+static bool twoCanReach(BitModel& model, Word source, Bit bit, Effort& effort) {
+    // Most often the logic names a single one.
+    source = model.readBy(bit, source);
+    effort.spend(source.size());
+    while (source.size() > 1) {
+        const auto middle = source.begin() + std::ssize(source) / 2;
+        Word low(source.begin(), middle), high(middle, source.end());
+        const bool first = canReach(model, low, bit, effort), second = canReach(model, high, bit, effort);
+        if (first == second)
+            return first;
+        source = first ? std::move(low) : std::move(high);
+    }
+    return false;
+}
+
 // Which inputs of one receiver never reach it. Without `all`, there is no answer if two of them can reach the same bit.
-// shortcut: all bits share one budget, so an array of more than about 8000 bits behind arithmetic can go without an
+// shortcut: all bits share one budget, so a receiver of several thousand bits behind arithmetic can go without an
 // answer. Ask input by input if that occurs in practice.
 std::optional<SyncVerifier::Reach> SyncVerifier::absentInputs(const std::vector<const FFEdge*>& inputs,
                                                               bool all) const {
@@ -552,7 +568,9 @@ std::optional<SyncVerifier::Reach> SyncVerifier::absentInputs(const std::vector<
             if (sources.push_back(registerBits(model, *input->source)); sources.back().empty())
                 return std::nullopt;
         const auto receiver = registerBits(model, *inputs[0]->dest);
-        std::vector<bool> used(inputs.size());
+        std::vector<bool> used(inputs.size()), mixed(inputs.size());
+        for (size_t i = 0; all && i < inputs.size(); ++i)
+            mixed[i] = mixesOwnBits(*inputs[i]);
         Reach reach;
         for (const Bit bit : receiver) {
             if (model.graph.node(bit).kind != BitGraph::Kind::Register)
@@ -562,7 +580,7 @@ std::optional<SyncVerifier::Reach> SyncVerifier::absentInputs(const std::vector<
                 // Once a bit is shared, only an input that has reached nothing yet matters.
                 if ((reach.shared && used[i]) || !canReach(model, sources[i], bit, effort))
                     continue;
-                reach.shared |= taken;
+                reach.shared = reach.shared || taken || (mixed[i] && twoCanReach(model, sources[i], bit, effort));
                 if (reach.shared && !all)
                     return std::nullopt;
                 taken = used[i] = true;

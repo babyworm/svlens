@@ -400,6 +400,8 @@ struct FFNode {
     // to its element width, so the depth is what tells it apart from
     // a register of the same width.
     int storage_depth = 0;
+    // Written at an index that comes from a register or a port.
+    bool addressed = false;
     // The sampled value depends on a top input without an intervening FF.
     bool samples_input = false;
     // Unmodified top input or a single input bit, before adding the assignment guards.

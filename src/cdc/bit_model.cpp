@@ -2421,7 +2421,11 @@ struct BitModel::Impl {
             if (stack.size() > height)
                 continue;
             const auto a = get(n.a), b = get(n.b);
-            if (n.kind == Kind::And) {
+            // Logic without a split bit keeps its value. Taking it apart makes a wide comparison too large.
+            const auto same = [&](Bit y) { return get(y).one == y && get(y).zero == (y ^ 1); };
+            if (same(n.a) && same(n.b) && (n.kind != Kind::Mux || same(n.c))) {
+                known[x] = {x, x ^ 1};
+            } else if (n.kind == Kind::And) {
                 known[x] = {g.both(a.one, b.one), g.either(a.zero, b.zero)};
             } else {
                 // a ^ b selects ~b or b.
@@ -2464,6 +2468,17 @@ struct BitModel::Impl {
         // A reset that gates the clock is a use of its own.
         LevelMap free;
         return std::ranges::all_of(events, [&](Bit event) { return settled(event, free); }) && settled(data, inactive);
+    }
+
+    Word readBy(Bit leaf, const Word& bits) {
+        const auto& clock = clocking(leaf);
+        Word roots = clock.controls, out;
+        roots.insert(roots.end(), {clock.edge, clock.gate, ungated(leaf)});
+        if (clock.problem || !resolved(roots, MaxNodes))
+            return bits;
+        const auto leaves = leavesIn(std::move(roots));
+        std::ranges::copy_if(bits, std::back_inserter(out), [&](Bit bit) { return leaves.contains(bit & ~Bit(1)); });
+        return out;
     }
 
     std::unordered_set<Bit> leavesIn(Word todo) {
@@ -2831,6 +2846,10 @@ bool BitModel::resolved(const ValueSymbol& symbol, size_t budget) {
 
 bool BitModel::unaffectedBy(const Word& bits, Bit leaf, size_t& steps) {
     return impl_->unaffectedBy(bits, leaf, steps);
+}
+
+Word BitModel::readBy(Bit leaf, const Word& bits) {
+    return impl_->readBy(leaf, bits);
 }
 
 Word BitModel::value(const ValueSymbol& symbol) {

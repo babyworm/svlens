@@ -174,6 +174,9 @@ public:
     /// Whether no use of these register bits can reach the clock, gate or D input of a register bit, even if the uses
     /// settle separately. Asynchronous controls count as inactive. False when the logic is not fully known.
     bool unaffectedBy(const Word& bits, Bit leaf, size_t& steps);
+    /// Those of the register bits that the clock, gate, controls or D input of a register bit read. All of them when the
+    /// logic is not fully known.
+    Word readBy(Bit leaf, const Word& bits);
 
     /// Resolve an expression through its RTL drivers. Unsupported expressions give no result.
     Word value(const slang::ast::Expression& expr);

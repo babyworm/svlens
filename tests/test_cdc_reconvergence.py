@@ -3041,6 +3041,134 @@ assign q = t[0];
                 with self.subTest(load=load, one=one, two=two, declared=declared):
                     self.assertEqual(verdicts[-1], expected or verdicts[0])
 
+    def test_first_stage_of_two_bits_of_one_register(self):
+        """Two bits of a word that one block writes are as many inputs as two registers."""
+        word = "logic [3:0] v; always_ff @(posedge clk_a) v <= {d, e, ~d, ~e};"
+        rows = "logic v[4]; always_ff @(posedge clk_a) for (int i = 0; i < 4; i++) v[i] <= d ^ (e & i[0]);"
+        gray = ("logic [3:0] n, v; wire [3:0] m = n + 1; always_ff @(posedge clk_a or negedge rst_n) "
+                "if (!rst_n) begin n <= 0; v <= 0; end else begin n <= m; v <= m ^ (m >> 1); end")
+        for source in (word, rows, gray):
+            for width, mixture, load in (
+                (1, True, "if (r) s <= v[0]; else s <= v[1]; t <= s;"),
+                (1, True, "case (n2) 0: s <= v[0]; 1: s <= v[1]; default: s <= v[2]; endcase t <= s;"),
+                (2, True, "s[1] <= v[3]; if (r) s[0] <= v[0]; else s[0] <= v[1]; t <= s;"),
+                (2, True, "if (r) s <= {v[1], v[0]}; else s <= {v[0], v[1]}; t <= s;"),
+                (2, True, "if (r) s <= {s[0], v[0]}; else s <= {s[0], v[1]}; t <= s[1];"),
+                (1, False, "if (r) s <= v[1]; else s <= v[1]; t <= s;"),
+                (1, False, "if (r) s <= v[1]; t <= s;"),
+                (2, False, "s[0] <= v[1]; s[1] <= v[0]; t <= s;"),
+                (2, False, "for (int i = 0; i < 2; i++) s[i] <= v[1 - i]; t <= s;"),
+                # What a tied wire or a later write drops is no input.
+                (1, False, "if (tied) s <= v[0]; else s <= v[1]; t <= s;"),
+                (1, False, "s <= v[0]; s <= v[1]; t <= s;"),
+                (1, False, "if (sel) begin if (!sel) s <= v[1]; end else if (sel) s <= v[0]; t <= s;"),
+                (2, False, "if (tied) s <= {s[0], v[0]}; else s <= {s[0], v[1]}; t <= s[1];"),
+            ):
+                with self.subTest(source=source, load=load):
+                    found = self.run_cdc(f"""
+{source}
+wire tied = 0;
+logic [{width - 1}:0] s, t;
+logic [1:0] n2;
+always_ff @(posedge clk_b) begin {load} r <= sel; n2 <= n2 + 1; end
+assign q = ^t;
+""", extended=False)
+                    verdicts = {c["category"] for c in found if c["dest"] == "top.s"}
+                    self.assertTrue(verdicts)
+                    self.assertEqual(verdicts == {"VIOLATION"}, mixture)
+                    if source == gray and not mixture:
+                        self.assertEqual(verdicts, {"INFO"})
+
+    def test_deselected_bits_behind_wide_logic(self):
+        """The size of an enable does not hide that a tied wire drops one of the inputs."""
+        for declared, a, b in (("logic [7:0] v; always_ff @(posedge clk_a) v <= {v, d};", "v[3:0]", "v[7:4]"),
+                               ("logic [3:0] a, b; always_ff @(posedge clk_a) begin a <= {a, d}; b <= {b, e}; end",
+                                "a", "b")):
+            for enable in ("x == y", "x > y", "^x", "x + y > 77"):
+                with self.subTest(a=a, enable=enable):
+                    rows = self.run_cdc(f"""
+{declared}
+wire tied = 0;
+logic [31:0] x, y;
+logic [3:0] s, t;
+always_ff @(posedge clk_b) begin
+    x <= x + 1; y <= y + 3; t <= s;
+    if ({enable}) begin if (tied) s <= {a}; else s <= {b}; end
+end
+assign q = ^t;
+""", extended=False)
+                    verdicts = {c["category"] for c in rows if c["dest"] == "top.s"}
+                    self.assertIn("CAUTION", verdicts)
+                    self.assertNotIn("VIOLATION", verdicts)
+
+    def test_fixed_words_of_a_fifo(self):
+        """The read pointer may choose between fixed words of a memory, so that is no VIOLATION as for other registers."""
+        for load in (
+            "if (r) s <= mem[0]; else s <= mem[1];",
+            "if (rg != w2) case (rp[1:0]) 0: s <= mem[0]; 1: s <= mem[1]; 2: s <= mem[2]; default: s <= mem[3]; "
+            "endcase",
+        ):
+            for write, second, expected, *change in (
+                ("mem[wp[1:0]] <= {8{e}};", "t <= s;", ("CAUTION", "Ac_cdc04")),
+                ("mem[wp[1:0]] <= {8{e}};", "", ("INFO", "Ac_cdc01")),
+                # The address of these is not that of the register.
+                ("mem <= next;", "t <= s;", ("CAUTION", "Ac_cdc04")),
+                ("mem <= next;", "t <= s;", ("CAUTION", "Ac_cdc04"), "gated clock"),
+                ("mem <= next;", "t <= s;", ("CAUTION", "Ac_cdc04"), "Johnson pointers"),
+                ("case (wp[1:0]) 0: mem[0] <= {8{e}}; 1: mem[1] <= {8{e}}; 2: mem[2] <= {8{e}}; "
+                 "default: mem[3] <= {8{e}}; endcase", "t <= s;", ("CAUTION", "Ac_cdc04")),
+            ):
+                with self.subTest(load=load, write=write, second=second, change=change):
+                    code = ("{{{0}g[1:0], ~{0}g[2]}}" if "Johnson pointers" in change
+                            else "({0}p + 3'd1) ^ (({0}p + 3'd1) >> 1)")
+                    rows = self.run_cdc(f"""
+logic [7:0] mem[4], next[4], s, t;
+logic [2:0] wp, wg, rp, rg, w1, w2, g1, g2;
+logic open;
+wire push = d && wg != {{~g2[2:1], g2[0]}};
+always_comb begin next = mem; next[wp[1:0]] = {{8{{e}}}}; end
+always_ff @(posedge clk_a or negedge rst_n)
+    if (!rst_n) begin wp <= 0; wg <= 0; g1 <= 0; g2 <= 0; end
+    else begin
+        g1 <= rg; g2 <= g1;
+        if (push) begin
+            wp <= wp + 1; wg <= {code.format("w")};
+        end
+    end
+always_latch if (!clk_a) open = push;
+wire gated = clk_a & open;
+always_ff @(posedge {"gated" if "gated clock" in change else "clk_a"}) if (push) begin {write} end
+always_ff @(posedge clk_b or negedge rst_n)
+    if (!rst_n) begin rp <= 0; rg <= 0; w1 <= 0; w2 <= 0; end
+    else begin
+        w1 <= wg; w2 <= w1;
+        if (rg != w2) begin rp <= rp + 1; rg <= {code.format("r")}; end
+    end
+always_ff @(posedge clk_b) begin r <= sel; {load} {second} end
+assign q = ^{"t" if second else "s"};
+""", extended=False)
+                    self.assertEqual([(c["category"], c["rule"]) for c in rows if c["dest"] == "top.s"], [expected])
+
+    def test_array_written_in_a_loop(self):
+        """A loop that writes each element is no memory. One with a runtime address is, and stays a CAUTION."""
+        for write, category in (
+            ("for (int i = 0; i < 4; i++) v[i] <= a[i];", "VIOLATION"),
+            ("if (e) for (int i = 0; i < 4; i++) v[i] <= a[i];", "VIOLATION"),
+            ("for (int i = 0; i < 4; i++) if (i == 0) v[i] <= d; else v[i] <= v[i - 1];", "VIOLATION"),
+            ("v[k] <= a[0];", "CAUTION"),
+        ):
+            with self.subTest(write=write):
+                rows = self.run_cdc(f"""
+logic v[4], s, t;
+logic [3:0] a;
+logic [1:0] k;
+always_ff @(posedge clk_a) begin a <= {{a[2:0], d}}; k <= k + 1; end
+always_ff @(posedge clk_a) begin {write} end
+always_ff @(posedge clk_b) begin if (sel) s <= v[0]; else s <= v[1]; t <= s; end
+assign q = t;
+""", extended=False)
+                self.assertEqual([c["category"] for c in rows if c["dest"] == "top.s"], [category])
+
     def test_deselected_part_of_an_array_beside_logic(self):
         """What a tied wire deselects does not turn the logic of the other inputs into a mixture."""
         for load, expected in (("if (tied) s <= v[0]; else s <= v[1] & v[2];", ["CAUTION", "CAUTION", "INFO"]),

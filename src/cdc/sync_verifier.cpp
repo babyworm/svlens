@@ -211,16 +211,53 @@ bool SyncVerifier::isSyncCopy(const FFEdge& edge, const ClockDomain* launch) con
              (isSingleSourceFF(edge.dest) || (edge.dest->fanin_signals.size() > 1 && !isMixture(*edge.dest)))));
 }
 
+static int sourceAt(const BitRoute& route, int dest) {
+    return route.src_lo + (route.broadcast ? 0 : dest - route.dst_lo);
+}
+
+// The routes of a loop or an array copy give every lane the whole range.
+static bool isExact(const BitRoute& route) {
+    return !route.control && (route.positional || route.broadcast);
+}
+
+static bool overlap(const BitRoute& a, const BitRoute& b) {
+    return a.dst_lo < b.dst_hi && b.dst_lo < a.dst_hi;
+}
+
+// Whether two exact routes from one flop bring different bits of it to the same place.
+static bool takeDifferentBits(const BitRoute& a, const BitRoute& b) {
+    // Compare the actual source at the common positions. An aligned
+    // slice advances, while every bit of a broadcast reads one source.
+    const int lo = std::max(a.dst_lo, b.dst_lo);
+    return overlap(a, b) && (sourceAt(a, lo) != sourceAt(b, lo) ||
+                             (a.broadcast != b.broadcast && std::min(a.dst_hi, b.dst_hi) - lo > 1));
+}
+
+// As in `if (r) s <= v[0]; else s <= v[1];`.
+bool SyncVerifier::mixesOwnBits(const FFEdge& input) {
+    auto routes = input.bit_routes;
+    std::erase_if(routes, [](const BitRoute& route) { return !isExact(route); });
+    std::ranges::sort(routes, {}, &BitRoute::dst_lo);
+    for (auto a = routes.begin(); a != routes.end(); ++a)
+        for (auto b = a + 1; b != routes.end() && b->dst_lo < a->dst_hi; ++b)
+            if (takeDifferentBits(*a, *b))
+                return true;
+    return false;
+}
+
 bool SyncVerifier::mixesOneName(const FFNode& ff) const {
     const auto it = data_to_.find(&ff);
-    return isSingleSourceFF(&ff) && it != data_to_.end() && it->second.size() > 1 &&
-           std::ranges::any_of(it->second, [&](const FFEdge* input) {
-               // Behind logic the name can be that of a wire, which Ac_cdc02 reports.
-               return !input->has_comb_logic && !input->indexed_read &&
-                      std::ranges::any_of(input->bit_routes, [&](const BitRoute& bits) {
-                          return sharesDestBits(ff, *input->source, bits);
-                      });
-           });
+    if (!isSingleSourceFF(&ff) || it == data_to_.end() || one_source_.contains(&ff))
+        return false;
+    return std::ranges::any_of(it->second, [&](const FFEdge* input) {
+        // Behind logic the name can be that of a wire, which Ac_cdc02 reports.
+        if (input->has_comb_logic || input->indexed_read)
+            return false;
+        if (it->second.size() == 1)
+            return mixesOwnBits(*input);
+        return std::ranges::any_of(input->bit_routes,
+                                   [&](const BitRoute& bits) { return sharesDestBits(ff, *input->source, bits); });
+    });
 }
 
 bool SyncVerifier::isMixture(const FFNode& ff) const {
@@ -236,10 +273,6 @@ bool SyncVerifier::isMixture(const FFNode& ff) const {
                    });
         });
     return known->second;
-}
-
-static int sourceAt(const BitRoute& route, int dest) {
-    return route.src_lo + (route.broadcast ? 0 : dest - route.dst_lo);
 }
 
 // A competing input is structural evidence. A copy requires the verified
@@ -302,29 +335,19 @@ bool SyncVerifier::sharesDestBits(const FFEdge& edge) const {
 }
 
 bool SyncVerifier::sharesDestBits(const FFNode& dest, const FFNode& source, const BitRoute& route) const {
-    // The routes of a loop or an array copy give every lane the whole range.
-    if (route.control || (!route.positional && !route.broadcast))
+    if (!isExact(route))
         return false;
     auto overlaps = [&](int lo, int hi) { return route.dst_lo < hi && lo < route.dst_hi; };
     auto other = [&](const FFNode* from, const BitRoute& b) {
-        if (!overlaps(b.dst_lo, b.dst_hi))
-            return false;
-        if (from != &source)
-            return true;
-        // Compare the actual source at the common positions. An aligned
-        // slice advances, while every bit of a broadcast reads one source.
-        const int lo = std::max(route.dst_lo, b.dst_lo);
-        return sourceAt(route, lo) != sourceAt(b, lo) ||
-               (route.broadcast != b.broadcast && std::min(route.dst_hi, b.dst_hi) - lo > 1);
+        return from == &source ? takeDifferentBits(route, b) : overlap(route, b);
     };
     if (std::ranges::any_of(dest.own_routes, [&](const BitRoute& b) { return other(&dest, b); }) ||
         std::ranges::any_of(dest.outside_data, [&](const auto& bits) { return overlaps(bits.first, bits.second); }))
         return true;
     const auto it = data_to_.find(&dest);
     return it != data_to_.end() && std::ranges::any_of(it->second, [&](const FFEdge* input) {
-               return std::ranges::any_of(input->bit_routes, [&](const BitRoute& b) {
-                   return !b.control && (b.positional || b.broadcast) && other(input->source, b);
-               });
+               return std::ranges::any_of(input->bit_routes,
+                                          [&](const BitRoute& b) { return isExact(b) && other(input->source, b); });
            });
 }
 
@@ -1350,6 +1373,7 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
     data_to_.clear();
     edge_to_.clear();
     mixtures_.clear();
+    one_source_.clear();
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> guards_to;
     for (auto& edge : edges_) {
         if (edge.source) {
@@ -1401,27 +1425,47 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         return gate;
     };
 
+    // Gray encoding and async reset checks use the same reset aliases.
+    reset_predecessors_ = direct;
+    if (clock_db_) {
+        addPredecessors(reset_predecessors_, clock_db_->reset_inversions, true);
+        addPredecessors(reset_predecessors_, clock_db_->reset_selected_aliases);
+    }
+
     // What never arrives does not feed a first stage, such as a value that a tied wire deselects.
     std::unordered_set<const FFEdge*> absent;
     std::unordered_set<const FFNode*> stages_seen;
+    std::unordered_map<const FFNode*, bool> memories;
     for (const auto& crossing : crossings_) {
         const auto found = ff_by_path_.find(crossing.dest_signal);
         if (found == ff_by_path_.end() || !stages_seen.insert(found->second).second)
             continue;
         const auto& dest = *found->second;
         const auto it = data_to_.find(&dest);
-        if (it == data_to_.end() || it->second.size() < 2 || !(isMixture(dest) || mixesOneName(dest)))
+        const bool one_name = mixesOneName(dest), one_input = it != data_to_.end() && it->second.size() == 1;
+        if (it == data_to_.end() || !(one_name || (!one_input && isMixture(dest))))
             continue;
-        const auto reach = absentInputs(it->second, mixesOneName(dest));
+        if (one_input) {
+            const auto [memory, added] = memories.try_emplace(it->second[0]->source);
+            if (added)
+                memory->second = isMemory(*memory->first);
+            if (memory->second) {
+                one_source_.insert(&dest);
+                continue;
+            }
+        }
+        const auto reach = absentInputs(it->second, one_name);
         if (!reach)
             continue;
-        absent.insert(reach->absent.begin(), reach->absent.end());
+        // An only input that never arrives is no mixture, either.
+        if (!one_input)
+            absent.insert(reach->absent.begin(), reach->absent.end());
         std::erase_if(it->second, [&](const FFEdge* input) { return absent.contains(input); });
         mixtures_.erase(&dest);
         // A loop can give each bit another element of an array. Its routes do not tell which one.
-        if (!reach->shared && mixesOneName(dest) && !dest.self_shift && dest.own_routes.empty() &&
-            dest.outside_data.empty())
-            mixtures_[&dest] = false;
+        if (!reach->shared && one_name &&
+            (one_input || (!dest.self_shift && dest.own_routes.empty() && dest.outside_data.empty())))
+            one_source_.insert(&dest);
     }
 
     // Phase 1: Detect sync patterns (existing)
@@ -1597,13 +1641,6 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
     // Phase 2b: Data captured under a synchronized enable (before
     // reconvergence, which does not count it as an independent crossing).
     detectSyncedEnableCapture();
-
-    // Gray encoding and async reset checks use the same reset aliases.
-    reset_predecessors_ = std::move(direct);
-    if (clock_db_) {
-        addPredecessors(reset_predecessors_, clock_db_->reset_inversions, true);
-        addPredecessors(reset_predecessors_, clock_db_->reset_selected_aliases);
-    }
 
     // Phase 3: Detect reconvergence. Bit-level analysis only flags
     // crossings whose bits actually meet downstream; the legacy
@@ -1955,6 +1992,30 @@ bool isUnderScope(const std::string& path, const std::string& scope) {
 }
 
 } // namespace
+
+bool SyncVerifier::isMemory(const FFNode& ff) {
+    if (ff.addressed)
+        return true;
+    const auto scope = parentPath(ff.hier_path), outer = parentPath(scope);
+    std::unordered_set<const FFNode*> pointers;
+    for (const auto& c : crossings_) {
+        const auto parent = parentPath(c.source_signal);
+        if (parent.empty() || (parent != scope && parent != outer))
+            continue;
+        const auto it = ff_by_path_.find(c.source_signal);
+        if (it == ff_by_path_.end() || it->second == &ff || pointers.contains(it->second))
+            continue;
+        const auto& source = *it->second;
+        if (!source.twisted_ring && !isGrayCounter(source) && !grayRingSize(source))
+            continue;
+        if (std::ranges::any_of(pointers, [&](const FFNode* other) {
+                return other->width == source.width && !sameCaptureDomain(other->domain, source.domain);
+            }))
+            return true;
+        pointers.insert(&source);
+    }
+    return false;
+}
 
 void SyncVerifier::detectAsyncFifoStructures() {
     // An async FIFO's data path is unsynchronized by design: the memory

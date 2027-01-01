@@ -116,7 +116,7 @@ private:
     std::optional<int> directCaptureBit(const FFEdge& incoming) const;
     struct Reach {
         std::vector<const FFEdge*> absent;
-        bool shared = false; // two inputs can reach the same bit
+        bool shared = false; // two inputs, or with `all` two bits of one, can reach the same bit
     };
     std::optional<Reach> absentInputs(const std::vector<const FFEdge*>& inputs, bool all) const;
     bool selectorAbsent(const FFEdge& control) const;
@@ -144,6 +144,11 @@ private:
     /// of another bit as in `q <= s[i]`, or of the register itself.
     bool sharesDestBits(const FFEdge& edge) const;
     bool sharesDestBits(const FFNode& dest, const FFNode& source, const BitRoute& route) const;
+    /// The same for two bits of the one input.
+    static bool mixesOwnBits(const FFEdge& input);
+    /// Whether an address can select between the words of this flop: it is written at one, or its scope has the pointers
+    /// of a FIFO. Broader than detectAsyncFifoStructures(), as this only keeps a CAUTION from becoming a VIOLATION.
+    bool isMemory(const FFNode& ff);
 
     /// Find the FFEdge that connects source to dest (for comb logic check)
     const FFEdge* findEdge(const std::string& source_signal,
@@ -352,6 +357,9 @@ private:
     std::unordered_map<const FFNode*, std::unordered_map<std::string, const FFEdge*>> edge_to_;
     /// The answers of isMixture(), as a wide word has a crossing for each bit.
     mutable std::unordered_map<const FFNode*, bool> mixtures_;
+    /// Flops that mixesOneName() leaves out: each bit provably takes one bit of a single name, or the source is a
+    /// memory (isMemory).
+    std::unordered_set<const FFNode*> one_source_;
     std::unordered_map<std::string, std::vector<std::pair<std::string, bool>>> reset_predecessors_;
 
     struct PointerLogic;

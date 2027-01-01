@@ -5358,8 +5358,11 @@ bool traceAssignment(const AssignInfo& assign, FFNode* dest, const std::unordere
         collectIndexReads(*assign.target, indices);
         // A bounded loop can still be an unconditional bit-for-bit copy.
         indexed = !dest->plain_capture && !indices.empty();
+        const bool read = std::exchange(picked, false);
         for (const auto& index : indices)
             push(index, {slice, false, true, "index"});
+        dest->addressed |= picked;
+        picked |= read;
     }
     const bool indexed_read = picked; // an index in a condition picks no value
     for (const auto* guard : assign.guards) {

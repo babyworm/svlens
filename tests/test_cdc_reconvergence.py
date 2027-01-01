@@ -3001,6 +3001,180 @@ assign q = t[0];
                 self.assertEqual({(c["category"], c.get("sync_stages")) for c in rows if c["dest"] == "top.s"},
                                  {expected})
 
+    def test_first_stage_of_two_parts_of_one_array(self):
+        """Flops that share the name of an array are as many inputs as two registers with names of their own."""
+        fields = ("struct {{logic [{0}:0] x, y;}} v[2]; "
+                  "always_ff @(posedge clk_a) begin ONE <= {{2{{d}}}}; TWO <= {{e, d}}; end")
+        packed = fields.replace("struct", "struct packed")
+        lanes = ("logic [{0}:0] v[2]; for (genvar i = 0; i < 2; i++) begin : g "
+                 "always_ff @(posedge clk_a) v[i] <= {{e, d}}; end")
+        plain = "logic [{0}:0] a, b; always_ff @(posedge clk_a) begin a <= {{2{{d}}}}; b <= {{e, d}}; end"
+        bad = {("VIOLATION", None)}
+        for width, load, expected in (
+            (1, "if (r) s <= ONE; else s <= TWO;", bad),
+            (1, "s <= ONE; if (r) s <= TWO;", bad),
+            (1, "case (r) 0: s <= ONE; default: s <= TWO; endcase", bad),
+            (2, "if (r) s <= ONE; else s <= TWO;", bad),
+            (1, "if (r) s <= ONE; else s <= ONE;", {("INFO", 2)}),
+            (1, "if (r) s <= ONE; else s <= 0;", {("INFO", 2)}),
+            (2, "s[0] <= ONE[0]; s[1] <= TWO[1];", None),
+            # A branch that is never taken is no input.
+            (1, "case (P) 0: s <= ONE; default: s <= TWO; endcase", {("INFO", 2)}),
+            (1, "s <= ONE; case (P) 0: s <= TWO; endcase", {("INFO", 2)}),
+            (1, "if (n + 1 < k) case (P) 0: s <= ONE; default: s <= TWO; endcase", {("INFO", 2)}),
+            (1, "if (n + 1 < k) case (I) 0: s <= ONE; default: s <= TWO; endcase", {("INFO", 2)}),
+            (1, "if (n + 1 < k) case (I) inside [2:3]: s <= ONE; default: s <= TWO; endcase", {("INFO", 2)}),
+            (1, "if (tied) s <= ONE; else s <= TWO;", {("INFO", None), ("INFO", 2)}),
+            (2, "case (P) 0: s <= {ONE[1], TWO[0]}; default: s <= {TWO[1], ONE[0]}; endcase", {("CAUTION", 2)}),
+            (2, "case (I) 0: s <= {ONE[1], TWO[0]}; default: s <= {TWO[1], ONE[0]}; endcase", {("CAUTION", 2)}),
+        ):
+            verdicts = []
+            for declared, one, two in ((plain, "a", "b"), (fields, "v[0].x", "v[0].y"), (fields, "v[0].x", "v[1].x"),
+                                       (packed, "v[0].x", "v[0].y"), (packed, "v[1].y", "v[0].x"),
+                                       (lanes, "v[0]", "v[1]")):
+                text = (declared.format(width - 1) + f" localparam P = 1; localparam int I = 1; wire tied = 0; "
+                        f"logic [{width - 1}:0] s, t; logic [7:0] n, k; "
+                        f"always_ff @(posedge clk_b) begin {load} t <= s; r <= sel; n <= k; k <= k + 3; end "
+                        "assign q = ^t;")
+                rows = self.run_cdc(text.replace("ONE", one).replace("TWO", two), extended=False)
+                verdicts.append({(c["category"], c.get("sync_stages")) for c in rows if c["dest"] == "top.s"})
+                with self.subTest(load=load, one=one, two=two, declared=declared):
+                    self.assertEqual(verdicts[-1], expected or verdicts[0])
+
+    def test_deselected_part_of_an_array_beside_logic(self):
+        """What a tied wire deselects does not turn the logic of the other inputs into a mixture."""
+        for load, expected in (("if (tied) s <= v[0]; else s <= v[1] & v[2];", ["CAUTION", "CAUTION", "INFO"]),
+                               ("if (r) s <= v[0]; else s <= v[1] & v[2];", ["VIOLATION"] * 3)):
+            with self.subTest(load=load):
+                rows = self.run_cdc(f"""
+logic v[3];
+wire tied = 0;
+logic s, t;
+for (genvar i = 0; i < 3; i++) begin : g always_ff @(posedge clk_a) v[i] <= d ^ (e & i[0]); end
+always_ff @(posedge clk_b) begin {load} t <= s; r <= sel; end
+assign q = t;
+""", extended=False)
+                self.assertEqual(sorted(c["category"] for c in rows if c["dest"] == "top.s"), expected)
+
+    def test_constant_case(self):
+        """Only the arm that always runs counts, in clocked and combinational blocks."""
+        for text, expected in (
+            ("case (P) 0: s <= a; 1: s <= b; endcase", {"b"}),
+            ("case (P) 0: s <= a; endcase if (r) s <= b;", {"b"}),
+            ("case (P) 0, 1: s <= a; default: s <= b; endcase", {"a"}),
+            ("casez (2'(P)) 2'b1?: s <= a; 2'b0?: s <= b; endcase", {"b"}),
+            ("casex (2'(P)) 2'bx1: s <= a; default: s <= b; endcase", {"a"}),
+            ("case (1'b1) P == 0: s <= a; P == 1: s <= b; endcase", {"b"}),
+            ("case (I) 0: s <= a; default: s <= b; endcase", {"b"}),
+            ("case (I + 1) 2: s <= a; default: s <= b; endcase", {"a"}),
+            ("case (B) 1'b0: s <= a; default: s <= b; endcase", {"b"}),
+            ("case (E) OFF: s <= a; ON: s <= b; endcase", {"b"}),
+            ('case (S) "SLOW": s <= a; default: s <= b; endcase', {"b"}),
+            ("case (I) inside [0:1]: s <= a; default: s <= b; endcase", {"a"}),
+            ("case (I) inside 0, [2:3]: s <= a; default: s <= b; endcase", {"b"}),
+            ("case (I) 1: case (P) 0: s <= a; default: s <= b; endcase default: s <= a; endcase", {"b"}),
+            ("case (r) 0: s <= a; default: s <= b; endcase", {"a", "b"}),
+            ("case (P) r: s <= a; default: s <= b; endcase", {"a", "b"}),
+        ):
+            for block in ("always_ff @(posedge clk_b) begin {} end",
+                          "logic n; always_comb begin n = s; {} end always_ff @(posedge clk_b) s <= n;"):
+                with self.subTest(text=text, block=block):
+                    body = block.format(text if "always_comb" not in block else text.replace("s <=", "n ="))
+                    rows = self.run_cdc(f"""
+typedef enum logic [1:0] {{OFF, ON}} mode;
+localparam P = 1; localparam int I = 1; localparam bit B = 1; localparam mode E = ON; localparam string S = "FAST";
+logic a, b, s, t;
+always_ff @(posedge clk_a) begin a <= d; b <= e; end
+{body}
+always_ff @(posedge clk_b) begin t <= s; r <= sel; end
+assign q = t;
+""", extended=False)
+                    self.assertEqual({c["source"].removeprefix("top.") for c in rows if c["dest"] == "top.s"}, expected)
+
+    def test_loop_that_copies_from_another_domain(self):
+        """A single loop with fixed bounds and no jumps has no runtime address."""
+        for load, category in (
+            ("for (int i = 0; i < 2; i++) s[i] <= v[i];", "CAUTION"),
+            ("if (r) for (int i = 0; i < 2; i++) s[i] <= v[1 - i];", "CAUTION"),
+            ("if (!rst_n) s <= 0; else for (int i = 0; i < 2; i++) s[i] <= v[i];", "CAUTION"),
+            ("for (int i = 0; i < 2; i++) case (I) 0: s[i] <= 0; default: s[i] <= v[i]; endcase", "CAUTION"),
+            ("for (int i = 0; i < 2; i++) if (r) s[i] <= v[i]; else s[i] <= v[1 - i];", "VIOLATION"),
+            ("s[r] <= v[0]; s[!r] <= v[1];", "VIOLATION"),
+        ):
+            with self.subTest(load=load):
+                rows = self.run_cdc(f"""
+localparam int I = 1;
+logic v[2];
+logic [1:0] s, t;
+always_ff @(posedge clk_a) v[0] <= d;
+always_ff @(posedge clk_a) v[1] <= e;
+always_ff @(posedge clk_b) begin {load} end
+always_ff @(posedge clk_b) begin t <= s; r <= sel; end
+assign q = ^t;
+""", extended=False)
+                self.assertEqual([c["category"] for c in rows if c["dest"] == "top.s"], [category] * 2)
+
+    def test_loop_with_one_pass(self):
+        for load in ("s[i] <= v[i];", "case (I) 0: s[i] <= 0; default: s[i] <= v[i]; endcase"):
+            with self.subTest(load=load):
+                row, = self.run_cdc(f"""
+localparam int I = 1;
+logic v[1];
+logic [0:0] s, t;
+always_ff @(posedge clk_a) v[0] <= d;
+always_ff @(posedge clk_b) begin for (int i = 0; i < 1; i++) {load} t <= s; end
+assign q = t;
+""", extended=False)
+                self.assertEqual((row["category"], row["sync_stages"]), ("INFO", 2))
+
+    def test_constant_case_in_the_loop_of_the_second_stage(self):
+        for choice in ("case (I) 0: t[i] <= 0; default: t[i] <= s[3 - i]; endcase", "if (r) t[i] <= s[3 - i];"):
+            with self.subTest(choice=choice):
+                row, = self.run_cdc(f"""
+localparam int I = 1;
+logic [3:0] v, s, t;
+always_ff @(posedge clk_a) v <= {{v, d}};
+always_ff @(posedge clk_b) begin s <= v; r <= sel; for (int i = 0; i < 4; i++) {choice} end
+assign q = ^t;
+""", extended=False)
+                self.assertEqual((row["category"], row["rule"], row["sync_type"]), ("CAUTION", "Ac_cdc04", "two_ff"))
+
+    def test_loop_that_gives_each_bit_an_element(self):
+        """One element for each bit is no mixture; two for one bit are."""
+        for choice, expected in (("i == 0", "CAUTION"), ("i == 0 && r", "VIOLATION"), ("r", "VIOLATION")):
+            with self.subTest(choice=choice):
+                rows = self.run_cdc(f"""
+logic v[2];
+logic [1:0] s, t;
+always_ff @(posedge clk_a) v[0] <= d;
+always_ff @(posedge clk_a) v[1] <= e;
+always_ff @(posedge clk_b) begin
+  for (int i = 0; i < 2; i++) if ({choice}) s[i] <= v[1]; else s[i] <= v[0];
+  t <= s; r <= sel;
+end
+assign q = ^t;
+""", extended=False)
+                self.assertEqual([c["category"] for c in rows if c["dest"] == "top.s"], [expected] * 2)
+
+    def test_shift_register_that_takes_two_parts_of_one_array(self):
+        """The first bit is a first stage as any other."""
+        for load, expected in (
+            ("if (r) s <= {s[0], v[0]}; else s <= {s[0], v[1]};", {("VIOLATION", None)}),
+            ("s <= {s[0], v[0]}; if (r) s[0] <= v[1];", {("VIOLATION", None)}),
+            ("if (r) s <= {s[0], v[0]};", {("INFO", 2)}),
+        ):
+            with self.subTest(load=load):
+                rows = self.run_cdc(f"""
+logic v[2];
+logic [1:0] s;
+always_ff @(posedge clk_a) v[0] <= d;
+always_ff @(posedge clk_a) v[1] <= e;
+always_ff @(posedge clk_b) begin {load} r <= sel; end
+assign q = s[1];
+""", extended=False)
+                self.assertEqual({(c["category"], c.get("sync_stages")) for c in rows if c["dest"] == "top.s"},
+                                 expected)
+
     def second(self, stage, extra=""):
         """The verdicts on a and b, which f and g capture. `stage` is what follows, down to s."""
         rows = self.run_cdc(f"""

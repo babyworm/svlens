@@ -1325,7 +1325,7 @@ enum class LoopTarget { Driver, Capture, Storage };
 // Keep a write to dst[i] paired with the reads for that same iteration.
 // Never install a prefix if the loop runs past the projection budget.
 LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& value, LoopTarget use,
-                        TraceGap* gap = nullptr, int uniformDepth = 0) {
+                        TraceGap* gap = nullptr, int uniformDepth = 0, bool crosses = false) {
     const bool capture = use != LoopTarget::Driver;
     using namespace slang::ast;
     if (write.path.empty() || write.skippable || write.target != &write.assignment->left() ||
@@ -1336,7 +1336,9 @@ LoopPasses loopBindings(const AssignInfo& write, const slang::ast::Expression& v
         return {};
     // A packed shift can span several synchronizer stages. Keep those
     // copies together unless there is a capture condition inside the loop.
-    if (use == LoopTarget::Capture && step == write.path.begin())
+    // shortcut: a plain loop that reorders the bits of a second stage, or reads only some of them, gets a false
+    // VIOLATION. Following it, too, needs a check for cells without a model that read the first stage.
+    if (use == LoopTarget::Capture && !crosses && !write.fixed_case && step == write.path.begin())
         return {};
     const auto* loop = step->statement->as_if<ForLoopStatement>();
     if (!loop || loop->loopVars.size() != 1 || !loop->initializers.empty() || !loop->stopExpr ||
@@ -6046,6 +6048,23 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
             traceAssignment(assign, dest, sources, edges, output_map, localValues, known, walk, replaced, columns);
         }
     };
+    // Whether a flop of another domain, and not the receiver itself, supplies the value.
+    auto takesCrossing = [&](const AssignInfo& assign, const FFNode& dest) {
+        if (std::ranges::all_of(assign.path, [](const BlockStep& step) { return step.arm; }))
+            return false; // no loop
+        const auto value = connectionReads(assign, {});
+        bool crosses = false, logic = false;
+        for (const auto& name : value.data)
+            for (const auto* source : sourcesOf(name, value.reads, output_map, logic)) {
+                if (source == &dest)
+                    return false;
+                crosses |= source && source->domain && dest.domain &&
+                           (g_extended && g_extended->clocks
+                                ? !g_extended->clocks->sameCaptureDomain(*source->domain, *dest.domain)
+                                : source->domain->canonical_name != dest.domain->canonical_name);
+            }
+        return crosses;
+    };
     struct Superseded {
         const AssignInfo* write;
         FFNode* dest;
@@ -6073,9 +6092,9 @@ static void processBlockEdges(const slang::ast::ProceduralBlockSymbol& block, co
         if (assign.value && assign.assignment && assign.assignment->isNonBlocking() && localValues.empty() &&
             assign.target->type->isIntegral()) {
             TraceGap gap;
-            passes =
-                loopBindings(assign, *assign.value, dest->storage_depth ? LoopTarget::Storage : LoopTarget::Capture,
-                             &gap, dest->parts.empty() ? dest->storage_depth : 0);
+            passes = loopBindings(
+                assign, *assign.value, dest->storage_depth ? LoopTarget::Storage : LoopTarget::Capture, &gap,
+                dest->parts.empty() ? dest->storage_depth : 0, !dest->storage_depth && takesCrossing(assign, *dest));
             if (gap && g_extended)
                 g_extended->incomplete[dest->hier_path].merge(gap);
         }

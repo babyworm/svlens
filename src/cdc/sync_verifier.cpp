@@ -211,10 +211,24 @@ bool SyncVerifier::isSyncCopy(const FFEdge& edge, const ClockDomain* launch) con
              (isSingleSourceFF(edge.dest) || (edge.dest->fanin_signals.size() > 1 && !isMixture(*edge.dest)))));
 }
 
+bool SyncVerifier::mixesOneName(const FFNode& ff) const {
+    const auto it = data_to_.find(&ff);
+    return isSingleSourceFF(&ff) && it != data_to_.end() && it->second.size() > 1 &&
+           std::ranges::any_of(it->second, [&](const FFEdge* input) {
+               // Behind logic the name can be that of a wire, which Ac_cdc02 reports.
+               return !input->has_comb_logic && !input->indexed_read &&
+                      std::ranges::any_of(input->bit_routes, [&](const BitRoute& bits) {
+                          return sharesDestBits(ff, *input->source, bits);
+                      });
+           });
+}
+
 bool SyncVerifier::isMixture(const FFNode& ff) const {
     const auto [known, added] = mixtures_.try_emplace(&ff, ff.fanin_signals.size() > 1);
+    if (added && !known->second)
+        known->second = mixesOneName(ff);
     // In `s0 <= {a, b}` each input has bits of its own, as if a wire held the word.
-    if (const auto it = data_to_.find(&ff); added && known->second && it != data_to_.end())
+    if (const auto it = data_to_.find(&ff); added && ff.fanin_signals.size() > 1 && it != data_to_.end())
         known->second = std::ranges::any_of(it->second, [&](const FFEdge* input) {
             return input->has_comb_logic || input->bit_mapping_missing || sharesDestBits(*input) ||
                    std::ranges::any_of(input->bit_routes, [](const BitRoute& bits) {
@@ -1387,6 +1401,29 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         return gate;
     };
 
+    // What never arrives does not feed a first stage, such as a value that a tied wire deselects.
+    std::unordered_set<const FFEdge*> absent;
+    std::unordered_set<const FFNode*> stages_seen;
+    for (const auto& crossing : crossings_) {
+        const auto found = ff_by_path_.find(crossing.dest_signal);
+        if (found == ff_by_path_.end() || !stages_seen.insert(found->second).second)
+            continue;
+        const auto& dest = *found->second;
+        const auto it = data_to_.find(&dest);
+        if (it == data_to_.end() || it->second.size() < 2 || !(isMixture(dest) || mixesOneName(dest)))
+            continue;
+        const auto reach = absentInputs(it->second, mixesOneName(dest));
+        if (!reach)
+            continue;
+        absent.insert(reach->absent.begin(), reach->absent.end());
+        std::erase_if(it->second, [&](const FFEdge* input) { return absent.contains(input); });
+        mixtures_.erase(&dest);
+        // A loop can give each bit another element of an array. Its routes do not tell which one.
+        if (!reach->shared && mixesOneName(dest) && !dest.self_shift && dest.own_routes.empty() &&
+            dest.outside_data.empty())
+            mixtures_[&dest] = false;
+    }
+
     // Phase 1: Detect sync patterns (existing)
     for (auto& crossing : crossings_) {
         // Ac_cdc05 records describe a flop's clock, not a data transfer; a
@@ -1425,7 +1462,9 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         // A combinational dependency with no mapped bits can be a guard
         // rather than data. A copy downstream cannot resolve that ambiguity.
         const bool unresolved = edge && edge->has_comb_logic && edge->bit_mapping_missing;
-        bool multiple = dest_ff && !dest_ff->self_shift && (dest_ff->overlaps || isMixture(*dest_ff));
+        bool multiple =
+            absent.contains(edge) ||
+            (dest_ff && (dest_ff->self_shift ? mixesOneName(*dest_ff) : dest_ff->overlaps || isMixture(*dest_ff)));
         const FFEdge* selected_gate = nullptr;
         if (dest_ff && dest_ff->selected_copy.selector && edge && !dest_ff->overlaps && dest_ff->width == 1 &&
             edge->source && edge->source->variable == dest_ff->selected_copy.data) {

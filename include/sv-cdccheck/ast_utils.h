@@ -193,6 +193,7 @@ struct AssignInfo {
     const slang::ast::Statement* outer_arm = nullptr;
     bool used_in_call = false;                        // blocking result already substituted into the same call
     bool in_loop = false;                             // one that repeats
+    bool fixed_case = false;                          // the arm of a constant case inside the loop, if any
     const slang::ast::Statement* statement = nullptr; // reads all of its inputs before it writes
     std::vector<BlockStep> path;                      // innermost first
     bool reads_counter = false; // of a loop that can end early: `guards` then decide the value, too

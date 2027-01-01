@@ -114,6 +114,11 @@ private:
     /// chain. Follow only bits that the incoming edge actually delivers to the first FF.
     bool isNextStage(const FFEdge& edge, const FFEdge* incoming = nullptr) const;
     std::optional<int> directCaptureBit(const FFEdge& incoming) const;
+    struct Reach {
+        std::vector<const FFEdge*> absent;
+        bool shared = false; // two inputs can reach the same bit
+    };
+    std::optional<Reach> absentInputs(const std::vector<const FFEdge*>& inputs, bool all) const;
     bool selectorAbsent(const FFEdge& control) const;
     // A different lane of a packed receiver can contain a mux.
     std::optional<BitRoute> directStageBit(const FFEdge& edge, const FFEdge* incoming) const;
@@ -128,6 +133,9 @@ private:
     /// rather than meaningful. Used by both findNextFF and the
     /// pulse-sync chain forward extension.
     static bool isSingleSourceFF(const FFNode* ff);
+
+    /// Whether several flops that share one name, as `ar` for ar[0].en and ar[1].en, drive one bit of `ff`.
+    bool mixesOneName(const FFNode& ff) const;
 
     /// Whether several signals make up the data of a flop, unless each of its bits takes one of them.
     bool isMixture(const FFNode& ff) const;

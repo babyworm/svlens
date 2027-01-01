@@ -693,6 +693,11 @@ static void collectAssignedVars(const slang::ast::Statement& stmt, std::vector<F
         }
         case slang::ast::StatementKind::Case: {
             const auto& caseStmt = stmt.as<slang::ast::CaseStatement>();
+            if (const auto taken = constantArm(caseStmt)) {
+                if (*taken)
+                    collectAssignedVars(**taken, assign_infos, controls);
+                break;
+            }
             collectAssignedVars(caseStmt.expr, assign_infos, controls);
             auto items = controls;
             collectReferencedSignals(caseStmt.expr, items.guards);
@@ -2411,6 +2416,11 @@ static void collectGuardedAssignments(const slang::ast::Statement& stmt, const s
     }
     case SK::Case: {
         const auto& caseStmt = stmt.as<slang::ast::CaseStatement>();
+        if (const auto taken = constantArm(caseStmt)) {
+            if (*taken)
+                collectGuardedAssignments(**taken, guard, writes, guards);
+            return;
+        }
         const auto selector = guardExprKey(caseStmt.expr);
         // An arm's enable is its labels minus every label an earlier arm
         // (or, for default, any arm) already claimed: two default arms

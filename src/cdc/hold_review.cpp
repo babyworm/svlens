@@ -527,6 +527,56 @@ std::optional<bool> SyncVerifier::readsTwice(const FFNode& first, const FFNode& 
     });
 }
 
+static bool canReach(BitModel& model, const Word& source, Bit bit, Effort& effort) {
+    // Charge only the visited nodes. A fixed price per question would
+    // make a verdict depend on how many receivers come first.
+    constexpr size_t limit = 1 << 16;
+    size_t steps = limit;
+    const bool unaffected = model.unaffectedBy(source, bit, steps);
+    effort.spend(limit - steps);
+    return !unaffected;
+}
+
+// Which inputs of one receiver never reach it. Without `all`, there is no answer if two of them can reach the same bit.
+// shortcut: all bits share one budget, so an array of more than about 8000 bits behind arithmetic can go without an
+// answer. Ask input by input if that occurs in practice.
+std::optional<SyncVerifier::Reach> SyncVerifier::absentInputs(const std::vector<const FFEdge*>& inputs,
+                                                              bool all) const {
+    if (!pointer_logic_ || inputs.empty() || !inputs[0]->dest->variable ||
+        std::ranges::any_of(inputs, [](const FFEdge* input) { return !input->source->variable; }))
+        return std::nullopt;
+    auto& logic = pointer_logic_->rtl();
+    return logic.prove(logic.selectors, [&](BitModel& model, Effort& effort) -> std::optional<Reach> {
+        std::vector<Word> sources;
+        for (const auto* input : inputs)
+            if (sources.push_back(registerBits(model, *input->source)); sources.back().empty())
+                return std::nullopt;
+        const auto receiver = registerBits(model, *inputs[0]->dest);
+        std::vector<bool> used(inputs.size());
+        Reach reach;
+        for (const Bit bit : receiver) {
+            if (model.graph.node(bit).kind != BitGraph::Kind::Register)
+                return std::nullopt;
+            bool taken = false;
+            for (size_t i = 0; i < inputs.size(); ++i) {
+                // Once a bit is shared, only an input that has reached nothing yet matters.
+                if ((reach.shared && used[i]) || !canReach(model, sources[i], bit, effort))
+                    continue;
+                reach.shared |= taken;
+                if (reach.shared && !all)
+                    return std::nullopt;
+                taken = used[i] = true;
+            }
+        }
+        if (receiver.empty())
+            return std::nullopt;
+        for (size_t i = 0; i < inputs.size(); ++i)
+            if (!used[i])
+                reach.absent.push_back(inputs[i]);
+        return reach;
+    });
+}
+
 // Ignore a structural guard only when the complete capture logic blocks it.
 // A case assumption must never silently turn a selector into a permanent tie.
 bool SyncVerifier::selectorAbsent(const FFEdge& control) const {
@@ -535,16 +585,9 @@ bool SyncVerifier::selectorAbsent(const FFEdge& control) const {
     auto& logic = pointer_logic_->rtl();
     return logic.prove(logic.selectors, [&](BitModel& model, Effort& effort) {
         const auto source = registerBits(model, *control.source), receiver = registerBits(model, *control.dest);
-        if (source.empty() || receiver.size() != 1 ||
-            model.graph.node(receiver.front()).kind != BitGraph::Kind::Register)
-            return false;
-        // Charge only the visited nodes. A fixed price per question would
-        // make a verdict depend on how many receivers come first.
-        constexpr size_t limit = 1 << 16;
-        size_t steps = limit;
-        const bool absent = model.unaffectedBy(source, receiver.front(), steps);
-        effort.spend(limit - steps);
-        return absent;
+        return !source.empty() && receiver.size() == 1 &&
+               model.graph.node(receiver[0]).kind == BitGraph::Kind::Register &&
+               !canReach(model, source, receiver[0], effort);
     });
 }
 

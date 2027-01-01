@@ -4703,6 +4703,14 @@ static void collect(const slang::ast::Statement& stmt, std::vector<AssignInfo>& 
     }
     case slang::ast::StatementKind::Case: {
         const auto& cs = stmt.as<slang::ast::CaseStatement>();
+        if (const auto taken = constantArm(cs)) {
+            const auto first = assignments.size();
+            if (*taken)
+                collect(**taken, assignments, headers);
+            for (auto& write : std::span(assignments).subspan(first))
+                write.fixed_case |= std::ranges::all_of(write.path, [](const BlockStep& step) { return step.arm; });
+            break;
+        }
         assignIn(cs.expr);
         // Matching depends on the selector and preceding item expressions.
         auto guards = caseSelectors(cs);

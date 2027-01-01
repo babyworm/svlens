@@ -551,9 +551,11 @@ has the path of that port: `top.bus.tx.valid`.
   copy: it may be enabled, written in `case` items, or read only part of the
   capture flop. For a scalar second stage that explicitly reads its own Q,
   svlens checks the final next-state expression. Outside a recognized reset,
-  a separate register on the destination clock must select between the
+  only other registers on the destination clock may select between the
   first stage and the unchanged second stage. The `rationale` names both FFs.
   An enabled copy gives no guarantee that every source pulse is sampled.
+  The same holds for a capture flop (`s <= en ? d : s`). With an enable from a
+  port or another clock, or a reset inside the `?:`, it stays a VIOLATION.
   Any other reader of the capture flop makes the crossing an
   `Ac_cdc05` VIOLATION: a flop, logic, an event control or its `iff` condition,
   a clock gate, a gate primitive, or an `output` or `inout` port. So do two bits

@@ -267,6 +267,10 @@ bool SyncVerifier::isMixture(const FFNode& ff) const {
     // In `s0 <= {a, b}` each input has bits of its own, as if a wire held the word.
     if (const auto it = data_to_.find(&ff); added && ff.fanin_signals.size() > 1 && it != data_to_.end())
         known->second = std::ranges::any_of(it->second, [&](const FFEdge* input) {
+            // The enable in `s <= en ? d : s;`.
+            if (held_.contains(&ff) && sameCaptureDomain(input->source->domain, ff.domain) &&
+                !input->bit_routes.empty() && std::ranges::all_of(input->bit_routes, &BitRoute::control))
+                return false;
             return input->has_comb_logic || input->bit_mapping_missing || sharesDestBits(*input) ||
                    std::ranges::any_of(input->bit_routes, [](const BitRoute& bits) {
                        return bits.control || (!bits.positional && !bits.broadcast);
@@ -341,7 +345,8 @@ bool SyncVerifier::sharesDestBits(const FFNode& dest, const FFNode& source, cons
     auto other = [&](const FFNode* from, const BitRoute& b) {
         return from == &source ? takeDifferentBits(route, b) : overlap(route, b);
     };
-    if (std::ranges::any_of(dest.own_routes, [&](const BitRoute& b) { return other(&dest, b); }) ||
+    if ((!held_.contains(&dest) &&
+         std::ranges::any_of(dest.own_routes, [&](const BitRoute& b) { return other(&dest, b); })) ||
         std::ranges::any_of(dest.outside_data, [&](const auto& bits) { return overlaps(bits.first, bits.second); }))
         return true;
     const auto it = data_to_.find(&dest);
@@ -1374,6 +1379,7 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
     edge_to_.clear();
     mixtures_.clear();
     one_source_.clear();
+    held_.clear();
     std::unordered_map<const FFNode*, std::vector<const FFEdge*>> guards_to;
     for (auto& edge : edges_) {
         if (edge.source) {
@@ -1436,6 +1442,12 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
     std::unordered_set<const FFEdge*> absent;
     std::unordered_set<const FFNode*> stages_seen;
     std::unordered_map<const FFNode*, bool> memories;
+    auto inMemory = [&](const FFNode& ff) {
+        const auto [known, added] = memories.try_emplace(&ff);
+        if (added)
+            known->second = isMemory(ff);
+        return known->second;
+    };
     for (const auto& crossing : crossings_) {
         const auto found = ff_by_path_.find(crossing.dest_signal);
         if (found == ff_by_path_.end() || !stages_seen.insert(found->second).second)
@@ -1445,14 +1457,9 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
         const bool one_name = mixesOneName(dest), one_input = it != data_to_.end() && it->second.size() == 1;
         if (it == data_to_.end() || !(one_name || (!one_input && isMixture(dest))))
             continue;
-        if (one_input) {
-            const auto [memory, added] = memories.try_emplace(it->second[0]->source);
-            if (added)
-                memory->second = isMemory(*memory->first);
-            if (memory->second) {
-                one_source_.insert(&dest);
-                continue;
-            }
+        if (one_input && inMemory(*it->second[0]->source)) {
+            one_source_.insert(&dest);
+            continue;
         }
         const auto reach = absentInputs(it->second, one_name);
         if (!reach)
@@ -1467,6 +1474,18 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
             (one_input || (!dest.self_shift && dest.own_routes.empty() && dest.outside_data.empty())))
             one_source_.insert(&dest);
     }
+
+    // A recognized synchronizer is INFO. A chain short of --sync-stages
+    // keeps its current id for now: later phases may re-label it (gray
+    // code, handshake, mux sync, ...), and enforceRequiredStages()
+    // decides its final category once they have run.
+    auto recognize = [&](CrossingReport& crossing) {
+        crossing.category = ViolationCategory::Info;
+        crossing.severity = Severity::Info;
+        crossing.recommendation.clear();
+        if (!missesRequiredStages(crossing))
+            crossing.id = "INFO-" + std::to_string(++info_counter_);
+    };
 
     // Phase 1: Detect sync patterns (existing)
     for (auto& crossing : crossings_) {
@@ -1622,17 +1641,8 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
                         explainStageRead(crossing, *reader, edge->bit_routes.front().dst_lo, nullptr);
         }
 
-        // A recognized synchronizer is INFO. A chain short of --sync-stages
-        // keeps its current id for now: later phases may re-label it (gray
-        // code, handshake, mux sync, ...), and enforceRequiredStages()
-        // decides its final category once they have run.
-        if (crossing.sync_type != SyncType::None) {
-            crossing.category = ViolationCategory::Info;
-            crossing.severity = Severity::Info;
-            crossing.recommendation.clear();
-            if (!missesRequiredStages(crossing))
-                crossing.id = "INFO-" + std::to_string(++info_counter_);
-        }
+        if (crossing.sync_type != SyncType::None)
+            recognize(crossing);
     }
 
     // Phase 2: Detect combinational logic before sync FF
@@ -1641,6 +1651,27 @@ void SyncVerifier::analyze(slang::ast::Compilation* compilation) {
     // Phase 2b: Data captured under a synchronized enable (before
     // reconvergence, which does not count it as an independent crossing).
     detectSyncedEnableCapture();
+
+    // Phase 2c: A first stage that keeps its value in writing, as `s <= en ? d : s;` does. If a synchronized enable
+    // loads it, phase 2b has the better answer, as phase 5b has for the word of a FIFO.
+    for (auto& crossing : crossings_) {
+        const auto* edge = findEdge(crossing.source_signal, crossing.dest_signal);
+        if (crossing.category != ViolationCategory::Violation || crossing.sync_type != SyncType::None ||
+            crossing.rule != "Ac_cdc01" || !edge || edge->control_only || edge->indexed_write || absent.contains(edge))
+            continue;
+        const auto& dest = *edge->dest;
+        if (!held_.contains(&dest)) {
+            if (!holdsBetweenLoads(dest) || inMemory(*edge->source))
+                continue;
+            held_.insert(&dest);
+            mixtures_.erase(&dest);
+        }
+        if (const int stages = isMixture(dest) ? 0 : countSyncStages(&dest, edge, nullptr); stages >= 2) {
+            crossing.sync_stages = stages;
+            crossing.sync_type = flopChainSyncType(stages);
+            recognize(crossing);
+        }
+    }
 
     // Phase 3: Detect reconvergence. Bit-level analysis only flags
     // crossings whose bits actually meet downstream; the legacy

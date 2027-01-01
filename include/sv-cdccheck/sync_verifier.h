@@ -120,6 +120,7 @@ private:
     };
     std::optional<Reach> absentInputs(const std::vector<const FFEdge*>& inputs, bool all) const;
     bool selectorAbsent(const FFEdge& control) const;
+    bool holdsBetweenLoads(const FFNode& ff) const;
     // A different lane of a packed receiver can contain a mux.
     std::optional<BitRoute> directStageBit(const FFEdge& edge, const FFEdge* incoming) const;
 
@@ -360,6 +361,8 @@ private:
     /// Flops that mixesOneName() leaves out: each bit provably takes one bit of a single name, or the source is a
     /// memory (isMemory).
     std::unordered_set<const FFNode*> one_source_;
+    /// First stages that keep their value by a write of their own (holdsBetweenLoads).
+    std::unordered_set<const FFNode*> held_;
     std::unordered_map<std::string, std::vector<std::pair<std::string, bool>>> reset_predecessors_;
 
     struct PointerLogic;

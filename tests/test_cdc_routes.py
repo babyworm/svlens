@@ -1304,6 +1304,145 @@ endmodule""")
                 row, = [r for r in rows if r["source"] == "top.src"]
                 self.assertEqual((row["category"], row["sync_type"]), ("VIOLATION", "none"))
 
+    @staticmethod
+    def first_stage(rtl):
+        """Move the load of the second stage to the first one. Its role stays the same."""
+        load = rtl[rtl.rindex("    always_ff"):]
+        moved = re.sub(r"\b(q|first)\b", lambda m: {"q": "first", "first": "src"}[m[0]], load)
+        plain = "    always_ff @(posedge dst_clk) q <= first;\n"
+        return rtl.replace(load, plain + moved).replace("        first <= src;\n", "")
+
+    def test_first_stage_that_holds_its_value_in_writing_is_an_enabled_one(self):
+        for name, rtl, role in enabled_stages():
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(name=name, options=options):
+                    rows, _ = self.run_case(self.first_stage(rtl), *options)
+                    row, = [r for r in rows if r["source"] == "top.src" and r["dest"] == "top.first"]
+                    self.assertEqual((row["rule"], row["category"], row["sync_type"], row.get("sync_stages")),
+                                     ("Ac_cdc01", "INFO", "two_ff", 2) if role == "copy"
+                                     else ("Ac_cdc01", "VIOLATION", "none", None))
+
+    def test_first_stage_hold_needs_a_copy_and_a_local_enable(self):
+        base = (CASES / "enable/top.sv").read_text()
+        late = "endmodule", "always_ff @({}) pause <= enable_i; endmodule"
+        for body, expected, *clock in (
+            ("q <= en && !side ? first : q;", "INFO"),
+            ("if (en) begin if (side) q <= first; else q <= q; end else q <= q;", "INFO"),
+            ("q <= side ? 1'b0 : en ? first : q;", "INFO"),
+            ("q <= pause ? first : q;", "INFO", "posedge dst_clk"),
+            ("q <= pause ? first : q;", "VIOLATION", "posedge src_clk"),
+            ("q <= pause ? first : q;", "VIOLATION", "negedge dst_clk"),
+            ("q <= en && enable_i ? first : q;", "VIOLATION"),
+            ("q <= q ? first : q;", "VIOLATION"),
+            ("q <= first ? first : q;", "VIOLATION"),
+            ("if (en) q <= first; else q <= ~q;", "VIOLATION"),
+            ("q <= en ? (first ^ side) : q;", "VIOLATION"),
+            ("q <= en ? first : q; if (side) q <= ~first;", "VIOLATION"),
+            ("q <= en ? first : side ? other : q;", "VIOLATION"),
+        ):
+            with self.subTest(body=body, clock=clock):
+                rtl = self.first_stage(base.replace("if (en) q <= first;", body)).replace(
+                    "en, side;", "en, side, pause, other;\n    always_ff @(posedge src_clk) other <= side_i;")
+                rows, _ = self.run_case(rtl.replace(late[0], late[1].format(*clock)) if clock else rtl)
+                self.assertIn(expected, [r["category"] for r in rows if r["source"] == "top.src"])
+                self.assertEqual(expected == "INFO", all(r["category"] == "INFO" for r in rows
+                                                         if r["dest"] == "top.first"))
+
+    def test_first_stage_holds_a_word_or_a_field(self):
+        for load, expected in (
+            ("s <= en ? v : s;", [("top.v", "CAUTION", "Ac_cdc04")]),
+            ("s <= en ? {v[2:0], v[3]} : s;", [("top.v", "CAUTION", "Ac_cdc04")]),
+            ("if (en) s[1:0] <= v[1:0]; else s[1:0] <= s[1:0]; s[3:2] <= v[3:2];", [("top.v", "CAUTION", "Ac_cdc04")]),
+            ("s <= en ? v : {s[2:0], s[3]};", [("top.v", "VIOLATION", "Ac_cdc01")]),
+            ("s <= en ? v : side ? {v[0], v[3:1]} : s;", [("top.v", "VIOLATION", "Ac_cdc01")]),
+        ):
+            with self.subTest(load=load):
+                rows, _ = self.run_case(f"""
+module top(input logic src_clk, dst_clk, enable_i, side_i, input logic [3:0] d, output logic [3:0] q);
+    logic [3:0] v, s;
+    logic en, side;
+    always_ff @(posedge src_clk) v <= d;
+    always_ff @(posedge dst_clk) begin en <= enable_i; side <= side_i; {load} q <= s; end
+endmodule
+""")
+                self.assertEqual([(r["source"], r["category"], r["rule"]) for r in rows if r["dest"] == "top.s"],
+                                 expected)
+
+    def test_first_stage_hold_keeps_what_decides_the_load(self):
+        for load, expected in (
+            ("s <= en && !other ? v[0] : s;", "two_ff"),
+            ("s <= reset_done ? v[0] : s;", "none"),
+            ("if (reset_done && en) s <= v[0]; else s <= s;", "none"),
+            # A net hides what selects from the routes, but not from the logic.
+            ("always_comb begin n = s; if (en) n = v[0]; end", "two_ff"),
+            ("always_comb begin n = s; if (v[1] && en) n = v[0]; end", "none"),
+            ("always_comb begin n = s; if (v[0]) n = en ? ~v[0] : s; end", "none"),
+            ("assign n = v[0] ? s : v[0];", "none"),
+        ):
+            net = "n =" in load
+            for options in ((), ("--extended-checks",)):
+                with self.subTest(load=load, options=options):
+                    rows, _ = self.run_case(f"""
+module top(input logic src_clk, dst_clk, enable_i, reset_done, input logic [1:0] d, output logic q);
+    logic [1:0] v;
+    logic en, other, n, s;
+    {load if net else ""}
+    always_ff @(posedge src_clk) v <= d;
+    always_ff @(posedge dst_clk) begin en <= enable_i; other <= en; {"s <= n;" if net else load} q <= s; end
+endmodule
+""", *options)
+                    row, = [r for r in rows if r["source"] == "top.v" and r["dest"] == "top.s"]
+                    self.assertEqual(row["sync_type"], expected)
+
+    def test_second_stage_hold_may_take_logic_of_local_registers_as_enable(self):
+        for load, expected in (("a & b ? s : q", "two_ff"), ("a | b ? s : q", "two_ff"),
+                               ("a & port ? s : q", "none"), ("a & s ? s : q", "none"), ("b ? s & a : q", "none")):
+            with self.subTest(load=load):
+                rows, _ = self.run_case(f"""
+module top(input logic src_clk, dst_clk, port, d, output logic q);
+    logic v, s, a, b;
+    always_ff @(posedge src_clk) v <= d;
+    always_ff @(posedge dst_clk) begin a <= port; b <= a; s <= v; q <= {load}; end
+endmodule
+""")
+                self.assertEqual([r["sync_type"] for r in rows if r["source"] == "top.v"], [expected])
+
+    def test_first_stage_hold_of_a_fifo_word_stays_part_of_the_fifo(self):
+        for load in ("s <= ne ? mem[0] : s;", "if (ne) s <= mem[0]; else s <= s;"):
+            with self.subTest(load=load):
+                rows, _ = self.run_case(f"""
+module top(input logic src_clk, dst_clk, rst_n, put, input logic [7:0] d, output logic [7:0] q);
+    logic [7:0] mem[1], s;
+    logic [1:0] wg, rg, w1, w2, r1, r2;
+    wire ne = rg != w2;
+    wire push = put && wg != ~r2;
+    always_ff @(posedge src_clk or negedge rst_n)
+        if (!rst_n) begin wg <= 0; r1 <= 0; r2 <= 0; end
+        else begin r1 <= rg; r2 <= r1; if (push) wg <= {{wg[0], ~wg[1]}}; end
+    always_ff @(posedge src_clk) if (push) mem[0] <= d;
+    always_ff @(posedge dst_clk or negedge rst_n)
+        if (!rst_n) begin rg <= 0; w1 <= 0; w2 <= 0; end
+        else begin w1 <= wg; w2 <= w1; if (ne) rg <= {{rg[0], ~rg[1]}}; end
+    always_ff @(posedge dst_clk) begin {load} q <= s; end
+endmodule
+""", "--sync-stages", "3")
+                self.assertEqual([(r["category"], r["sync_type"]) for r in rows if r["dest"] == "top.s"],
+                                 [("INFO", "async_fifo")])
+
+    def test_first_stage_hold_under_a_synchronized_request_stays_a_mux_synchronizer(self):
+        for load in ("if (r2) s <= v;", "if (r2) s <= v; else s <= s;", "s <= r2 ? v : s;"):
+            with self.subTest(load=load):
+                rows, _ = self.run_case(f"""
+module top(input logic src_clk, dst_clk, go, input logic [3:0] d, output logic [3:0] q);
+    logic [3:0] v, s;
+    logic req, r1, r2;
+    always_ff @(posedge src_clk) if (go) begin v <= d; req <= ~req; end
+    always_ff @(posedge dst_clk) begin r1 <= req; r2 <= r1; {load} end
+    assign q = s;
+endmodule
+""")
+                self.assertEqual([r["sync_type"] for r in rows if r["dest"] == "top.s"], ["mux_sync"])
+
     def test_task_wrappers_and_local_rewrites_fit_after_folding(self):
         for rtl, _, kind, limit, data in task_limits():
             expected = ("p", "t") if data == "xor" else ("p",)

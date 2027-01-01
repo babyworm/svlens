@@ -430,7 +430,7 @@ struct SyncVerifier::PointerLogic : Logic {
     struct Budget {
         size_t steps = size_t(1) << 27;
         int models = 0;
-    } pointers, storage, stages, rings, selectors;
+    } pointers, storage, stages, holds, rings, selectors;
     std::unique_ptr<PointerLogic> unconstrained;
 
     // Structural tests must see a changing pin even in a fixed SGDC mode.
@@ -644,38 +644,98 @@ std::optional<int> SyncVerifier::directCaptureBit(const FFEdge& incoming) const 
     return it->second;
 }
 
-// A scalar enabled copy has exactly two data alternatives, the first
-// stage and the receiving flop itself. Confirm the final assignment so
-// an earlier copy overridden by a self-write cannot count as a stage.
-static bool enabledCopy(BitModel& model, Bit source, Bit dest, const ResetPins& reset) {
+// Whether one of the `loaded` bits is all that each bit of `receiver` takes, apart from its own value and constants, as
+// in `q <= en ? d : q;`. A copy that a later write always overrides does not count. Conditions are not compared, so one
+// that conditional writes override together does.
+static bool copiesOrHolds(BitModel& model, const Word& receiver, const std::unordered_set<Bit>& loaded,
+                          const ResetPins& is_reset, Effort& effort) {
     using Kind = BitGraph::Kind;
     const auto& g = model.graph;
-    if (g.node(source).kind != Kind::Register || g.node(dest).kind != Kind::Register ||
-        model.clocking(source).problem || model.clocking(dest).problem || source == dest)
+    if (receiver.empty() || std::ranges::any_of(receiver, [&](Bit bit) {
+            return g.node(bit).kind != Kind::Register || model.clocking(bit).problem ||
+                   model.clocking(bit).edge != model.clocking(receiver[0]).edge;
+        }))
         return false;
-    Bit value = model.next(dest);
-    if (const auto gate = g.node(value); gate.kind == Kind::And) {
-        // A reset to a constant lowers to an AND, possibly complemented.
-        const auto clear = [&](Bit x) {
-            if (g.node(x).kind != Kind::Input)
+    // Only other registers of the same clock edge may select. An input pin or a register of another clock can change
+    // at the capture, and so can the value that is loaded.
+    std::unordered_set<Bit> local;
+    auto isLocal = [&](Bit root) {
+        Word pending{root & ~1u}, seen;
+        while (!pending.empty()) {
+            const Bit x = pending.back();
+            pending.pop_back();
+            if (BitGraph::isConstant(x) || !local.insert(x).second)
+                continue;
+            seen.push_back(x);
+            effort.spend(1);
+            const auto n = g.node(x);
+            if (BitGraph::isLeaf(n)) {
+                if (n.kind == Kind::Register && !loaded.contains(x) &&
+                    std::ranges::find(receiver, x) == receiver.end() && !model.clocking(x).problem &&
+                    model.clocking(x).edge == model.clocking(receiver[0]).edge)
+                    continue;
+                for (const Bit y : seen)
+                    local.erase(y);
                 return false;
-            const auto& leaf = g.leafOf(x);
-            return leaf.symbol && reset(*leaf.symbol, leaf.bit, x & 1);
-        };
-        const bool leftReset = clear(gate.a);
-        if (!leftReset && !clear(gate.b))
+            }
+            pending.insert(pending.end(), {n.a & ~1u, n.b & ~1u});
+            if (n.kind == Kind::Mux)
+                pending.push_back(n.c & ~1u);
+        }
+        return true;
+    };
+    // `x & reset_n` is a constant while the reset is active.
+    auto clears = [&](Bit x) {
+        if (g.node(x).kind != Kind::Input)
             return false;
-        value = (leftReset ? gate.b : gate.a) ^ (value & 1);
-    }
-    const auto mux = g.node(value);
-    if (mux.kind != Kind::Mux || (value & 1))
+        const auto& leaf = g.leafOf(x);
+        return leaf.symbol && is_reset(*leaf.symbol, leaf.bit, x & 1);
+    };
+    return std::ranges::all_of(receiver, [&](Bit dest) {
+        std::optional<Bit> source;
+        std::unordered_set<Bit> seen;
+        Word values{model.next(dest)};
+        while (!values.empty()) {
+            const Bit value = values.back(), inverted = value & 1;
+            values.pop_back();
+            if (value == dest || BitGraph::isConstant(value) || !seen.insert(value).second)
+                continue;
+            effort.spend(1);
+            const auto n = g.node(value);
+            if (loaded.contains(value) && (!source || source == value))
+                source = value;
+            else if (n.kind == Kind::Mux && isLocal(n.a))
+                values.insert(values.end(), {n.b ^ inverted, n.c ^ inverted});
+            else if (n.kind == Kind::And && (clears(n.a) || isLocal(n.a)))
+                values.push_back(n.b ^ inverted);
+            else if (n.kind == Kind::And && (clears(n.b) || isLocal(n.b)))
+                values.push_back(n.a ^ inverted);
+            else
+                return false;
+        }
+        return source.has_value();
+    });
+}
+
+static bool isHold(const BitRoute& own) {
+    return own.positional && !own.control && own.src_lo == own.dst_lo;
+}
+
+// As in `s <= en ? d : s;`, for a first stage.
+bool SyncVerifier::holdsBetweenLoads(const FFNode& ff) const {
+    const auto inputs = data_to_.find(&ff);
+    if (!pointer_logic_ || !ff.variable || ff.self_shift || ff.overlaps || ff.own_routes.empty() ||
+        !ff.own_controls.empty() || inputs == data_to_.end() || !std::ranges::all_of(ff.own_routes, isHold) ||
+        std::ranges::any_of(inputs->second, [](const FFEdge* input) { return !input->source->variable; }))
         return false;
-    // A primary input or a pause from another clock can change at capture.
-    const Bit enable = mux.a & ~1u;
-    if (enable == source || enable == dest || g.node(enable).kind != Kind::Register || model.clocking(enable).problem ||
-        model.clocking(enable).edge != model.clocking(dest).edge)
-        return false;
-    return (mux.b == source && mux.c == dest) || (mux.c == source && mux.b == dest);
+    return pointer_logic_->prove(pointer_logic_->holds, [&](BitModel& model, Effort& effort) {
+        std::unordered_set<Bit> loaded;
+        for (const auto* input : inputs->second)
+            if (!sameCaptureDomain(input->source->domain, ff.domain))
+                for (const Bit bit : registerBits(model, *input->source))
+                    loaded.insert(bit);
+        return copiesOrHolds(model, registerBits(model, ff), loaded, pointer_logic_->is_reset, effort);
+    });
 }
 
 std::optional<BitRoute> SyncVerifier::directStageBit(const FFEdge& edge, const FFEdge* incoming) const {
@@ -704,15 +764,17 @@ std::optional<BitRoute> SyncVerifier::directStageBit(const FFEdge& edge, const F
     // A mixed register still needs an unconditional next-state copy.
     const auto [it, fresh] = pointer_logic_->direct_readers.try_emplace(&edge);
     if (fresh) {
-        it->second = pointer_logic_->prove(pointer_logic_->stages, [&](BitModel& model, Effort& effort) {
+        auto& budget = scalar ? pointer_logic_->holds : pointer_logic_->stages;
+        it->second = pointer_logic_->prove(budget, [&](BitModel& model, Effort& effort) {
             const auto from = registerBits(model, *edge.source), to = registerBits(model, *edge.dest);
             std::vector<int> reader;
             if (std::ssize(from) != edge.source->bitSpan() || std::ssize(to) != edge.dest->bitSpan())
                 return reader;
             effort.spend(from.size() + to.size());
             if (scalar) {
-                if (from.size() == 1 && to.size() == 1 &&
-                    enabledCopy(model, from.front(), to.front(), pointer_logic_->is_reset))
+                if (from.size() == 1 && to.size() == 1 && from != to &&
+                    model.graph.node(from[0]).kind == BitGraph::Kind::Register && !model.clocking(from[0]).problem &&
+                    copiesOrHolds(model, to, {from[0]}, pointer_logic_->is_reset, effort))
                     reader.push_back(0);
                 return reader;
             }
